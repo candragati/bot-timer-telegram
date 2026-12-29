@@ -1,0 +1,19 @@
+v3/modul/nsfw.py
+  s_fe53f35a4c848c::t_403c1269a750f7 2
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "18f0f9afc4383cfd8b237513a8ac92c119f1f554",
+  "prompts": {},
+  "sessions": {
+    "s_fe53f35a4c848c": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3c35d28dffe6ZJ00yzut1xLWw",
+        "model": "nvidia/nemotron-3.5-super-vl-120b-a12b"
+      },
+      "human_author": "User <user@example.com>"
+    }
+  }
+}
