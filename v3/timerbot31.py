@@ -837,7 +837,7 @@ class bot_timer():
             req = requests.get(link, headers={'User-Agent': 'Mozilla'}).json()
         except Exception as e:
             logger.error(f"[{datetime.datetime.now()}] API request failed: {str(e)}")
-            return update.message.reply_text(f"Failed to fetch media")
+            # return update.message.reply_text(f"Failed to fetch media")
 
         if req.get('success'):
             medias = []
