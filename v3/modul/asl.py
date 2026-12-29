@@ -12,6 +12,51 @@ import time
 lock = threading.Lock()
 del_msg = []    
 
+def age_cocok(update,context, del_msg, done=None):
+    bot = context.bot
+    if update.message == None:
+        return
+    message         = update.message.text   
+    chat_id         = update.message["chat"]["id"]
+    user_id         = str(update.message.from_user.id)
+    pesan           = "banned %s"%user_id
+    if done == None or done == 0:
+        age =  (re.sub("\D", "", message))
+        try:
+            lock.acquire(True)
+            done = "UPDATE new_members SET done = 1, age = '%s' WHERE chat_id = '%s' AND user_id = '%s'"%(age,chat_id,user_id)                    
+            eksekusi(done)
+            
+        finally:
+            lock.release()
+
+        try:
+            lock.acquire(True)
+            done_timer = "DELETE FROM daftar_timer WHERE chat_id = '%s' AND user_id = '%s' AND pesan = '%s'"%(chat_id,user_id,pesan)                    
+            eksekusi(done_timer)
+            
+        finally:
+            lock.release()
+
+    # IceTea bridging.
+    URL = "https://telegram-bot.teainside.org/api.php"
+    PARAMS = {
+        "action"    : "asl_msg",
+        "key"       : Config.ICETEA,
+        "chat_id"   : chat_id,
+        "user_id"   : user_id,
+        "msg_id"    : update.message.message_id
+    }
+    r = requests.get(url = URL, params = PARAMS)
+
+    teks = ("Welcome to the group!")                
+    rpl_x = update.message.reply_text(teks).to_dict()
+    del_msg.insert(0,update.message.message_id)
+    del_msg.insert(0,rpl_x["message_id"])    
+    time.sleep(5)        
+    for i in range(len(del_msg)):                    
+        bot.delete_message(chat_id = chat_id, message_id =  del_msg[i])                    
+
 def asl(update,context):    
     new_members = update.message.new_chat_members
     waktu       = '{:%Y-%m-%d %H:%M:%S}'.format(datetime.datetime.now()+datetime.timedelta(seconds=600,hours=0))
@@ -237,50 +282,6 @@ def check_age(update,context):
             #
             #
             # pass
-def age_cocok(update,context, del_msg, done=None):
-    bot = context.bot
-    if update.message == None:
-        return
-    message         = update.message.text   
-    chat_id         = update.message["chat"]["id"]
-    user_id         = str(update.message.from_user.id)
-    pesan           = "banned %s"%user_id
-    if done == None or done == 0:
-        age =  (re.sub("\D", "", message))
-        try:
-            lock.acquire(True)
-            done = "UPDATE new_members SET done = 1, age = '%s' WHERE chat_id = '%s' AND user_id = '%s'"%(age,chat_id,user_id)                    
-            eksekusi(done)
-            
-        finally:
-            lock.release()
-
-        try:
-            lock.acquire(True)
-            done_timer = "DELETE FROM daftar_timer WHERE chat_id = '%s' AND user_id = '%s' AND pesan = '%s'"%(chat_id,user_id,pesan)                    
-            eksekusi(done_timer)
-            
-        finally:
-            lock.release()
-
-    # IceTea bridging.
-    URL = "https://telegram-bot.teainside.org/api.php"
-    PARAMS = {
-        "action"    : "asl_msg",
-        "key"       : Config.ICETEA,
-        "chat_id"   : chat_id,
-        "user_id"   : user_id,
-        "msg_id"    : update.message.message_id
-    }
-    r = requests.get(url = URL, params = PARAMS)
-
-    teks = ("Welcome to the group!")                
-    rpl_x = update.message.reply_text(teks).to_dict()
-    del_msg.insert(0,update.message.message_id)
-    del_msg.insert(0,rpl_x["message_id"])    
-    time.sleep(5)        
-    for i in range(len(del_msg)):                    
-        bot.delete_message(chat_id = chat_id, message_id =  del_msg[i])                    
 # dp = Config.dp
 # dp.add_handler(MessageHandler(Filters.status_update.new_chat_members, asl))
 
