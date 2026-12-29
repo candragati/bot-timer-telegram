@@ -1,0 +1,14 @@
+v3/modul/nsfw.py
+  h_2cf7f46272c8c9 2,11,17,19,26,30,52
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "88288737657836eaa6cf84a7875dc0a2dcf3fba6",
+  "prompts": {},
+  "humans": {
+    "h_2cf7f46272c8c9": {
+      "author": "User <user@example.com>"
+    }
+  }
+}
