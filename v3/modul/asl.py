@@ -1,6 +1,6 @@
-# 
+#
 # from telegram.ext import Updater
-from config import *
+from ..config import Config, eksekusi
 import datetime
 import re
 import threading
