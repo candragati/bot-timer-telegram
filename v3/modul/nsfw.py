@@ -1,5 +1,5 @@
 
-from config import *
+from ..config import eksekusi
 import calendar
 from pprint import pprint
 import os
