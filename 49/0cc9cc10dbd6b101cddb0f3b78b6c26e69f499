@@ -1,0 +1,19 @@
+v3/modul/asl.py
+  s_fe53f35a4c848c::t_d3055332685176 1,3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "490cc9cc10dbd6b101cddb0f3b78b6c26e69f499",
+  "prompts": {},
+  "sessions": {
+    "s_fe53f35a4c848c": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3c35d28dffe6ZJ00yzut1xLWw",
+        "model": "nvidia/nemotron-3.5-super-vl-120b-a12b"
+      },
+      "human_author": "User <user@example.com>"
+    }
+  }
+}
