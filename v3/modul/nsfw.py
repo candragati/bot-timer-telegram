@@ -1,5 +1,5 @@
 
-from ..config import eksekusi
+from config import eksekusi
 import calendar
 from pprint import pprint
 import os
@@ -8,26 +8,26 @@ from nudenet import NudeDetector
 
 
 def cek(update,context):
-    chat_id     = update.message["chat"]["id"]    
+    chat_id     = update.message["chat"]["id"]
     sql             = "SELECT nsfw FROM setting WHERE chat_id = '%s'"%chat_id
     bar, jum        = eksekusi(sql)
     if bar[0][0] == 'ON':
         bot         = context.bot
         args        = context.args
-        
+
         detector = NudeDetector()
-        
+
 
         message = update.message
         photo       = message.photo
         video       = message.video
         caption = message.caption or ""
         if "#amanmin" in caption.lower():
-            return    
+            return
 
         file_id = None
         if photo:
-            file_id = photo[-1].file_id  # ambil resolusi terbesar    
+            file_id = photo[-1].file_id  # ambil resolusi terbesar
         elif video and video.thumb:
             file_id = video.thumb.file_id
         else:
@@ -49,7 +49,7 @@ def cek(update,context):
                 hasil += f"{d['class']} {d['score']*100:,.2f}%\n"
                 classes.append(d['class'])
                 skor.append(d['score'])
-        
+
         unsafe_score = max(skor, default=0)
         skor = round(unsafe_score*100,2)
         if skor > 50:
@@ -58,6 +58,3 @@ def cek(update,context):
                 message.delete()
             except Exception:
                 message.reply_text(f"{hasil}tapi saya gak bisa delete.")
-
-            
-        
