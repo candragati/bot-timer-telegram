@@ -1,0 +1,130 @@
+"""Handler registration: every command and message handler from the legacy bot.
+
+Command names mirror ``timerbot31.bot_timer.__init__`` exactly, including the
+message-handler group numbers (1-8) so the order of effects is unchanged.
+Legacy disabled commands (``/cm``, ``/cyt``, ``/usmedia``, ``/umedia``,
+``/itungin``) are registered only when ``ENABLE_LEGACY_COMMANDS=true``.
+"""
+from __future__ import annotations
+
+import logging
+
+from telegram import MessageEntity
+from telegram.ext import Application, CommandHandler, MessageHandler, filters
+
+from ..config import Settings
+from . import (
+    admin,
+    afk,
+    asl,
+    bantuan,
+    berita,
+    kawal_corona,
+    langdetect,
+    legacy,
+    me,
+    media,
+    nsfw,
+    qotd,
+    rekam,
+    reputasi,
+    setting,
+    spam,
+    timer,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def register_handlers(application: Application, settings: Settings) -> None:
+    """Attach every handler to ``application``."""
+    # --- Command handlers (group 0) -------------------------------------
+    commands = [
+        ("log", admin.get_log),
+        ("eval", admin.handle_eval),
+        ("bash", admin.handle_bash),
+        ("restart_pull", admin.restart_pull),
+        ("start", timer.start),
+        ("afk", afk.set_afk),
+        ("setbio", me.set_bio),
+        ("bio", me.bio),
+        ("setme", me.set_me),
+        ("me", me.me),
+        ("qotd", qotd.qotd),
+        ("dqotd", qotd.dqotd),
+        ("xqotd", qotd.xqotd),
+        ("rqotd", qotd.rqotd),
+        ("sqotd", qotd.sqotd),
+        ("setting", setting.setting),
+        ("berita", berita.berita),
+        ("baca", rekam.baca),
+        ("tulis", rekam.tulis),
+        ("judul", rekam.judul),
+        ("help", bantuan.help),
+        ("help_qotd", bantuan.help_qotd),
+        ("help_timer", bantuan.help_timer),
+        ("help_jadwal_sholat", bantuan.help_jadwal_sholat),
+        ("agenda", timer.agenda),
+        ("media", media.media),
+        ("smedia", media.smedia),
+        ("xmedia", media.xmedia),
+        ("rmedia", media.rmedia),
+        ("set", timer.set_timer),
+        ("hitung", timer.hitung),
+        ("rg", reputasi.reputasi_good),
+        ("rb", reputasi.reputasi_bad),
+        ("cor", kawal_corona.cor),
+        ("corstat", kawal_corona.corstat),
+        ("lupaumur", asl.lupaUmur),
+        ("setumur", asl.setUmur),
+        ("spam", spam.spam),
+    ]
+    for command, callback in commands:
+        application.add_handler(CommandHandler(command, callback))
+
+    # --- Message handlers with the legacy group numbers ------------------
+    application.add_handler(
+        MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, asl.asl)
+    )
+    application.add_handler(
+        MessageHandler(
+            filters.Entity(MessageEntity.MENTION)
+            | filters.Entity(MessageEntity.TEXT_MENTION)
+            | filters.REPLY,
+            afk.reply_afk,
+        ),
+        group=1,
+    )
+    application.add_handler(MessageHandler(filters.ALL, langdetect.echo), group=2)
+    application.add_handler(
+        MessageHandler(
+            filters.TEXT
+            | filters.VIDEO
+            | filters.PHOTO
+            | filters.Document.ALL
+            | filters.FORWARDED
+            | filters.Sticker.ALL,
+            rekam.isi,
+        ),
+        group=3,
+    )
+    application.add_handler(MessageHandler(~filters.COMMAND, afk.sudah_nongol), group=4)
+    application.add_handler(MessageHandler(filters.TEXT, asl.check_age), group=5)
+    application.add_handler(MessageHandler(filters.TEXT, spam.cekspam), group=7)
+    application.add_handler(
+        MessageHandler(
+            filters.TEXT | filters.VIDEO | filters.PHOTO | filters.Document.ALL | filters.FORWARDED,
+            nsfw.cek,
+        ),
+        group=8,
+    )
+
+    # --- Optional legacy commands ----------------------------------------
+    if settings.enable_legacy_commands:
+        logger.info("Registering legacy commands: /cm /cyt /usmedia /umedia [/itungin]")
+        application.add_handler(CommandHandler("cm", legacy.cm))
+        application.add_handler(CommandHandler("cyt", legacy.cyt))
+        application.add_handler(CommandHandler("usmedia", legacy.usmedia))
+        application.add_handler(CommandHandler("umedia", legacy.umedia))
+        if settings.mathpix_app_id and settings.mathpix_app_key and settings.wolfram_app_id:
+            application.add_handler(CommandHandler("itungin", legacy.itungin))

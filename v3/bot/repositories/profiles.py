@@ -1,0 +1,148 @@
+"""Data access for per-chat member profiles: AFK, bio, /me and reputation."""
+from __future__ import annotations
+
+from .base import BaseRepository, id_text
+
+
+class ProfileRepository(BaseRepository):
+    """AFK, bio, ``me`` info and reputation records."""
+
+    # ------------------------------------------------------------------ AFK
+    async def get_afk(self, chat_id: int, user_id: int) -> tuple[str | None, str | None] | None:
+        row = await self._db.fetch_one(
+            "SELECT user_name, teks FROM afk "
+            "WHERE CAST(chat_id AS TEXT) = ? AND CAST(user_id AS TEXT) = ?",
+            (id_text(chat_id), id_text(user_id)),
+        )
+        return (row[0], row[1]) if row else None
+
+    async def get_active_afk(self, chat_id: int, user_id: int) -> tuple[str, str, int] | None:
+        row = await self._db.fetch_one(
+            "SELECT teks, user_name, user_id FROM afk "
+            "WHERE CAST(chat_id AS TEXT) = ? AND CAST(user_id AS TEXT) = ? AND hapus = 0",
+            (id_text(chat_id), id_text(user_id)),
+        )
+        return (row[0], row[1], int(row[2])) if row else None
+
+    async def get_active_afk_by_username(
+        self, chat_id: int, username: str
+    ) -> tuple[str, str, int] | None:
+        row = await self._db.fetch_one(
+            "SELECT teks, user_name, user_id FROM afk "
+            "WHERE CAST(chat_id AS TEXT) = ? AND user_name = ? AND hapus = 0",
+            (id_text(chat_id), username),
+        )
+        return (row[0], row[1], int(row[2])) if row else None
+
+    async def set_afk(
+        self, chat_id: int, chat_type: str, user_id: int, user_name: str, teks: str
+    ) -> None:
+        existing = await self.get_afk(chat_id, user_id)
+        if existing is None:
+            await self._db.execute(
+                "INSERT INTO afk (chat_id, chat_type, user_id, user_name, teks, hapus) "
+                "VALUES (?,?,?,?,?,0)",
+                (chat_id, chat_type, user_id, user_name, teks),
+            )
+        else:
+            await self._db.execute(
+                "UPDATE afk SET teks = ?, hapus = 0 "
+                "WHERE CAST(chat_id AS TEXT) = ? AND CAST(user_id AS TEXT) = ?",
+                (teks, id_text(chat_id), id_text(user_id)),
+            )
+
+    async def clear_afk(self, chat_id: int, user_id: int) -> None:
+        await self._db.execute(
+            "UPDATE afk SET hapus = 1 "
+            "WHERE CAST(chat_id AS TEXT) = ? AND CAST(user_id AS TEXT) = ?",
+            (id_text(chat_id), id_text(user_id)),
+        )
+
+    # ------------------------------------------------------------------ bio
+    async def get_bio(self, chat_id: int, user_id: int) -> str | None:
+        row = await self._db.fetch_one(
+            "SELECT teks FROM bio WHERE CAST(chat_id AS TEXT) = ? AND CAST(user_id AS TEXT) = ?",
+            (id_text(chat_id), id_text(user_id)),
+        )
+        return row[0] if row else None
+
+    async def set_bio(
+        self, chat_id: int, chat_type: str, user_id: int, user_name: str | None, teks: str
+    ) -> None:
+        existing = await self.get_bio(chat_id, user_id)
+        if existing is None:
+            await self._db.execute(
+                "INSERT INTO bio (chat_id, chat_type, user_id, user_name, teks) VALUES (?,?,?,?,?)",
+                (chat_id, chat_type, user_id, user_name, teks),
+            )
+        else:
+            await self._db.execute(
+                "UPDATE bio SET teks = ? WHERE CAST(chat_id AS TEXT) = ? AND CAST(user_id AS TEXT) = ?",
+                (teks, id_text(chat_id), id_text(user_id)),
+            )
+
+    # ------------------------------------------------------------------- me
+    async def get_me(self, chat_id: int, user_id: int) -> tuple[str | None, str | None] | None:
+        row = await self._db.fetch_one(
+            "SELECT user_name, teks FROM me "
+            "WHERE CAST(chat_id AS TEXT) = ? AND CAST(user_id AS TEXT) = ?",
+            (id_text(chat_id), id_text(user_id)),
+        )
+        return (row[0], row[1]) if row else None
+
+    async def set_me(
+        self, chat_id: int, chat_type: str, user_id: int, user_name: str | None, teks: str
+    ) -> None:
+        existing = await self.get_me(chat_id, user_id)
+        if existing is None:
+            await self._db.execute(
+                "INSERT INTO me (chat_id, chat_type, user_id, user_name, teks) VALUES (?,?,?,?,?)",
+                (chat_id, chat_type, user_id, user_name, teks),
+            )
+        else:
+            await self._db.execute(
+                "UPDATE me SET teks = ? WHERE CAST(chat_id AS TEXT) = ? AND CAST(user_id AS TEXT) = ?",
+                (teks, id_text(chat_id), id_text(user_id)),
+            )
+
+    # ------------------------------------------------------------- reputasi
+    async def add_reputation(
+        self,
+        *,
+        kind: str,
+        tanggal: str,
+        chat_id: int,
+        chat_type: str,
+        user_id: int,
+        user_name: str | None,
+        alasan: str,
+        user_id_from: int,
+        user_name_from: str | None,
+    ) -> None:
+        if kind not in {"good", "bad"}:
+            raise ValueError("kind must be 'good' or 'bad'")
+        column = "reputasi_good" if kind == "good" else "reputasi_bad"
+        await self._db.execute(
+            f"INSERT INTO reputasi (tanggal, chat_id, chat_type, user_id, user_name, {column}, "
+            "alasan, user_id_from, user_name_from) VALUES (?,?,?,?,?,1,?,?,?)",
+            (
+                tanggal,
+                chat_id,
+                chat_type,
+                user_id,
+                user_name,
+                alasan,
+                user_id_from,
+                user_name_from,
+            ),
+        )
+
+    async def reputation_summary(self, chat_id: int, user_id: int) -> tuple[int, int]:
+        row = await self._db.fetch_one(
+            "SELECT SUM(reputasi_good), SUM(reputasi_bad) FROM reputasi "
+            "WHERE CAST(chat_id AS TEXT) = ? AND CAST(user_id AS TEXT) = ?",
+            (id_text(chat_id), id_text(user_id)),
+        )
+        if row is None:
+            return 0, 0
+        return int(row[0] or 0), int(row[1] or 0)

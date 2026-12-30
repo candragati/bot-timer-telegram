@@ -9,7 +9,14 @@ v3/gambar
 v3/*.pdf
 v3/emojipy/*
 config.py
+!v3/bot/config.py
 emojipy/*
 .env
 logs/*
 database
+v3/static/*
+v3/backup.db
+v3/sarbot*.tar.gz
+v3/memory
+**/__pycache__/
+*.pyc

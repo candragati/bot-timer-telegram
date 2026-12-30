@@ -1,41 +1,47 @@
-import subprocess
-from datetime import datetime
-import time
-import threading
+"""Async supervisor that keeps the bot process alive (legacy ``v3/backup.py``).
 
-GROUP_ID = -1001337729941
+The original script spawned ``python3 ~/v3/timerbot31.py`` from a background
+thread and returned on the first non-zero exit. This version is a proper
+asyncio restart loop with logging and a configurable delay.
+"""
+from __future__ import annotations
 
-def waktu():
+import asyncio
+import logging
+import sys
+from pathlib import Path
+
+ENTRYPOINT = Path(__file__).resolve().parent / "timerbot31.py"
+RESTART_DELAY = 2.0
+
+logger = logging.getLogger("supervisor")
+
+
+async def supervise(entrypoint: Path = ENTRYPOINT, restart_delay: float = RESTART_DELAY) -> None:
+    """Run ``entrypoint`` forever, restarting it whenever it exits."""
+    restarts = 0
     while True:
-        sekarang    = datetime.now()
-        if sekarang.hour == 17:
-            pesan = 'jam 17:00'
-            bot.send_message(text = pesan,chat_id = GROUP_ID)
-
-def cetak():
-    filename = '~/v3/timerbot31.py'
-    i = 0
-    while True:
-        p = subprocess.Popen('python3 '+filename, shell=True).wait()
-
-        if p != 0:
-            return ('restart ke {}'.format(i))
-            i += 1
-            time.sleep(2)
-            continue
+        process = await asyncio.create_subprocess_exec(sys.executable, str(entrypoint))
+        returncode = await process.wait()
+        if returncode == 0:
+            logger.info("bot exited normally")
         else:
-            break
+            restarts += 1
+            logger.warning("bot exited with code %s (restart #%s)", returncode, restarts)
+        await asyncio.sleep(restart_delay)
 
 
-# Create an event to signal the threads to stop
-event = threading.Event()
+def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    try:
+        asyncio.run(supervise())
+    except KeyboardInterrupt:
+        logger.info("supervisor stopped")
 
-# Start the threads
-threading.Thread(target=cetak, daemon=True).start()
-# threading.Thread(target=waktu, daemon=True).start()
 
-# Wait for the threads to finish
-while not event.is_set():
-    time.sleep(1)
-
-
+if __name__ == "__main__":
+    main()

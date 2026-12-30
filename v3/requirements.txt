@@ -1,9 +1,24 @@
-python-telegram-bot==12.8
+# Core bot
+python-telegram-bot[job-queue]>=22.0,<23
+python-dotenv
+aiosqlite
+httpx
+
+# Commands
+feedparser
 openpyxl
 reportlab
 python-bidi
-arabic_reshaper
+arabic-reshaper
 emojipy
-svglib
-pygal
-requests
+emoji
+Pillow
+python-dateutil
+
+# Optional dependencies
+# - flask: standalone media viewer (v3/app.py)
+flask
+# - nudenet: NSFW image filter (/setting nsfw ON); loads an ONNX model
+# nudenet
+# - pillow-heif: HEIC thumbnails in the legacy /cm downloader
+# pillow-heif

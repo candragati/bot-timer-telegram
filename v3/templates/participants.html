@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <title>Media Archive</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem; color: #222; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #ccc; padding: .4rem .6rem; text-align: left; font-size: .9rem; }
+    th { background: #f2f2f2; }
+    code { word-break: break-all; }
+  </style>
+</head>
+<body>
+  <h1>Media Archive</h1>
+  <table>
+    <thead>
+      <tr><th>#</th><th>Tipe</th><th>Keyword</th><th>Media ID</th><th>Thumb ID</th><th>Ukuran</th></tr>
+    </thead>
+    <tbody>
+      {% for row in data %}
+      <tr>
+        <td>{{ loop.index }}</td>
+        <td>{{ row[0] }}</td>
+        <td>{{ row[1] }}</td>
+        <td><code>{{ row[2] }}</code></td>
+        <td><code>{{ row[3] }}</code></td>
+        <td>{{ row[4] }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6">Belum ada media tersimpan.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</body>
+</html>

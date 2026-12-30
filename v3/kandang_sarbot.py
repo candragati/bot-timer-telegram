@@ -1,233 +1,253 @@
-from telegram.utils.helpers import escape_markdown
-from config import Config
-import subprocess
-import time
-import threading
-import tarfile
-import os
-import requests
+"""Async process monitor + scheduled backup for the bot (legacy ``kandang_sarbot.py``).
+
+Two concurrent tasks:
+
+* ``monitor_script`` – ``git pull origin master``, run ``timerbot31.py``,
+  restart it on exit/error with cooldown after repeated crashes, reporting to
+  Telegram.
+* ``schedule_backup`` – every day at 18:00 send a ``.tar.gz`` of the sources
+  plus the SQLite database to ``BOT_CHAT_ID``.
+
+All HTTP calls use ``httpx`` (async); process handling uses ``asyncio``.
+"""
+from __future__ import annotations
+
+import asyncio
 import datetime
+import logging
+import os
 import signal
+import sys
+import tarfile
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
-BOT_TOKEN = Config.TOKEN 
-BOT_CHAT_ID = Config.BOT_CHAT_ID       
+import httpx
+from telegram.helpers import escape_markdown
 
-LOG_FILE = "sarbot.log"  # Nama file log
+_V3_DIR = os.path.dirname(os.path.abspath(__file__))
+if _V3_DIR not in sys.path:
+    sys.path.insert(0, _V3_DIR)
 
-def get_current_time_str():
-    return datetime.datetime.now().strftime('%Y-%m-%d %X')
+from bot.config import Settings, load_settings  # noqa: E402
 
-def write_log_entry(text):
+logger = logging.getLogger("kandang")
+
+MAX_RESTARTS = 5
+COOLDOWN_SECONDS = 300
+BACKUP_HOUR = 18
+REQUEST_TIMEOUT = 60.0
+
+
+def _now_str() -> str:
+    return datetime.datetime.now().strftime("%Y-%m-%d %X")
+
+
+def _log_path(settings: Settings) -> Path:
+    return settings.base_dir / "sarbot.log"
+
+
+def write_log_entry(settings: Settings, text: str) -> None:
+    """Append a restart entry, replacing the trailing ``reading...`` marker."""
+    log_path = _log_path(settings)
     try:
-        with open(LOG_FILE, 'r') as file:
-            lines = file.readlines()
-            # Hapus baris terakhir jika file tidak kosong
-            if lines:
-                lines = lines[:-1]
+        lines = log_path.read_text(encoding="utf-8").splitlines(keepends=True)
+        if lines:
+            lines = lines[:-1]
     except FileNotFoundError:
-        # Jika file log tidak ada, mulai dengan daftar kosong
         lines = []
+    lines.append(f"{_now_str()} {text}\nreading...\n")
+    log_path.write_text("".join(lines), encoding="utf-8")
 
-    # Tambahkan entri log baru
-    lines.append(f"{get_current_time_str()} {text}\nreading...\n")
 
-    with open(LOG_FILE, 'w') as file:
-        file.writelines(lines)
+async def send_telegram_message(settings: Settings, message: str) -> None:
+    """Send a Markdown text to ``BOT_CHAT_ID`` via the Bot API."""
+    if not settings.token or settings.bot_chat_id is None:
+        logger.warning("Telegram notify skipped: TOKEN or BOT_CHAT_ID missing")
+        return
+    url = f"https://api.telegram.org/bot{settings.token}/sendMessage"
+    try:
+        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
+            response = await client.post(
+                url, data={"chat_id": settings.bot_chat_id, "text": message, "parse_mode": "Markdown"}
+            )
+        if response.status_code != 200:
+            logger.warning("Gagal mengirim pesan: %s, %s", response.status_code, response.text)
+    except Exception:
+        logger.exception("send_telegram_message failed")
 
-def send_telegram_message(message):
-    """
-    Mengirim pesan ke Telegram melalui bot.
-    """
-    send_url = f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage'
-    data = {
-        'chat_id': BOT_CHAT_ID,
-        'text': message,
-        'parse_mode': 'Markdown'
-    }
-    response = requests.post(send_url, data=data)
-    if response.status_code != 200:
-        print(f"Gagal mengirim pesan: {response.status_code}, {response.text}")
 
-def backup_and_send():
-    now = datetime.datetime.now()
-    timestamp = now.strftime("%d%m%Y-%H%M%S")
-    backup_filename = f"sarbot{timestamp}.tar.gz"
-
-    # Membuat file tar.gz dengan file .py dan folder 'database'
-    with tarfile.open(backup_filename, "w:gz") as tar:
-        for root, dirs, files in os.walk(os.getcwd()):
+def _build_backup_archive(settings: Settings) -> tuple[Path, datetime.datetime, datetime.datetime]:
+    start = datetime.datetime.now()
+    timestamp = start.strftime("%d%m%Y-%H%M%S")
+    archive_path = settings.base_dir / f"sarbot{timestamp}.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as tar:
+        for root, dirs, files in os.walk(settings.base_dir):
+            dirs[:] = [d for d in dirs if d not in {".git", "__pycache__", "logs", "static", "tests"}]
             for name in files:
-                # Jika folder 'database' adalah sebuah direktori,
-                # pertimbangkan menyesuaikan logika ini.
-                if name.endswith(".py") or name == 'database':
-                    tar.add(os.path.join(root, name))
+                if name.endswith(".py") or name == Path(settings.db_path).name:
+                    full = os.path.join(root, name)
+                    tar.add(full, arcname=os.path.relpath(full, settings.base_dir))
+    return archive_path, start, datetime.datetime.now()
 
-    end_time = datetime.datetime.now()
-    duration_seconds = int((end_time - now).total_seconds())
 
-    # Mempersiapkan pengiriman file melalui Telegram
-    with open(backup_filename, 'rb') as file_data:
-        send_url = f'https://api.telegram.org/bot{BOT_TOKEN}/sendDocument'
-        data = {
-            'chat_id': BOT_CHAT_ID,
-            'parse_mode': 'Markdown',
-            'caption': f"{now}\n{end_time}\n\n{duration_seconds} detik"
-        }
-        files = {'document': file_data}
-
-        response = requests.post(send_url, data=data, files=files)
+async def backup_and_send(settings: Settings) -> None:
+    """Create the archive and upload it to Telegram (with duration caption)."""
+    if not settings.token or settings.bot_chat_id is None:
+        logger.warning("Backup skipped: TOKEN or BOT_CHAT_ID missing")
+        return
+    archive_path, start, end = await asyncio.to_thread(_build_backup_archive, settings)
+    duration = int((end - start).total_seconds())
+    url = f"https://api.telegram.org/bot{settings.token}/sendDocument"
+    try:
+        with archive_path.open("rb") as handle:
+            async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
+                response = await client.post(
+                    url,
+                    data={
+                        "chat_id": settings.bot_chat_id,
+                        "parse_mode": "Markdown",
+                        "caption": f"{start}\n{end}\n\n{duration} detik",
+                    },
+                    files={"document": (archive_path.name, handle, "application/gzip")},
+                )
         if response.status_code != 200:
             error_msg = f"Gagal mengirim dokumen: {response.status_code}, {response.text}"
-            print(error_msg)
-            send_telegram_message(escape_markdown(error_msg))
+            logger.warning(error_msg)
+            await send_telegram_message(settings, escape_markdown(error_msg))
         else:
-            print(f"Backup {backup_filename} berhasil dikirim.")
+            logger.info("Backup %s berhasil dikirim.", archive_path.name)
+    finally:
+        archive_path.unlink(missing_ok=True)
 
-def schedule_backup():
+
+async def schedule_backup(settings: Settings) -> None:
+    """Sleep until the next 18:00 local time, then run :func:`backup_and_send`."""
+    zone = ZoneInfo(settings.timezone)
     while True:
-        now = datetime.datetime.now()
-        # Atur waktu target ke pukul 18:00 hari ini
-        target_time = now.replace(hour=18, minute=0, second=0, microsecond=0)
-        # Jika sudah melewati pukul 18:00, jadwalkan untuk hari berikutnya
-        if now >= target_time:
-            target_time += datetime.timedelta(days=1)
-        sleep_seconds = (target_time - now).total_seconds()
-        print(f"Backup dijadwalkan dalam {sleep_seconds} detik.")
-        time.sleep(sleep_seconds)
-        backup_and_send()
+        now = datetime.datetime.now(zone)
+        target = now.replace(hour=BACKUP_HOUR, minute=0, second=0, microsecond=0)
+        if now >= target:
+            target += datetime.timedelta(days=1)
+        sleep_seconds = max(0.0, (target - now).total_seconds())
+        logger.info("Backup dijadwalkan dalam %.0f detik.", sleep_seconds)
+        await asyncio.sleep(sleep_seconds)
+        await backup_and_send(settings)
 
-def monitor_script():
-    script_path = os.path.expanduser('~/v3/v3/timerbot31.py')
-    script_dir = os.path.dirname(script_path)
+
+async def _git_pull(settings: Settings) -> tuple[bool, str]:
+    process = await asyncio.create_subprocess_exec(
+        "git", "pull", "origin", settings.git_branch, cwd=str(settings.base_dir),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await process.communicate()
+    if process.returncode != 0:
+        return False, stderr.decode(errors="replace") or stdout.decode(errors="replace")
+    return True, stdout.decode(errors="replace").strip()
+
+
+async def _stop_process(process: asyncio.subprocess.Process | None) -> None:
+    if process is None:
+        return
+    try:
+        os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+    except (ProcessLookupError, OSError) as exc:
+        logger.debug("Error killing process: %s", exc)
+
+
+async def monitor_script(settings: Settings) -> None:
+    """Run the bot, restarting it when it exits; alert Telegram on failures."""
+    script_path = settings.base_dir / "timerbot31.py"
+    process: asyncio.subprocess.Process | None = None
     restart_count = 0
-    max_restarts = 5
-    cooldown_time = 300
-    process = None
-
     while True:
         try:
-            # Jalankan git pull dan script baru jika tidak ada process
             if process is None:
                 try:
-                    pull_result = subprocess.run(
-                        ['git', 'pull', 'origin', 'master'],
-                        cwd=script_dir,
-                        capture_output=True,
-                        text=True,
-                        check=True
-                    )
-                    output = pull_result.stdout.strip()
-                    message = (
-                        "Bot Berhasil Dimulai Ulang dengan Pull Terbaru!\n"
-                        f"Output:\n```\n{output}\n```"
-                    )
-                    send_telegram_message(message)
-                    print("Git pull berhasil.")
-                except subprocess.CalledProcessError as e:
-                    print(f"Gagal melakukan git pull: {e}")
-                    message = (
-                        "Bot Berhasil Dimulai Ulang namun gagal melakukan git Pull Terbaru!\n"
-                        f"Error: {e}"
-                    )
-                    send_telegram_message(escape_markdown(message))
-
-                # Jalankan script
-                process = subprocess.Popen(
-                    ['python3', script_path],
-                    preexec_fn=os.setsid,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE
-                )
-                print(f"Script started with PID: {process.pid}")
-
-            # Monitor process yang sedang berjalan
-            try:
-                exit_code = process.poll()  # Cek status tanpa blocking
-                if exit_code is not None:  # Process berhenti
-                    if exit_code != 0:  # Error terjadi
-                        restart_count += 1
-                        timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        log_text = f"[{timestamp}] Restart ke {restart_count}"
-                        write_log_entry(log_text)
-
-                        _, stderr_data = process.communicate()
-                        error_message = (
-                            f"Script error (code {exit_code}):\n"
-                            f"{stderr_data.decode()}"
+                    ok, output = await _git_pull(settings)
+                    if ok:
+                        await send_telegram_message(
+                            settings,
+                            "Bot Berhasil Dimulai Ulang dengan Pull Terbaru!\n"
+                            f"Output:\n```\n{output}\n```",
                         )
-                        send_telegram_message(
-                            f"Bot Error!\n{escape_markdown(error_message)}"
-                        )
-                        print(f"Script keluar dengan kode {exit_code}. Me-restart...")
-
-                        if restart_count >= max_restarts:
-                            cooldown_message = (
-                                f"Terlalu banyak restart ({restart_count}). "
-                                f"Cooling down for {cooldown_time/60} minutes..."
-                            )
-                            print(cooldown_message)
-                            send_telegram_message(cooldown_message)
-                            time.sleep(cooldown_time)
-                            restart_count = 0
-
-                        # Cleanup dan reset process
-                        try:
-                            os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-                        except (ProcessLookupError, OSError) as exc:
-                            print(f"Error killing process: {exc}")
-                        process = None
-                        time.sleep(2)
                     else:
-                        print("Script berhenti normal, me-restart...")
-                        process = None
-                        restart_count = 0
-                        time.sleep(2)
-                else:
-                    time.sleep(2)
+                        await send_telegram_message(
+                            settings,
+                            escape_markdown(
+                                "Bot Berhasil Dimulai Ulang namun gagal melakukan git Pull Terbaru!\n"
+                                f"Error: {output}"
+                            ),
+                        )
+                except Exception as exc:
+                    logger.exception("git pull failed")
+                    await send_telegram_message(
+                        settings, escape_markdown(f"Bot Berhasil Dimulai Ulang namun gagal git pull!\nError: {exc}")
+                    )
+                process = await asyncio.create_subprocess_exec(
+                    sys.executable, str(script_path),
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                    start_new_session=True,
+                )
+                logger.info("Script started with PID: %s", process.pid)
 
-            except KeyboardInterrupt:
-                print("\nDiterima KeyboardInterrupt. Menghentikan script...")
-                if process:
-                    try:
-                        os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-                        process.wait(timeout=5)
-                    except (ProcessLookupError, OSError, subprocess.TimeoutExpired) as exc:
-                        print(f"Error during cleanup: {exc}")
-                break
+            try:
+                returncode = await asyncio.wait_for(process.wait(), timeout=2.0)
+            except asyncio.TimeoutError:
+                continue
 
-        except Exception as e:
-            error_message = f"Monitor error: {str(e)}"
-            print(error_message)
-            send_telegram_message(f"Monitor Error!\n{escape_markdown(error_message)}")
-
-            # Cleanup jika terjadi error
-            if process:
-                try:
-                    os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-                except (ProcessLookupError, OSError) as exc:
-                    print(f"Error killing process during error handling: {exc}")
+            if returncode != 0:
+                restart_count += 1
+                timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                await asyncio.to_thread(write_log_entry, settings, f"[{timestamp}] Restart ke {restart_count}")
+                stderr_data = b""
+                if process.stderr is not None:
+                    stderr_data = await process.stderr.read()
+                error_message = f"Script error (code {returncode}):\n{stderr_data.decode(errors='replace')}"
+                await send_telegram_message(settings, f"Bot Error!\n{escape_markdown(error_message)}")
+                logger.warning("Script keluar dengan kode %s. Me-restart...", returncode)
+                if restart_count >= MAX_RESTARTS:
+                    cooldown_message = (
+                        f"Terlalu banyak restart ({restart_count}). "
+                        f"Cooling down for {COOLDOWN_SECONDS / 60} minutes..."
+                    )
+                    logger.warning(cooldown_message)
+                    await send_telegram_message(settings, cooldown_message)
+                    await asyncio.sleep(COOLDOWN_SECONDS)
+                    restart_count = 0
+                await _stop_process(process)
                 process = None
-            time.sleep(5)
+                await asyncio.sleep(2)
+            else:
+                logger.info("Script berhenti normal, me-restart...")
+                process = None
+                restart_count = 0
+                await asyncio.sleep(2)
+        except Exception as exc:
+            error_message = f"Monitor error: {exc}"
+            logger.exception("monitor error")
+            await send_telegram_message(settings, f"Monitor Error!\n{escape_markdown(error_message)}")
+            await _stop_process(process)
+            process = None
+            await asyncio.sleep(5)
 
-def main():
-    # Mulai fungsi monitor_script dan schedule_backup dalam thread terpisah
-    monitor_thread = threading.Thread(target=monitor_script, daemon=True)
-    backup_thread = threading.Thread(target=schedule_backup, daemon=True)
 
+async def _main(settings: Settings) -> None:
+    await asyncio.gather(monitor_script(settings), schedule_backup(settings))
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    settings = load_settings(require_token=False)
     try:
-        monitor_thread.start()
-        backup_thread.start()
-
-        # Tunggu threads
-        monitor_thread.join()
-        backup_thread.join()
-
+        asyncio.run(_main(settings))
     except KeyboardInterrupt:
-        print("\nReceived KeyboardInterrupt in main thread. Exiting...")
-    except Exception as e:
-        print(f"Error in main thread: {e}")
-    finally:
-        print("Cleanup complete. Exiting...")
+        logger.info("Received KeyboardInterrupt. Exiting...")
+
 
 if __name__ == "__main__":
     main()

@@ -1,32 +1,35 @@
-import sqlite3
+"""Backward-compatible configuration shim.
+
+New code uses :func:`bot.config.load_settings`. This module keeps the legacy
+``Config.TOKEN`` / ``Config.BOT_CHAT_ID`` / ... attributes importable without
+creating a synchronous ``Updater`` at import time (the old side effect).
+"""
+from __future__ import annotations
+
 import os
-from telegram.ext import Updater
-from dotenv import load_dotenv
+import sys
 
-load_dotenv()
+_V3_DIR = os.path.dirname(os.path.abspath(__file__))
+if _V3_DIR not in sys.path:
+    sys.path.insert(0, _V3_DIR)
 
-db          = sqlite3.connect("database", check_same_thread = False)
+from bot.config import Settings, load_settings  # noqa: E402
 
-class Config():
-    TOKEN    = os.environ.get('TOKEN', None)
-    BOT_ID   = os.environ.get('BOT_ID', None) 
-    APINEWS  = os.environ.get('APINEWS', None)
-    ICETEA   = os.environ.get('ICETEA', None)
-    BOT_CHAT_ID = os.environ.get('BOT_CHAT_ID', None)
-    updater  = Updater(TOKEN,use_context = True,workers = 8,request_kwargs = {'read_timeout':600,'connect_timeout':600})
-    dp = updater.dispatcher
-    
-    
-def eksekusi(sql, arg = None):
-    cur         = db.cursor()
-    if arg == None:
-        cur.execute(sql)
-    else:
-        cur.execute(sql, arg)
-    lineData = cur.fetchall()
-    totData = len(lineData)
-    db.commit()    
-    cur.close()
-    return lineData, totData
+_settings: Settings | None
+try:
+    _settings = load_settings(require_token=False)
+except Exception:  # pragma: no cover - malformed environment
+    _settings = None
 
 
+class Config:
+    """Legacy attribute-style access to environment settings."""
+
+    TOKEN = _settings.token if _settings else os.environ.get("TOKEN")
+    BOT_ID = _settings.bot_id if _settings else os.environ.get("BOT_ID")
+    APINEWS = _settings.api_news if _settings else os.environ.get("APINEWS")
+    ICETEA = _settings.icetea_key if _settings else os.environ.get("ICETEA")
+    BOT_CHAT_ID = _settings.bot_chat_id if _settings else os.environ.get("BOT_CHAT_ID")
+
+
+__all__ = ["Config", "Settings", "load_settings"]
