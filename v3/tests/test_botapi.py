@@ -132,7 +132,7 @@ class SendRichUsesConfiguredEndpointTests(unittest.IsolatedAsyncioTestCase):
                     return FakeResponse()
 
             with patch(
-                "timerbot.infrastructure.telegram.handlers.example.httpx.AsyncClient",
+                "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
                 return_value=FakeClient(),
             ):
                 update, context = h.invoke("/ex_rich_text")

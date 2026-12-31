@@ -46,15 +46,92 @@ class BasicCommandTests(HandlerTestBase):
         msg = await self.call(timer.start)
         self.assertTrue(msg.replies)
 
-    async def test_help_commands(self) -> None:
-        for handler in (
-            bantuan.help,
-            bantuan.help_timer,
-            bantuan.help_qotd,
-            bantuan.help_jadwal_sholat,
+    async def test_help_commands_use_rich_message(self) -> None:
+        from unittest.mock import patch
+
+        posted: list[dict] = []
+
+        class FakeResponse:
+            def json(self):
+                return {"ok": True, "result": {"message_id": 1}}
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json=None):
+                posted.append(json)
+                return FakeResponse()
+
+        with patch(
+            "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
+            return_value=FakeClient(),
         ):
-            msg = await self.call(handler)
-            self.assertTrue(msg.replies, handler.__name__)
+            for handler in (
+                bantuan.help,
+                bantuan.help_timer,
+                bantuan.help_qotd,
+                bantuan.help_jadwal_sholat,
+            ):
+                await self.call(handler)
+        self.assertEqual(len(posted), 4)
+        for payload in posted:
+            self.assertIn("markdown", payload["rich_message"])
+            self.assertNotIn("html", payload["rich_message"])
+
+    async def test_help_falls_back_to_plain_reply_when_rich_rejected(self) -> None:
+        from unittest.mock import patch
+
+        class FakeResponse:
+            def json(self):
+                return {"ok": False, "description": "Bad Request: rich_message invalid"}
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json=None):
+                return FakeResponse()
+
+        with patch(
+            "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
+            return_value=FakeClient(),
+        ):
+            msg = await self.call(bantuan.help)
+        self.assertEqual(len(msg.replies), 1)
+        self.assertIn("/set <durasi> <pesan>", msg.replies[0])
+        self.assertIn("/ex_rich_text", msg.replies[0])
+
+    def test_help_lists_every_registered_command(self) -> None:
+        import pathlib
+        import tempfile
+
+        from timerbot.app import build_application
+        from timerbot.config import Settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            app = build_application(
+                Settings(
+                    token="1:T", base_dir=base, db_path=base / "d", log_dir=base / "l",
+                    gambar_dir=base / "g", static_dir=base / "s",
+                )
+            )
+            commands = {
+                command
+                for handlers in app.handlers.values()
+                for handler in handlers
+                if hasattr(handler, "commands")
+                for command in handler.commands
+            }
+        missing = sorted(command for command in commands if f"/{command}" not in bantuan.HELP_MARKDOWN)
+        self.assertEqual(missing, [])
 
     async def test_bio_set_and_read(self) -> None:
         msg = await self.call(me.set_bio, "/setbio programmer", ["programmer"])
@@ -113,7 +190,7 @@ class ExampleCommandTests(HandlerTestBase):
                 return FakeResponse()
 
         with patch(
-            "timerbot.infrastructure.telegram.handlers.example.httpx.AsyncClient",
+            "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
             return_value=FakeClient(),
         ):
             await self.call(example.rich_text)
@@ -144,7 +221,7 @@ class ExampleCommandTests(HandlerTestBase):
                 return FakeResponse()
 
         with patch(
-            "timerbot.infrastructure.telegram.handlers.example.httpx.AsyncClient",
+            "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
             return_value=FakeClient(),
         ):
             await self.call(example.rich_html)
@@ -168,7 +245,7 @@ class ExampleCommandTests(HandlerTestBase):
                 return FakeResponse()
 
         with patch(
-            "timerbot.infrastructure.telegram.handlers.example.httpx.AsyncClient",
+            "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
             return_value=FakeClient(),
         ):
             msg = await self.call(example.rich_text)

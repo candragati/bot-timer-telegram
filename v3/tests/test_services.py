@@ -305,7 +305,10 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         answer = await svc.evaluate_answer(chat_id=-100, user_id=50, text="20", now=NOW)
         self.assertTrue(answer.handled)
         self.assertTrue(answer.verified)
-        self.assertIn("20", await svc.forget_age(50))
+        # forget_age returns one random clue about the recorded age
+        clue = await svc.forget_age(50)
+        self.assertTrue(clue)
+        self.assertNotIn("belum dikasih tau", clue)
         # age too old
         await svc.on_join(chat_id=-100, chat_type="supergroup", user_id=51, user_name="tua")
         old = await svc.evaluate_answer(chat_id=-100, user_id=51, text="70", now=NOW)

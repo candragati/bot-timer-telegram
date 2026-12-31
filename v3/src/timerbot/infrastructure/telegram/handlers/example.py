@@ -12,9 +12,6 @@ check which client features render correctly:
 """
 from __future__ import annotations
 
-import logging
-
-import httpx
 from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -23,11 +20,8 @@ from telegram import (
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from timerbot.botapi import bot_api_base
 from timerbot.infrastructure.telegram.decorators import requires_message
-from timerbot.infrastructure.telegram.runtime import get_runtime
-
-logger = logging.getLogger(__name__)
+from timerbot.infrastructure.telegram.rich import send_rich
 
 #: Bot API 10.1 ``sendRichMessage`` demo payloads (InputRichMessage: exactly one
 #: of ``html``, ``markdown`` or ``blocks``).
@@ -54,29 +48,14 @@ RICH_HTML = (
 )
 
 
-async def _send_rich(update: Update, context: ContextTypes.DEFAULT_TYPE, rich: dict) -> dict | None:
-    """POST to Bot API 10.1 ``sendRichMessage`` (token from ``settings.token``).
-
-    Returns the API result on success, ``None`` on failure (the caller shows a
-    short error); the token never leaves the process in logs.
-    """
+async def _send_rich(update: Update, context: ContextTypes.DEFAULT_TYPE, rich: dict) -> None:
+    """Send a Bot API 10.1 ``sendRichMessage`` and report rejections in chat."""
     message = update.effective_message
-    settings = get_runtime(context).settings
-    url = f"{bot_api_base(settings.bot_api_url)}{settings.token}/sendRichMessage"
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.post(
-                url, json={"chat_id": message.chat.id, "rich_message": rich}
-            )
-        data = response.json()
-    except (httpx.HTTPError, ValueError) as exc:
-        logger.warning("sendRichMessage failed: %s", exc)
-        await message.reply_text("sendRichMessage gagal: %s" % exc)
-        return None
-    if not data.get("ok"):
-        await message.reply_text("sendRichMessage ditolak: %s" % data.get("description"))
-        return None
-    return data.get("result")
+    ok, description = await send_rich(
+        context, message.chat.id, markdown=rich.get("markdown"), html=rich.get("html")
+    )
+    if not ok:
+        await message.reply_text("sendRichMessage gagal: %s" % description)
 
 
 @requires_message
