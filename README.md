@@ -54,7 +54,7 @@ python3 timerbot31.py                    # or: python3 -m timerbot   (after `pip
 
 | CPython | Status | Selected pins |
 | --- | --- | --- |
-| **3.10** | **tested** | matrix via markers: `Pillow==12.3.0`, `python-bidi==0.6.12`, `reportlab==5.1.0`, `pyflakes==4.0.3` (full 213-test suite passes on 3.10.22) |
+| **3.10** | **tested** | matrix via markers: `Pillow==12.3.0`, `python-bidi==0.6.12`, `reportlab==5.1.0`, `pyflakes==4.0.3` (full 215-test suite passes on 3.10.22) |
 | 3.11 | supported | `Pillow==13.0.0`, `python-bidi==0.7.0`, `reportlab==5.2.0`, `pyflakes==4.1.0` |
 | 3.12 | supported | same as 3.11 |
 | **3.13** | **verified** | full suite (tests, pyflakes, compileall) on Linux x86_64 |
@@ -84,6 +84,7 @@ See [`v3/.env.example`](v3/.env.example) for the annotated list.
 | `TZ` | `Asia/Jakarta` | Timezone for daily jobs and messages |
 | `GIT_BRANCH` | current branch | Branch pulled by `/restart_pull` |
 | `RESTART_FILE` | `/tmp/bot_restart_info.json` | File `/restart_pull` writes before re-exec, read back on startup to report the restart |
+| `DROP_PENDING_UPDATES` | `true` | `run_polling(drop_pending_updates=...)`: ignore updates queued while the bot was offline (no burst of old commands on start); set `false` to process the backlog |
 | `BOT_API_URL` | none | Optional custom Bot API endpoint (e.g. `http://127.0.0.1:8082/`); empty, `none` or unreachable at startup falls back to `https://api.telegram.org` |
 | `ENABLE_LEGACY_COMMANDS` | `false` | Register `/cm` `/cyt` `/usmedia` `/umedia` (and `/itungin` when API keys are set) |
 | `ENABLE_CORONA_JOB` | `false` | Run the corona subscription poller (upstream KawalCorona API is dead; off by default) |
@@ -204,7 +205,7 @@ bot-timer-telegram/
     │           ├── jobs.py         timer-poll, corona-poll, daily-backup
     │           ├── compat.py       forward_origin helpers
     │           └── handlers/       thin presentation layer (17 modules)
-    └── tests/                      unittest suite (offline, 213 tests)
+    └── tests/                      unittest suite (offline, 215 tests)
 ```
 
 Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
@@ -215,7 +216,7 @@ runtime container and render the result.
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t . -v   # stdlib unittest (213 tests, offline)
+python -m unittest discover -s tests -t . -v   # stdlib unittest (215 tests, offline)
 python -m compileall -q src scripts            # syntax check
 python -m pyflakes src scripts tests           # lint
 # with dev extras (pip install -e ".[dev]"):

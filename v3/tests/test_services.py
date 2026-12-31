@@ -46,12 +46,49 @@ class ConfigTests(unittest.TestCase):
         }
         settings = load_settings(env, env_file=Path("/tmp/no-such-env-file"))
         self.assertEqual(settings.token, "123:ABC")
+        self.assertTrue(settings.drop_pending_updates)
         self.assertEqual(settings.sudo_ids, frozenset({1, 2, 3}))
         self.assertTrue(settings.enable_corona_job)
         self.assertEqual(settings.bot_chat_id, -100123)
         self.assertEqual(settings.github_webhook_secret, "s3cr3t")
         self.assertEqual(settings.github_webhook_port, 8085)
         self.assertEqual(settings.github_notify_chat_id, -100999)
+
+
+class DropPendingUpdatesTests(unittest.TestCase):
+    def test_default_is_true_and_env_can_disable(self) -> None:
+        from timerbot.config import load_settings
+
+        default = load_settings(
+            {}, require_token=False, env_file=Path("/tmp/no-such-env-file")
+        )
+        self.assertTrue(default.drop_pending_updates)
+        off = load_settings(
+            {"TOKEN": "1:T", "DROP_PENDING_UPDATES": "false"},
+            env_file=Path("/tmp/no-such-env-file"),
+        )
+        self.assertFalse(off.drop_pending_updates)
+        on = load_settings(
+            {"TOKEN": "1:T", "DROP_PENDING_UPDATES": "1"},
+            env_file=Path("/tmp/no-such-env-file"),
+        )
+        self.assertTrue(on.drop_pending_updates)
+
+    def test_main_passes_flag_to_run_polling(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        from timerbot import app as app_module
+        from timerbot.config import Settings
+
+        settings = Settings(token="1:T", drop_pending_updates=False)
+        fake_app = MagicMock()
+        with patch.object(app_module, "load_settings", return_value=settings), \
+             patch.object(app_module, "setup_logging"), \
+             patch.object(app_module, "build_application", return_value=fake_app):
+            app_module.main()
+        kwargs = fake_app.run_polling.call_args.kwargs
+        self.assertFalse(kwargs["drop_pending_updates"])
+        fake_app.run_polling.assert_called_once()
 
 
 class LoggingTests(unittest.TestCase):

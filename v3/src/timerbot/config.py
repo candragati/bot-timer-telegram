@@ -68,6 +68,7 @@ class Settings:
     mathpix_app_key: str | None = None
     wolfram_app_id: str | None = None
     media_target_chat_id: int = -1001162202776
+    drop_pending_updates: bool = True
     enable_legacy_commands: bool = False
     enable_corona_job: bool = False
     enable_backup_job: bool = True
@@ -128,6 +129,7 @@ def load_settings(
         mathpix_app_key=source.get("MATHPIX_APP_KEY") or None,
         wolfram_app_id=source.get("WOLFRAM_APP_ID") or None,
         media_target_chat_id=_as_int(source.get("MEDIA_TARGET_CHAT_ID")) or -1001162202776,
+        drop_pending_updates=_as_bool(source.get("DROP_PENDING_UPDATES"), True),
         enable_legacy_commands=_as_bool(source.get("ENABLE_LEGACY_COMMANDS"), False),
         enable_corona_job=_as_bool(source.get("ENABLE_CORONA_JOB"), False),
         enable_backup_job=_as_bool(source.get("ENABLE_BACKUP_JOB"), True),

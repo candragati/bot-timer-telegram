@@ -179,7 +179,10 @@ def main() -> None:
         settings.timezone,
         sum(len(handlers) for handlers in application.handlers.values()),
     )
-    application.run_polling(allowed_updates=Update.ALL_TYPES)
+    application.run_polling(
+        allowed_updates=Update.ALL_TYPES,
+        drop_pending_updates=settings.drop_pending_updates,
+    )
 
 
 if __name__ == "__main__":
