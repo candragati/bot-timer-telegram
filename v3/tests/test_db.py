@@ -1,10 +1,20 @@
-"""Async tests for the SQLite schema and repositories."""
+"""Async tests for the SQLite schema, migrations and repositories."""
 from __future__ import annotations
 
+import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 
-from bot.db import Database
-from bot.repositories import Repositories
+from timerbot.domain.models import Timer
+from timerbot.infrastructure.database import Database
+from timerbot.infrastructure.repositories import Repositories
+
+LEGACY_TIMER_DDL = (
+    "CREATE TABLE daftar_timer ("
+    "waktu TEXT, chat_id INTEGER, chat_type TEXT, user_id INTEGER, user_name TEXT, "
+    "pesan TEXT, done INTEGER DEFAULT 0, sholat TEXT, kota TEXT)"
+)
 
 
 class DatabaseTests(unittest.IsolatedAsyncioTestCase):
@@ -26,18 +36,27 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertIn(table, names)
 
+    async def test_daftar_timer_has_repeat_seconds_column(self) -> None:
+        rows = await self.db.fetch_all("PRAGMA table_info(daftar_timer)")
+        columns = {row[1] for row in rows}
+        self.assertIn("repeat_seconds", columns)
+
     async def test_timer_lifecycle(self) -> None:
-        await self.repos.timers.schedule(
+        timer_id = await self.repos.timers.schedule(
             waktu="2026-01-01 10:00:00", chat_id=-100, chat_type="supergroup",
             user_id=42, user_name="budi", pesan="halo",
         )
+        self.assertGreater(timer_id, 0)
         due = await self.repos.timers.due_timers("2026-01-01 10:00:00")
         self.assertEqual(len(due), 1)
+        self.assertIsInstance(due[0], Timer)
+        self.assertEqual(due[0].id, timer_id)
         self.assertEqual(due[0].pesan, "halo")
         self.assertEqual(due[0].user_id, 42)
+        self.assertEqual(due[0].repeat_seconds, 0)
         # Not due yet.
         self.assertEqual(await self.repos.timers.due_timers("2026-01-01 09:59:59"), [])
-        await self.repos.timers.mark_done("2026-01-01 10:00:00", -100)
+        await self.repos.timers.mark_done(timer_id)
         self.assertEqual(await self.repos.timers.due_timers("2026-01-02 00:00:00"), [])
 
     async def test_timer_matches_textually_stored_ids(self) -> None:
@@ -48,6 +67,75 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         )
         rows = await self.repos.timers.pending_for_user(-100, 42)
         self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].id, 1)
+
+    async def test_repeat_seconds_roundtrip(self) -> None:
+        timer_id = await self.repos.timers.schedule(
+            waktu="2026-01-01 10:00:00", chat_id=-100, chat_type="supergroup",
+            user_id=42, user_name="budi", pesan="minum obat", repeat_seconds=300,
+        )
+        rows = await self.repos.timers.pending_for_user(-100, 42)
+        self.assertEqual(rows[0].id, timer_id)
+        self.assertEqual(rows[0].repeat_seconds, 300)
+        self.assertTrue(rows[0].is_repeating)
+        self.assertEqual(await self.repos.timers.count_active_repeats(-100, 42), 1)
+        await self.repos.timers.reschedule(timer_id, "2026-01-01 10:05:00")
+        rows = await self.repos.timers.pending_for_user(-100, 42)
+        self.assertEqual(rows[0].waktu, "2026-01-01 10:05:00")
+        self.assertEqual(rows[0].repeat_seconds, 300)
+
+    async def test_repeat_guard_counts_only_pending_repeats(self) -> None:
+        base = dict(chat_id=-100, chat_type="supergroup", user_id=42, user_name="budi")
+        repeating = await self.repos.timers.schedule(
+            waktu="2026-01-01 10:00:00", pesan="a", repeat_seconds=60, **base
+        )
+        await self.repos.timers.schedule(waktu="2026-01-01 10:00:00", pesan="b", **base)
+        self.assertEqual(await self.repos.timers.count_active_repeats(-100, 42), 1)
+        await self.repos.timers.mark_done(repeating)
+        self.assertEqual(await self.repos.timers.count_active_repeats(-100, 42), 0)
+
+    async def test_delete_enforces_ownership(self) -> None:
+        timer_id = await self.repos.timers.schedule(
+            waktu="2026-01-01 10:00:00", chat_id=-100, chat_type="supergroup",
+            user_id=42, user_name="budi", pesan="halo",
+        )
+        self.assertFalse(await self.repos.timers.delete(timer_id, -100, 99))
+        self.assertFalse(await self.repos.timers.delete(timer_id, -200, 42))
+        self.assertEqual(len(await self.repos.timers.pending_for_user(-100, 42)), 1)
+        self.assertTrue(await self.repos.timers.delete(timer_id, -100, 42))
+        self.assertEqual(await self.repos.timers.pending_for_user(-100, 42), [])
+        self.assertFalse(await self.repos.timers.delete(timer_id, -100, 42))
+
+    async def test_delete_accepts_done_and_repeating_rows(self) -> None:
+        done_id = await self.repos.timers.schedule(
+            waktu="2026-01-01 10:00:00", chat_id=-100, chat_type="supergroup",
+            user_id=42, user_name="budi", pesan="done",
+        )
+        await self.repos.timers.mark_done(done_id)
+        repeat_id = await self.repos.timers.schedule(
+            waktu="2026-01-01 10:00:00", chat_id=-100, chat_type="supergroup",
+            user_id=42, user_name="budi", pesan="rep", repeat_seconds=60,
+        )
+        self.assertTrue(await self.repos.timers.delete(done_id, -100, 42))
+        self.assertTrue(await self.repos.timers.delete(repeat_id, -100, 42))
+
+    async def test_delete_all_for_user_only_touches_owner(self) -> None:
+        await self.repos.timers.schedule(
+            waktu="2026-01-01 10:00:00", chat_id=-100, chat_type="supergroup",
+            user_id=42, user_name="budi", pesan="a",
+        )
+        await self.repos.timers.schedule(
+            waktu="2026-01-01 10:00:00", chat_id=-100, chat_type="supergroup",
+            user_id=42, user_name="budi", pesan="b", repeat_seconds=60,
+        )
+        await self.repos.timers.schedule(
+            waktu="2026-01-01 10:00:00", chat_id=-100, chat_type="supergroup",
+            user_id=7, user_name="ani", pesan="c",
+        )
+        self.assertEqual(await self.repos.timers.count_pending_for_user(-100, 42), 2)
+        self.assertEqual(await self.repos.timers.delete_all_for_user(-100, 42), 2)
+        self.assertEqual(await self.repos.timers.count_pending_for_user(-100, 42), 0)
+        self.assertEqual(await self.repos.timers.count_pending_for_user(-100, 7), 1)
 
     async def test_setting_upsert(self) -> None:
         self.assertIsNone(await self.repos.settings.get(-5))
@@ -97,6 +185,60 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row[2], "halo edit")
         await self.repos.rekam.update_bookmark(1, -9, 101, 1)
         self.assertFalse(await self.repos.rekam.has_active(-9))
+
+
+class MigrationTests(unittest.IsolatedAsyncioTestCase):
+    """Opening a legacy database must add ``repeat_seconds`` without data loss."""
+
+    async def test_old_database_is_migrated_in_place(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy.db"
+            connection = sqlite3.connect(path)
+            connection.execute(LEGACY_TIMER_DDL)
+            connection.execute(
+                "INSERT INTO daftar_timer (waktu, chat_id, chat_type, user_id, user_name, "
+                "pesan, done, sholat, kota) VALUES "
+                "('2026-01-01 10:00:00', -100, 'supergroup', 42, 'budi', 'lama', 0, '', '')"
+            )
+            connection.commit()
+            connection.close()
+
+            db = Database(path)
+            await db.connect()
+            try:
+                columns = {row[1] for row in await db.fetch_all("PRAGMA table_info(daftar_timer)")}
+                self.assertIn("repeat_seconds", columns)
+                repos = Repositories.build(db)
+                rows = await repos.timers.pending_for_user(-100, 42)
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0].pesan, "lama")
+                self.assertEqual(rows[0].repeat_seconds, 0)
+                # New repeating timers work on the migrated schema.
+                await repos.timers.schedule(
+                    waktu="2026-01-01 10:01:00", chat_id=-100, chat_type="supergroup",
+                    user_id=42, user_name="budi", pesan="baru", repeat_seconds=30,
+                )
+                rows = await repos.timers.pending_for_user(-100, 42)
+                self.assertEqual({row.pesan for row in rows}, {"lama", "baru"})
+                self.assertEqual(await repos.timers.count_active_repeats(-100, 42), 1)
+            finally:
+                await db.close()
+
+    async def test_migration_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "twice.db"
+            for _ in range(2):
+                db = Database(path)
+                await db.connect()
+                await db.apply_migrations()
+                await db.close()
+            db = Database(path)
+            await db.connect()
+            try:
+                columns = [row[1] for row in await db.fetch_all("PRAGMA table_info(daftar_timer)")]
+                self.assertEqual(columns.count("repeat_seconds"), 1)
+            finally:
+                await db.close()
 
 
 if __name__ == "__main__":

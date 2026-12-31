@@ -1,0 +1,370 @@
+"""Admin-only commands: ``/log``, ``/eval``, ``/bash``, ``/restart_pull``.
+
+Behaviour is preserved from the legacy ``bot_timer`` methods (same SUDO
+check, same output format, same blocked ``/eval`` patterns). Process-level
+helpers live in :mod:`timerbot.application.admin` so they can be unit-tested
+without Telegram.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import datetime
+import io
+import json
+import logging
+import os
+import re
+import sys
+import traceback
+from pathlib import Path
+from typing import Any
+
+from telegram import Message, Update
+from telegram.error import BadRequest
+from telegram.ext import ContextTypes
+
+from timerbot.application.admin import (
+    DANGEROUS_EVAL_PATTERNS,
+    TEXT_LIMIT,
+    build_eval_namespace,
+    capture_output,
+    extract_and_reload_modules,
+    resolve_log_file,
+    run_shell,
+)
+from timerbot.domain.escaping import escape_markdown_v2
+from timerbot.domain.safety import check_code_safety
+from timerbot.infrastructure.telegram.runtime import get_runtime
+
+logger = logging.getLogger(__name__)
+
+
+def _is_sudo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    user = update.effective_user
+    return user is not None and user.id in get_runtime(context).settings.sudo_ids
+
+
+async def _reply(update: Update, text: str, **kwargs: Any) -> Message | None:
+    message = update.effective_message
+    if message is None:
+        return None
+    return await message.reply_text(text, **kwargs)
+
+
+async def _edit(message: Message | None, text: str, **kwargs: Any) -> None:
+    if message is None:
+        return
+    try:
+        await message.edit_text(text, **kwargs)
+    except BadRequest:
+        with contextlib.suppress(Exception):
+            await message.edit_text(escape_markdown_v2(text))
+
+
+def _read_text(path: Path) -> str:
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def _read_bytes(path: Path) -> bytes:
+    return path.read_bytes()
+
+
+# --------------------------------------------------------------------- /log
+async def get_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """``/log`` — download logs, last N lines (``-cut N``), or truncate (``-trun``)."""
+    if not _is_sudo(update, context):
+        await _reply(update, "?? You don't have permission to access logs.")
+        return
+    args = list(context.args or [])
+    if not args:
+        await _reply(
+            update,
+            "**Usage:**\n"
+            "`/log`         - Send all logs\n"
+            "`/log -cut N`  - Send last N lines\n"
+            "`/log -trun`   - Truncate log file\n"
+            "`/log -trun filename` - Truncate specific log",
+            parse_mode="Markdown",
+        )
+        return
+    settings = get_runtime(context).settings
+    message = update.effective_message
+    if message is None:
+        return
+
+    if "-trun" in args:
+        try:
+            file_path = resolve_log_file(args, settings.base_dir)
+
+            def _truncate() -> None:
+                file_path.parent.mkdir(parents=True, exist_ok=True)
+                with file_path.open("w"):
+                    pass
+
+            await asyncio.to_thread(_truncate)
+            await _reply(update, f"File '{file_path.name}' has been truncated successfully.")
+        except Exception as exc:
+            await _reply(update, f"Failed to truncate file: {exc}")
+        return
+
+    wait_msg = await message.reply_text("wait...")
+    try:
+        files = await asyncio.to_thread(lambda: sorted(settings.log_dir.iterdir()))
+    except FileNotFoundError:
+        await wait_msg.delete()
+        await _reply(update, "Logs directory not found")
+        return
+    except Exception as exc:
+        await wait_msg.delete()
+        await _reply(update, f"Error accessing logs directory: {exc}")
+        return
+
+    text = message.text or ""
+    cut_match = re.search(r"\d+", text) if "-cut" in text else None
+    cut = int(cut_match.group()) if cut_match else 100
+    for file_path in files:
+        if not file_path.is_file():
+            continue
+        try:
+            if "-cut" in text:
+                lines = (await asyncio.to_thread(_read_text, file_path)).splitlines()
+                last_lines = "\n".join(lines[-cut:])
+                if len(last_lines) > TEXT_LIMIT:
+                    await message.reply_document(
+                        document=io.BytesIO(last_lines.encode()),
+                        filename=f"{file_path.name}_last_{cut}_lines.txt",
+                        caption=f"Last {cut} lines of {file_path.name}",
+                    )
+                else:
+                    await message.reply_text(last_lines, parse_mode=None)
+            else:
+                content = await asyncio.to_thread(_read_bytes, file_path)
+                await message.reply_document(
+                    document=io.BytesIO(content), filename=file_path.name,
+                    caption=f"Full log file: {file_path.name}",
+                )
+        except Exception as exc:
+            await _reply(update, f"Failed to send log file '{file_path.name}': {exc}")
+    with contextlib.suppress(Exception):
+        await wait_msg.delete()
+
+
+# --------------------------------------------------------------------- /bash
+async def handle_bash(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """``/bash command`` — execute a shell command as a superuser."""
+    try:
+        if not _is_sudo(update, context):
+            await _reply(update, "?? You don't have permission to use this command.", parse_mode="Markdown")
+            return
+        args = list(context.args or [])
+        if not args:
+            await _reply(
+                update,
+                "**Usage:**\n`/bash command`\n\n**Example:**\n`/bash pip install psutil`",
+                parse_mode="Markdown",
+            )
+            return
+        message = update.effective_message
+        if message is None:
+            return
+        cmd = " ".join(args)
+        if cmd.startswith("pip install"):
+            msg = await message.reply_text("**Installing module...**", parse_mode="Markdown")
+            success, output = await run_shell(f"{sys.executable} -m {cmd}")
+            if success:
+                _, reloaded = await asyncio.to_thread(extract_and_reload_modules, output)
+                if reloaded:
+                    await _edit(msg, f"Reloaded modules: {', '.join(reloaded)}")
+            else:
+                await _edit(msg, f"**Installation failed!**\n\n```\n{output}```", parse_mode="Markdown")
+            return
+        msg = await message.reply_text("**Executing...**", parse_mode="Markdown")
+        success, output = await run_shell(cmd)
+        if success:
+            if len(output) > TEXT_LIMIT:
+                await message.reply_document(
+                    document=io.BytesIO(output.encode()), filename="output_bash.txt",
+                    caption="**Bash Output**", parse_mode="Markdown",
+                )
+                with contextlib.suppress(Exception):
+                    await msg.delete()
+            else:
+                await _edit(msg, f"**Output:**\n```\n{output}```", parse_mode="Markdown")
+        else:
+            await _edit(msg, f"**Error:**\n```\n{output}```", parse_mode="Markdown")
+    except Exception as exc:
+        await _reply(update, f"**Error executing command:**\n```\n{exc}```", parse_mode="Markdown")
+
+
+# --------------------------------------------------------------------- /eval
+async def handle_eval(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """``/eval python_code`` — evaluate Python in the bot process (superuser).
+
+    The expression runs in a worker thread (``asyncio.to_thread``) so a
+    blocking expression cannot freeze the event loop. Caveat: ``capture_output``
+    redirects process-wide ``sys.stdout``/``sys.stderr``; concurrent log output
+    may land in the captured buffer.
+    """
+    try:
+        if not _is_sudo(update, context):
+            await _reply(update, "?? You don't have permission to use this command.", parse_mode="Markdown")
+            return
+        message = update.effective_message
+        args = list(context.args or [])
+        if not args or message is None:
+            await _reply(
+                update,
+                "**Usage:**\n`/eval python_code`\n\n**Example:**\n`/eval 2 + 2`\n"
+                "`/eval import platform; platform.python_version()`",
+                parse_mode="Markdown",
+            )
+            return
+        code = (message.text or "").split(None, 1)[1]
+        if any(pattern in code.lower() for pattern in DANGEROUS_EVAL_PATTERNS):
+            await _reply(update, "?? Operation not permitted for security reasons.", parse_mode="Markdown")
+            return
+        msg = await message.reply_text("**Evaluating...**", parse_mode="Markdown")
+        namespace = build_eval_namespace(update=update, context=context, message=message)
+        stdout, stderr, result = await asyncio.to_thread(capture_output, code, namespace)
+        parts = []
+        if stdout:
+            parts.append(f"**Stdout:**\n```\n{stdout}```")
+        if stderr:
+            parts.append(f"**Stderr:**\n```\n{stderr}```")
+        if result:
+            parts.append(f"**Result:**\n```\n{result}```")
+        output_text = "\n\n".join(parts) if parts else "*(No output)*"
+        if len(output_text) > TEXT_LIMIT:
+            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            payload = f"Code:\n{code}\n\n{output_text}".encode()
+            await message.reply_document(
+                document=io.BytesIO(payload), filename=f"output_eval_{timestamp}.txt",
+                caption=f"Eval Output - {timestamp}", parse_mode="Markdown",
+            )
+            with contextlib.suppress(Exception):
+                await msg.delete()
+        else:
+            await _edit(msg, f"**Code:**\n```python\n{code}```\n\n{output_text}", parse_mode="Markdown")
+    except Exception:
+        error_message = f"**Error executing code:**\n\n{traceback.format_exc()}"
+        try:
+            if len(error_message) > TEXT_LIMIT and update.effective_message is not None:
+                timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                await update.effective_message.reply_document(
+                    document=io.BytesIO(error_message.encode()),
+                    filename=f"error_eval_{timestamp}.txt",
+                    caption=f"Eval Error Log - {timestamp}",
+                )
+            else:
+                await _reply(update, error_message, parse_mode="Markdown")
+        except BadRequest:
+            await _reply(update, escape_markdown_v2(error_message), parse_mode="Markdown")
+
+
+# ------------------------------------------------------------- /restart_pull
+async def _git(*args: str, cwd: Path) -> tuple[int, str]:
+    process = await asyncio.create_subprocess_exec(
+        "git", *args, cwd=str(cwd),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    stdout, _ = await process.communicate()
+    return process.returncode or 0, stdout.decode(errors="replace")
+
+
+async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """``/restart_pull`` — git pull the configured branch, sanity-check .py files, re-exec."""
+    if not _is_sudo(update, context):
+        await _reply(update, "? Anda tidak memiliki akses untuk menggunakan perintah ini.")
+        return
+    settings = get_runtime(context).settings
+    message = update.effective_message
+    if message is None:
+        return
+    status = await message.reply_text("?? Memeriksa pembaruan dari GitHub...")
+    branch = settings.git_branch
+    try:
+        code, output = await _git("fetch", cwd=settings.base_dir)
+        if code != 0:
+            await _edit(status, f"? Gagal fetch dari remote:\n```\n{output}```", parse_mode="Markdown")
+            return
+        _, diff_output = await _git(
+            "diff", "--name-only", f"HEAD..origin/{branch}", "--", ":!config.py",
+            cwd=settings.base_dir,
+        )
+        changed_files = [line for line in diff_output.strip().split("\n") if line]
+        if not changed_files:
+            await _edit(status, "? Tidak ada pembaruan yang tersedia.")
+            return
+        await _edit(status, "?? Memeriksa file yang diperbarui...")
+        for changed in changed_files:
+            if not changed.endswith(".py"):
+                continue
+            code, remote_content = await _git("show", f"origin/{branch}:{changed}", cwd=settings.base_dir)
+            if code != 0:
+                await _edit(
+                    status,
+                    f"? Error saat memeriksa file `{changed}`:\n```\n{remote_content}```",
+                    parse_mode="Markdown",
+                )
+                return
+            is_safe, error_msg = await asyncio.to_thread(
+                check_code_safety, remote_content, changed
+            )
+            if not is_safe:
+                await _edit(status, f"? Error terdeteksi di `{changed}`:\n{error_msg}", parse_mode="Markdown")
+                return
+        await _edit(status, "? Pemeriksaan sintaks berhasil.\n?? Mengambil pembaruan...")
+        _, status_out = await _git("status", "--porcelain", cwd=settings.base_dir)
+        stashed = bool(status_out.strip())
+        if stashed:
+            await _edit(status, "?? Ditemukan perubahan lokal, mencoba auto-stash...")
+            code, stash_out = await _git(
+                "stash", "save", f"Auto stash before pull at {datetime.datetime.now()}",
+                cwd=settings.base_dir,
+            )
+            if code != 0:
+                await _edit(status, f"? Gagal melakukan auto-stash:\n```\n{stash_out}```", parse_mode="Markdown")
+                return
+        code, pull_output = await _git("pull", "origin", branch, cwd=settings.base_dir)
+        if code != 0:
+            await _edit(status, f"? Gagal melakukan git pull:\n```\n{pull_output}```", parse_mode="Markdown")
+            return
+        if stashed:
+            code, _ = await _git("stash", "pop", cwd=settings.base_dir)
+            if code != 0:
+                await _edit(
+                    status,
+                    "?? Berhasil pull tapi gagal mengembalikan perubahan lokal. Silakan cek git stash list.",
+                )
+                return
+        prev_msg = f"? Pembaruan berhasil!\nBranch: `{branch}`\n?? Git pull output:\n```\n{pull_output}\n```"
+        payload = json.dumps({"cid": message.chat.id, "message_id": message.message_id, "msg": prev_msg})
+        await asyncio.to_thread(
+            settings.restart_file.write_text, payload, encoding="utf-8"
+        )
+        await _edit(status, prev_msg + "\n?? Memulai ulang bot...", parse_mode="Markdown")
+        os.execl(sys.executable, sys.executable, *sys.argv)
+    except Exception as exc:  # pragma: no cover - process-level failure
+        await asyncio.to_thread(settings.restart_file.unlink, missing_ok=True)
+        error_traceback = traceback.format_exc()
+        error_message = (
+            f"? Terjadi kesalahan saat pembaruan/restart:\n"
+            f"Error type: `{type(exc).__name__}`\nError message: `{exc}`\nTraceback:\n```\n{error_traceback}```"
+        )
+        try:
+            if len(error_message) > TEXT_LIMIT:
+                timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                short = (
+                    f"? Terjadi kesalahan saat pembaruan/restart:\n"
+                    f"Error type: `{type(exc).__name__}`\nError message: `{exc}`"
+                )
+                await message.reply_text(short, parse_mode="Markdown")
+                await message.reply_document(
+                    document=io.BytesIO(error_message.encode()),
+                    filename=f"error_{timestamp}.txt", caption="?? Log detail error",
+                )
+            else:
+                await message.reply_text(error_message, parse_mode="Markdown")
+        except Exception:
+            logger.exception("restart_pull error reporting failed")

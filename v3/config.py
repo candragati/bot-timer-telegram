@@ -1,8 +1,9 @@
 """Backward-compatible configuration shim.
 
-New code uses :func:`bot.config.load_settings`. This module keeps the legacy
-``Config.TOKEN`` / ``Config.BOT_CHAT_ID`` / ... attributes importable without
-creating a synchronous ``Updater`` at import time (the old side effect).
+New code uses :func:`timerbot.config.load_settings`. This module keeps the
+legacy ``Config.TOKEN`` / ``Config.BOT_CHAT_ID`` / ... attributes importable
+without creating a synchronous ``Updater`` at import time (the old side
+effect).
 """
 from __future__ import annotations
 
@@ -10,10 +11,11 @@ import os
 import sys
 
 _V3_DIR = os.path.dirname(os.path.abspath(__file__))
-if _V3_DIR not in sys.path:
-    sys.path.insert(0, _V3_DIR)
+_SRC_DIR = os.path.join(_V3_DIR, "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
 
-from bot.config import Settings, load_settings  # noqa: E402
+from timerbot.config import Settings, load_settings  # noqa: E402
 
 _settings: Settings | None
 try:

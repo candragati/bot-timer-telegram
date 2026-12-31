@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from bot.utils.safety import check_code_safety
+from timerbot.domain.safety import check_code_safety
 
 
 class SafetyCheckerTests(unittest.TestCase):

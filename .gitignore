@@ -9,7 +9,7 @@ v3/gambar
 v3/*.pdf
 v3/emojipy/*
 config.py
-!v3/bot/config.py
+!v3/src/timerbot/config.py
 emojipy/*
 .env
 logs/*

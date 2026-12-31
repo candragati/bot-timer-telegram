@@ -4,9 +4,11 @@ from __future__ import annotations
 import datetime as dt
 import unittest
 
-from bot.utils.timeparse import (
+from timerbot.domain.timeparse import (
     InvalidUnitError,
     duration_seconds,
+    format_duration,
+    parse_interval,
     parse_schedule,
     seconds_until_clock,
     seconds_until_datetime,
@@ -82,6 +84,33 @@ class ParseScheduleTests(unittest.TestCase):
     def test_empty_raises_value_error(self) -> None:
         with self.assertRaises(ValueError):
             parse_schedule([], NOW)
+
+
+class IntervalTests(unittest.TestCase):
+    def test_interval_accepts_durations(self) -> None:
+        self.assertEqual(parse_interval("5"), 5)
+        self.assertEqual(parse_interval("5s"), 5)
+        self.assertEqual(parse_interval("2m"), 120)
+        self.assertEqual(parse_interval("1h"), 3600)
+        self.assertEqual(parse_interval("1j"), 3600)
+
+    def test_interval_accepts_clock_form(self) -> None:
+        self.assertEqual(parse_interval("00:05"), 300)
+        self.assertEqual(parse_interval("00:05:00"), 300)
+        self.assertEqual(parse_interval("01:00:30"), 3630)
+
+    def test_interval_rejects_garbage(self) -> None:
+        with self.assertRaises(ValueError):
+            parse_interval("5x")
+        with self.assertRaises(ValueError):
+            parse_interval("besok")
+
+    def test_format_duration(self) -> None:
+        self.assertEqual(format_duration(5), "5s")
+        self.assertEqual(format_duration(60), "1m")
+        self.assertEqual(format_duration(90), "1m30s")
+        self.assertEqual(format_duration(3600), "1h")
+        self.assertEqual(format_duration(5400), "1h30m")
 
 
 if __name__ == "__main__":

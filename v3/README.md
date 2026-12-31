@@ -1,42 +1,35 @@
-# bot-timer-telegram v3 — async refactor
+# bot-timer-telegram v3 — `timerbot`
 
-Telegram group-assistant bot for the `srabatsrobot` community: timers, prayer
-time reminders, agenda, quote-of-the-day, saved media, chat recording to PDF,
-reputation, ASL/age verification for new members, spam/NSFW filtering, English
-day enforcement, and admin utilities.
+Telegram group-assistant bot for the `srabatsrobot` community: timers (one-shot
+and repeating), prayer-time reminders, agenda, quote-of-the-day, saved media,
+chat recording to PDF, reputation, ASL/age verification for new members,
+spam/NSFW filtering, English-day enforcement, and admin utilities.
 
 This branch (`refactor/solid-async-ptb`) rewrites the original single-file
-`timerbot31.py` (python-telegram-bot 12, threading, sync SQLite, `requests`)
-as a modular, fully asynchronous application on **python-telegram-bot v22.8**
-(async `Application` API, `JobQueue`, `httpx`, `aiosqlite`).
+`timerbot31.py` (python-telegram-bot 12, threading, sync SQLite, `requests`) as a
+**layered, fully asynchronous** package on **python-telegram-bot v22.8**
+(async `Application`, `JobQueue`), `aiosqlite` and `httpx`.
+
+Project-wide overview, command semantics and environment variables live in the
+[top-level README](../README.md). This file documents the internals.
 
 ## Quick start
 
 ```bash
 cd v3
 python3 -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt          # includes python-telegram-bot[job-queue]>=22
-cp .env.example .env                     # then set TOKEN (and BOT_CHAT_ID / BOT_ID)
-python3 timerbot31.py                    # or: python3 -m v3.timerbot31 (from repo root)
+pip install -r requirements.txt          # or: pip install -e .[dev]
+cp .env.example .env                     # set TOKEN (and BOT_CHAT_ID / BOT_ID)
+python3 timerbot31.py                    # or: python3 -m timerbot (after pip install -e .)
 ```
 
-The SQLite file `v3/database` is created automatically from `bot/db.py` DDL if it
-does not exist (`CREATE TABLE IF NOT EXISTS`), and an existing legacy database
-keeps working unchanged (same table and column names).
+The SQLite file `v3/database` is created automatically from the schema in
+`infrastructure/database.py` (`CREATE TABLE IF NOT EXISTS`), and an existing
+legacy database keeps working unchanged: same table and column names, with one
+additive migration (`daftar_timer.repeat_seconds`) applied on connect.
 
-`.gitignore` ignores a top-level `config.py`; the refactor keeps the old
-`v3/config.py` path as a compatibility shim and adds a negation rule for
-`v3/bot/config.py`.
-
-## Entry points
-
-| File | Purpose |
-| --- | --- |
-| `v3/timerbot31.py` | Thin entry point → `bot.main.main()` (long polling) |
-| `v3/app.py` | Optional standalone Flask media viewer (`/` renders `templates/participants.html`, DB opened read-only) |
-| `v3/backup.py` | Async supervisor: runs `timerbot31.py` and restarts it when it exits |
-| `v3/kandang_sarbot.py` | Async process monitor (`git pull` + run + restart + Telegram alerts) and daily 18:00 backup upload |
-| `v3/check_safety_code.py` | Compatibility shim → `bot.utils.safety.check_code_safety` (AST safety check used by `/restart_pull`) |
+`.gitignore` ignores a top-level `config.py`; the legacy `v3/config.py` path
+remains as a compatibility shim and `v3/src/timerbot/config.py` is negated.
 
 ## Why the old code could not simply be updated
 
@@ -49,180 +42,233 @@ keeps working unchanged (same table and column names).
   interpolated with `%` formatting (SQL injection / quoting bugs); several paths
   crashed on missing rows (`bar[0][0]` without checking `jum`).
 * `requests` + `googletrans` + `feedparser.parse(url)` blocked the event loop.
+* Handlers talked to the database directly, so business rules could not be tested
+  or reused without Telegram.
 
 ## Architecture
 
 ```
 v3/
-├── timerbot31.py                 entry point
-├── config.py                     legacy Config shim (no Updater at import)
-├── app.py                        optional Flask viewer
-├── backup.py                     async supervisor
-├── kandang_sarbot.py             process monitor + scheduled backup
-├── check_safety_code.py          safety-checker shim
-├── requirements.txt
-├── .env.example
-├── README.md
-├── templates/participants.html   Flask template used by app.py
-├── bot/
-│   ├── main.py                   build_application(), post_init/post_shutdown, main()
-│   ├── config.py                 Settings dataclass + load_settings() (dotenv)
-│   ├── runtime.py                Runtime container (settings, repos, services) in bot_data
-│   ├── db.py                     aiosqlite Database + schema DDL
-│   ├── jobs.py                   JobQueue: timer-poll (1s), corona-poll (5m), daily-backup (18:00)
-│   ├── kamus.py                  message catalogue (id/en, English on Sundays) verbatim from modul/kamus.py
-│   ├── logging_setup.py          rotating file + console logging
-│   ├── repositories/             data access (one class per domain, parameterised SQL)
-│   │   ├── timers.py             daftar_timer
-│   │   ├── settings.py           setting + blacklist
-│   │   ├── members.py            new_members (ASL verification)
-│   │   ├── profiles.py           afk, bio, me, reputasi
-│   │   ├── quotes.py             qotd
-│   │   ├── media.py              media
-│   │   ├── rekam.py              rekam + rekam_log
-│   │   └── corona.py             kawalCorona + kawalCoronaSub
-│   ├── services/
-│   │   ├── sholat.py             banghasan.com prayer-time API (httpx)
-│   │   ├── langdetect.py         language detection via Google translate endpoint (httpx)
-│   │   ├── nsfw.py               lazy NudeDetector wrapper (optional nudenet)
-│   │   ├── pdf.py                ReportLab renderer for rekam PDF + media catalogue PDF
-│   │   ├── corona.py             KawalCorona API client + Pillow line chart
-│   │   ├── social.py             social-link helpers (pure parsing; legacy /cm /cyt)
-│   │   ├── slideshow.py          httpx media download + ffmpeg slideshow (legacy /cm)
-│   │   └── backup.py             sqlite backup + tar.gz archive sent to BOT_CHAT_ID
-│   ├── utils/
-│   │   ├── timeparse.py          /set duration, clock-time and datetime parsing
-│   │   ├── spam.py               URL stripping + non-Latin spam heuristic
-│   │   ├── escaping.py           MarkdownV2 escaping + name helpers
-│   │   ├── safety.py             AST undefined-name checker
-│   │   └── telegram_compat.py    forward_origin helpers (replaces Message.forward_from)
-│   └── handlers/
-│       ├── __init__.py           register_handlers() — all commands + grouped message handlers
-│       ├── admin.py              /log /eval /bash /restart_pull
-│       ├── timer.py              /start /set /hitung /agenda, prayer schedule, due-timer delivery job
-│       ├── qotd.py               /qotd /dqotd /xqotd /rqotd /sqotd
-│       ├── afk.py                /afk, AFK auto-clear (group 4), mention/reply notice (group 1)
-│       ├── asl.py                new-member prompt, age check (group 5), /lupaUmur /setUmur
-│       ├── langdetect.py         English-day enforcement (group 2)
-│       ├── rekam.py              /baca /tulis /judul + message capture (group 3)
-│       ├── media.py              /media /smedia /xmedia /rmedia
-│       ├── nsfw.py               NSFW filter (group 8)
-│       ├── spam.py               /spam + automatic spam filter (group 7)
-│       ├── reputation/bio/me:    reputasi.py, me.py
-│       ├── setting.py            /setting + username resolution for /qotd
-│       ├── berita.py             /berita (Google News RSS via httpx)
-│       ├── kawal_corona.py       /cor /corstat + coronavirus subscription job
-│       ├── bantuan.py            /help /help_qotd /help_timer /help_jadwal_sholat
-│       └── legacy.py             opt-in: /cm /cyt /usmedia /umedia /itungin
-└── tests/                        unittest suite (no network, no real bot token)
+├── pyproject.toml                     project 'timerbot' (src layout, pytest config)
+├── requirements.txt                   pip requirements (mirrors pyproject deps)
+├── .env.example                       annotated environment template
+├── timerbot31.py                      thin entry → timerbot.app.main()
+├── config.py                          legacy Config shim (no Updater at import)
+├── README.md                          this file
+├── templates/participants.html        Flask template used by scripts/flask_web.py
+├── gambar/                            text assets (avatars/previews, ignored by git)
+├── scripts/                           standalone runnables (sys.path → src/)
+│   ├── backup.py                      asyncio supervisor (restart loop)
+│   ├── kandang_sarbot.py              process monitor + git pull + 18:00 backup
+│   ├── flask_web.py                   optional read-only Flask media viewer
+│   └── check_safety_code.py           standalone AST safety checker
+├── src/timerbot/
+│   ├── __init__.py, __main__.py, app.py, config.py, logging_setup.py
+│   ├── domain/                        pure logic: zero I/O, no Telegram imports
+│   │   ├── models.py                  Timer, AgendaEntry, MediaDescriptor, QuoteRecord,
+│   │   │                              RecordingSession/Entry, MediaEntry, City
+│   │   ├── ports.py                   Protocol interfaces (repositories, integrations,
+│   │   │                              MessengerPort)
+│   │   ├── errors.py                  DomainError hierarchy (user-facing failures)
+│   │   ├── timeparse.py               /set durations, clock/datetime, /repeat intervals
+│   │   ├── spam.py, escaping.py, safety.py, text.py, asl.py
+│   │   └── kamus.py                   id/en message catalogue (English on Sundays)
+│   ├── application/                   use-case services; depend only on ports
+│   │   ├── timers.py                  TimerService (schedule/repeat/agenda/cancel/
+│   │   │                              complete) + TimerDeliveryService
+│   │   ├── prayer.py                  PrayerService (city lookup, schedule)
+│   │   ├── quotes.py                  QuoteService (+ XLSX export)
+│   │   ├── media.py                   MediaService
+│   │   ├── recording.py               RecordingService
+│   │   ├── reputation.py              ReputationService
+│   │   ├── profiles.py                ProfileService, AfkService
+│   │   ├── settings.py                SettingsService (flags, english day)
+│   │   ├── membership.py              MembershipService (ASL flow)
+│   │   ├── english_day.py             EnglishDayService
+│   │   ├── moderation.py              ModerationService (spam bans, filter gates)
+│   │   ├── corona.py                  CoronaStatsService
+│   │   ├── news.py                    NewsService (+ URL/HTML helpers)
+│   │   └── admin.py                   /log /bash /eval helpers (no Telegram)
+│   └── infrastructure/
+│       ├── database.py                aiosqlite Database, schema DDL, column migrations
+│       ├── repositories/              SQLite implementations of the repository ports
+│       │   ├── timers.py              daftar_timer (incl. repeat + ownership-safe delete)
+│       │   ├── settings.py            setting + blacklist
+│       │   ├── members.py             new_members (ASL verification)
+│       │   ├── profiles.py            afk, bio, me, reputasi
+│       │   ├── quotes.py              qotd
+│       │   ├── media.py               media
+│       │   ├── rekam.py               rekam + rekam_log
+│       │   └── corona.py              kawalCorona + kawalCoronaSub
+│       ├── integrations/              external APIs / heavy I/O
+│       │   ├── sholat.py              banghasan.com prayer API (reused AsyncClient)
+│       │   ├── langdetect.py          Google translate detection (reused client)
+│       │   ├── news.py                Google News RSS via httpx + feedparser in a thread
+│       │   ├── nsfw.py                lazy NudeDetector wrapper (optional nudenet)
+│       │   ├── pdf.py                 ReportLab renderer for rekam PDF + media catalogue
+│       │   ├── corona.py              KawalCorona API + Pillow line chart
+│       │   ├── social.py              social-link parsing helpers
+│       │   ├── slideshow.py           httpx media download + ffmpeg slideshow
+│       │   ├── backup.py              sqlite backup + tar.gz archive (in a thread)
+│       │   └── icetea.py              IceTea bridge notification for ASL
+│       └── telegram/                  Telegram adapter
+│           ├── runtime.py             typed DI container: Integrations / Services / Runtime
+│           ├── messenger.py           MessengerPort adapter over Bot (+ UnboundMessenger)
+│           ├── jobs.py                timer-poll (1 s), corona-poll (5 min), daily-backup (18:00)
+│           ├── compat.py              forward_origin helpers (replace Message.forward_from)
+│           └── handlers/              thin presentation layer (17 modules)
+│               ├── __init__.py        register_handlers() — 40 commands + message groups 1-8
+│               ├── timer.py           /start /set /repeat /hitung /agenda /hapus + prayer
+│               ├── admin.py           /log /eval /bash /restart_pull
+│               ├── qotd.py, media.py, rekam.py, afk.py, me.py, reputasi.py, setting.py
+│               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
+│               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
+│               └── legacy.py          opt-in: /cm /cyt /usmedia /umedia /itungin
+└── tests/                             offline unittest suite (86 tests)
 ```
 
-Design rules applied:
+### Layers and dependency rule
 
-* **Single responsibility** – each handler module owns one feature; one
-  repository class per table group; external APIs and rendering live in
-  services; pure helpers in utils.
-* **Dependency injection** – handlers obtain a frozen `Runtime` (settings,
-  repositories, services) from `context.application.bot_data["runtime"]` via
-  `get_runtime(context)`; nothing imports a global `Updater` or `Bot`.
-* **Async everywhere** – `httpx.AsyncClient` for HTTP, `aiosqlite` for the DB,
-  `asyncio.create_subprocess_*` for git/ffmpeg/shell, `asyncio.to_thread` for
-  blocking CPU work (ReportLab, PyMuPDF-free PDF rendering, Pillow charts),
-  `JobQueue` instead of `threading.Thread`/`while True`.
-* **Parameterised SQL** – every query uses `?` placeholders. Identity lookups
-  compare `CAST(chat_id AS TEXT) = ?` so both INTEGER- and TEXT-typed legacy
-  rows match. The only dynamically interpolated SQL identifiers are whitelisted
-  setting column names and the reputation column.
-* **No side effects at import** – `bot.main.build_application(settings)` builds
-  the `Application` offline; the DB connects in `post_init`.
+```
+app.py (composition root) ── builds PTB Application, Database, Runtime
+   │
+   ▼
+infrastructure/telegram/   handlers, jobs, runtime container, messenger
+   │  depends on ▼
+application/               use-case services (TimerService, QuoteService, ...)
+   │  depends on ▼
+domain/                    models, ports (Protocols), errors, pure rules
+   ▲  implemented by ▲
+infrastructure/repositories/ (SQLite)   infrastructure/integrations/ (HTTP, PDF, ...)
+```
 
-## Commands (parity with master: 38 commands)
+* **`domain/`** has no I/O and no third-party imports (except `emoji` in
+  `application/reputation.py`). `timeparse`, `spam`, `escaping`, `safety`,
+  `text`, `asl` and `kamus` are pure functions/constants, unit-tested directly.
+* **`application/`** holds all business rules and workflow. Each service takes
+  its collaborators through a constructor typed with a port from
+  `domain/ports.py` (e.g. `TimerService(timers: TimerRepositoryPort)`,
+  `EnglishDayService(settings, blacklist, language, messenger)`). Services
+  raise typed `DomainError`s (`InvalidRepeatIntervalError`, `RepeatLimitError`,
+  `TimerNotFoundError`-style) and return domain models or small result
+  dataclasses; they never import `telegram`, `aiosqlite` or `httpx`.
+  `application/` does not import `infrastructure/` at all (verified by grep).
+* **`infrastructure/`** implements the ports: `TimerRepository` satisfies
+  `TimerRepositoryPort`, `SholatService` satisfies `PrayerTimesProvider`,
+  `TelegramMessenger` satisfies `MessengerPort`, etc. Ports are `Protocol`s, so
+  adapters need not inherit anything and tests can pass duck-typed fakes.
+* **`infrastructure/telegram/handlers/`** are thin: parse Telegram arguments →
+  call one application service → render the returned objects into replies.
+  Grep confirms handlers contain no `repos.` access and no SQL.
+* **`app.py`** is the only place that knows concrete classes: it builds the
+  `Database`, the PTB `Application`, then `build_runtime(settings, database,
+  application.bot)` wires `Repositories` → `Integrations` → `Services` → `Runtime`
+  and stores it in `bot_data["runtime"]`.
 
-`/log`, `/eval`, `/bash`, `/restart_pull`, `/start`, `/afk`, `/setbio`, `/bio`,
-`/setme`, `/me`, `/qotd`, `/dqotd`, `/xqotd`, `/rqotd`, `/sqotd`, `/setting`,
-`/berita`, `/baca`, `/tulis`, `/judul`, `/help`, `/help_qotd`, `/help_timer`,
-`/help_jadwal_sholat`, `/agenda`, `/media`, `/smedia`, `/xmedia`, `/rmedia`,
-`/set`, `/hitung`, `/rg`, `/rb`, `/cor`, `/corstat`, `/lupaUmur`, `/setUmur`,
-`/spam`.
+### SOLID rationale
 
-Command names are registered lowercase (`/lupaUmur` → `lupaumur`); PTB matches
-command names case-insensitively.
-
-### Message handlers and group numbers (identical to master)
-
-| Group | Filter | Handler |
-| --- | --- | --- |
-| 0 | `filters.StatusUpdate.NEW_CHAT_MEMBERS` | `asl.asl` (greet / start 10-minute ASL timer) |
-| 1 | mention / text_mention / reply | `afk.reply_afk` |
-| 2 | `filters.ALL` | `langdetect.echo` (English-day enforcement) |
-| 3 | text, video, photo, document, forwarded, sticker | `rekam.isi` (record messages) |
-| 4 | `~filters.COMMAND` | `afk.sudah_nongol` (clear AFK, send sticker) |
-| 5 | `filters.TEXT` | `asl.check_age` (parse ASL answer) |
-| 7 | `filters.TEXT` | `spam.cekspam` (auto-ban spam when `setting spam ON`) |
-| 8 | text, video, photo, document, forwarded | `nsfw.cek` (delete NSFW media when `setting nsfw ON`) |
-
-Legacy commands that were commented out in master are available behind
-`ENABLE_LEGACY_COMMANDS=true`: `/cm` (social media download), `/cyt` (YouTube),
-`/usmedia`, `/umedia`, and `/itungin` (requires `MATHPIX_APP_ID`,
-`MATHPIX_APP_KEY`, `WOLFRAM_APP_ID`).
-
-### Jobs (replace the legacy threads)
-
-| Job | Schedule | Replaces |
-| --- | --- | --- |
-| `timer-poll` | every 1 s | `bot_timer.timer()` thread: fires due `daftar_timer` rows (plain timers, sholat/tahajud reminders, ASL ban timers), marks `done=1` |
-| `corona-poll` | every 300 s | `bot_timer.timer_corona()` (defined in master but never wired) |
-| `daily-backup` | 18:00 `TZ` | `set_backup()` inside the timer loop: copies DB → `backup.db`, tars `*.py` + `database`, sends to `BOT_CHAT_ID` |
-
-The `/restart_pull` flow still writes `/tmp/bot_restart_info.json` and
-`os.execl`s the process; `post_init` edits/sends the restart confirmation
-message (old `check_restart_message`).
-
-## Features preserved (modul → new location)
-
-| Legacy module | New location |
+| Principle | How it is applied |
 | --- | --- |
-| `afk.py` | `bot/handlers/afk.py` |
-| `asl.py` | `bot/handlers/asl.py` |
-| `bantuan.py` | `bot/handlers/bantuan.py` |
-| `berita.py` | `bot/handlers/berita.py` |
-| `bio.py`, `me.py` | `bot/handlers/me.py` |
-| `buatPdf.py`, `buatPdfMedia.py` | `bot/services/pdf.py` (`PdfService.build_rekam_pdf`, `build_media_pdf`) |
-| `kalkulus.py` | `bot/handlers/legacy.py::itungin` (opt-in) |
-| `kamus.py` | `bot/kamus.py` (messages copied verbatim) |
-| `kawalCorona.py` | `bot/handlers/kawal_corona.py` + `bot/services/corona.py` |
-| `langdetect.py` | `bot/handlers/langdetect.py` + `bot/services/langdetect.py` |
-| `media.py` | `bot/handlers/media.py` (+ `cmedia` → `legacy.py::cm`) |
-| `nsfw.py` | `bot/handlers/nsfw.py` + `bot/services/nsfw.py` |
-| `qotd.py` | `bot/handlers/qotd.py` |
-| `rekam.py` | `bot/handlers/rekam.py` |
-| `reputasi.py` | `bot/handlers/reputasi.py` |
-| `setting.py` | `bot/handlers/setting.py` |
-| `umedia.py` | `bot/handlers/legacy.py::usmedia` / `umedia` (opt-in) |
-| `timerbot31.py` methods | `bot/handlers/{timer,admin,spam,asl,langdetect,...}` |
-| `config.py` (`Config`, `eksekusi`) | `bot/config.py`, `bot/db.py`, `bot/repositories/*` |
-| `check_safety_code.py` | `bot/utils/safety.py` (+ root shim) |
-| `app.py`, `backup.py`, `kandang_sarbot.py` | rewritten in place (async, no hardcoded secrets) |
+| **S**ingle responsibility | One module per feature. `TimerService` owns timer rules; `TimerRepository` owns `daftar_timer` SQL; `handlers/timer.py` owns Telegram formatting; `kamus.py` owns texts; `jobs.py` owns scheduling. The old 1814-line god-class is gone. |
+| **O**pen/closed | New timer kinds are added by extending `Timer` / the delivery service, not by editing SQL callers. Integration ports let new providers (e.g. another prayer API) be substituted without touching `PrayerService`. |
+| **L**iskov | Every repository/integration/fake used in tests is substitutable for its port (the test suite passes a `FakeBot` through `TelegramMessenger` and a stub `PdfRenderer`). |
+| **I**nterface segregation | Ports are small and per-aggregate (`SettingRepositoryPort` ≠ `QuoteRepositoryPort`; `MessengerPort` holds only outbound calls services need) instead of one fat "Repository" interface. |
+| **D**ependency inversion | Services depend on `Protocol`s in `domain/ports.py`; SQLite, HTTP and Telegram are injected at the composition root (`app.build_application` → `runtime.build_runtime`). |
 
-## Database compatibility
+### Runtime container
 
-Tables (created with `CREATE TABLE IF NOT EXISTS` in `bot/db.py`):
+The old monolith `Runtime(settings, repos, sholat, corona, pdf, nsfw, language)`
+was replaced by three typed dataclasses in `infrastructure/telegram/runtime.py`:
+
+* `Integrations` – outbound adapters (`sholat`, `corona`, `pdf`, `nsfw`, `language`,
+  `news`, `icetea`) with `aclose()` to release HTTP clients on shutdown.
+* `Services` – one named attribute per application use case (`timers`, `delivery`,
+  `prayer`, `quotes`, `media`, `moderation`, `recordings`, `reputation`, `profiles`,
+  `afk`, `settings`, `membership`, `english_day`, `corona`, `news`).
+* `Runtime` – `settings`, `services`, `integrations`, `database`, `messenger`,
+  `repositories` (kept only so tests/diagnostics can reach concrete repos;
+  handlers do not use it) plus `aclose()` for shutdown.
+
+Handlers obtain it with `get_runtime(context)` from `bot_data[RUNTIME_KEY]`.
+
+## Async design
+
+* **Database:** `aiosqlite` connection wrapped in `Database`; every query is
+  awaited and serialised with an `asyncio.Lock` so `execute`/`commit` cannot
+  interleave. No sync `sqlite3` in request paths — only `integrations/backup.py`
+  (inside `asyncio.to_thread`) and the standalone Flask script.
+* **HTTP:** every integration owns a lazily-created, reused `httpx.AsyncClient`
+  (`SholatService`, `CoronaService`, `LanguageDetector`, `NewsClient`,
+  `IceTeaBridge`) and an `aclose()`; `Runtime.aclose()` closes them on
+  `post_shutdown`. Legacy `/cm` `/cyt` `/itungin` paths use short-lived
+  `async with httpx.AsyncClient(...)` blocks inside the opt-in legacy handler.
+* **CPU / blocking work in `asyncio.to_thread`:** ReportLab PDF rendering
+  (`PdfService` fetches rows async, renders in a thread), Pillow chart rendering
+  (`CoronaService.render_chart_async`), NudeDetector inference
+  (`NsfwService.analyse`), `feedparser.parse`, SQLite backup + tar creation,
+  openpyxl workbook build (`QuoteService.export_xlsx`), log file reads/writes and
+  AST safety checks in admin handlers, and `/eval` code execution
+  (`capture_output` runs in a thread; see the caveat below).
+* **Subprocesses:** `asyncio.create_subprocess_exec/shell` for git, shell
+  commands and ffmpeg; `scripts/backup.py` and `scripts/kandang_sarbot.py` use
+  asyncio subprocesses too.
+* **Scheduling:** PTB `JobQueue` replaces the polling thread and the backup
+  thread: `timer-poll` every second, `corona-poll` every 300 s, `daily-backup`
+  at 18:00 `TZ`. Auto-deleting ASL prompts use `asyncio.create_task` +
+  `asyncio.sleep` instead of `time.sleep(5)`.
+* **No `time.sleep`, `threading`, `requests` anywhere** in `src/` (verified by
+  grep); no sync network or sleep calls remain in handlers.
+* **Shutdown:** `post_shutdown` awaits `runtime.aclose()` (integration clients +
+  database).
+* **Caveat:** `/eval` executes admin-supplied Python in a worker thread;
+  `capture_output` redirects process-wide `sys.stdout`/`sys.stderr`, so log lines
+  emitted while it runs can appear in the captured output. This is documented in
+  the handler docstring.
+
+## Database schema and migrations
+
+Tables (created with `CREATE TABLE IF NOT EXISTS` in `infrastructure/database.py`):
 `daftar_timer`, `afk`, `bio`, `me`, `reputasi`, `setting`, `blacklist`,
 `new_members`, `media`, `qotd`, `rekam`, `rekam_log`, `kawalCorona`,
-`kawalCoronaSub`. Columns match every SQL statement in the legacy code.
-Legacy ids stored as TEXT or INTEGER are matched with `CAST(... AS TEXT) = ?`.
+`kawalCoronaSub`. Column sets match the SQL of the legacy code. Legacy ids stored
+as TEXT or INTEGER are matched with `CAST(... AS TEXT) = ?`.
 
-## Environment variables
+Additive migrations are declared in `COLUMN_MIGRATIONS` and applied by
+`Database.apply_migrations()` after the DDL on every connect:
 
-See `v3/.env.example`. Required: `TOKEN`. Optional: `BOT_ID`, `BOT_CHAT_ID`,
-`SUDO_IDS`, `TZ` (default `Asia/Jakarta`), `DB_PATH`, `LOG_DIR`, `GIT_BRANCH`
-(default `master`), `ICETEA`, `API_SOCMED`, `QKEY`, `MATHPIX_APP_ID`,
-`MATHPIX_APP_KEY`, `WOLFRAM_APP_ID`, `MEDIA_TARGET_CHAT_ID`,
-`ENABLE_LEGACY_COMMANDS`, `ENABLE_CORONA_JOB`, `ENABLE_BACKUP_JOB`.
+| Table | Column | Definition | Purpose |
+| --- | --- | --- | --- |
+| `daftar_timer` | `repeat_seconds` | `INTEGER DEFAULT 0` | `/repeat` interval in seconds; `0` = one-shot |
 
-Legacy hardcoded values moved to env: SUDO ids (now `SUDO_IDS`, defaulting to
-the original three ids), the MathPix/Wolfram keys (were literals in
-`modul/kalkulus.py`) and the ngrok token (was hardcoded in `v3/app.py`).
+The migration checks `PRAGMA table_info(table)` and issues
+`ALTER TABLE ... ADD COLUMN` only when the column is missing, so it is
+idempotent and safe on legacy database files (covered by
+`tests/test_db.py::MigrationTests`).
+
+`daftar_timer.rowid` is the user-facing timer id shown in `/agenda` and accepted
+by `/hapus`. Deletes filter on `rowid AND chat_id AND user_id`, so a member can
+only remove their own timers in that chat. Repeating timers stay `done = 0`;
+after delivery `TimerService.complete()` moves `waktu` to `now + repeat_seconds`
+(`reschedule`) instead of marking them done. One-shot timers are marked `done = 1`.
+
+## Timer semantics
+
+* `/set` and `/hitung` create one-shot rows (`repeat_seconds = 0`).
+* `/repeat <durasi|HH:MM:SS> <pesan>` validates: interval ≥ `MIN_REPEAT_SECONDS`
+  (5 s), message non-empty, active repeating timers for the user in that chat <
+  `MAX_REPEATS_PER_USER` (10); all constants live in `application/timers.py`.
+* The `timer-poll` job selects `done = 0 AND waktu <= now` ordered by
+  `waktu, rowid` (idempotent catch-up). For each due row
+  `TimerDeliveryService.deliver()` builds the message (prayer template, ban
+  action or plain `pesan - [name](tg://user?id=…)`), sends it via the messenger
+  port, then calls `TimerService.complete()`: repeating → reschedule, one-shot →
+  mark done. Delivery failures still complete the row so one bad row cannot kill
+  the loop.
+* `/agenda` shows `#id`, due time, message, `[ulang tiap <interval>]` for
+  repeating timers and the overdue marker. Overdue one-shots are marked done;
+  overdue repeats stay pending for the poller.
+* `/hapus <id>` deletes one owned row (any state). `/hapus all` prints the count
+  and asks for `/hapus all ya`; the confirmed form deletes all owned rows.
 
 ## Deliberate behaviour fixes (vs master)
 
@@ -245,63 +291,90 @@ These are bugs in master that would crash or misbehave; feature intent is kept:
 8. Reputation rendering handles one-sided sums (`SUM(reputasi_bad)` is NULL when
    only good reputation exists).
 9. `timer_poll` selects `waktu <= now AND done = 0` (idempotent catch-up)
-   instead of exact-second equality; delivery failures mark the row done so one
-   bad row cannot kill the loop (master's thread died on any exception).
+   instead of exact-second equality.
 10. KawalCorona province matching is case-insensitive; the subscription poller
     delivers when `waktu_berikutnya <= now` (master required equality, which the
     300 s job could not hit reliably). `/corstat` now actually sends the chart.
-11. All SQL is parameterised (legacy string interpolation allowed quotes/
-    injection problems); qotd duplicate check still matches legacy rows that
+11. All SQL is parameterised; qotd duplicate check still matches legacy rows that
     stored `''`-escaped quotes.
 12. Timers/ASL prompts use `asyncio.sleep` + background delete tasks instead of
     a blocking `time.sleep(5)` with a shared global list.
 13. `/xqotd` exports to an in-memory XLSX (`BytesIO`); `/bash` and `/eval` attach
-    `BytesIO` outputs instead of temp files in the working directory.
+    in-memory outputs instead of temp files in the working directory.
 14. `/corstat` charts are drawn with Pillow (600×400 PNG) instead of
     pygal+svglib+reportlab renderPM (which needs the optional `rlPyCairo`/cairo
     system library in modern ReportLab).
-15. `backup.py` is now a working restart loop; the original returned on the
-    first non-zero exit. `kandang_sarbot.py` keeps its behaviour but uses
-    `asyncio` subprocesses and `httpx`.
+15. `backup.py` is a working restart loop; the original returned on the first
+    non-zero exit. `kandang_sarbot.py` keeps its behaviour but uses `asyncio`
+    subprocesses and `httpx`.
 16. Bans use `Bot.ban_chat_member` (v12 `kick_chat_member` was removed); media
     `thumb` uses `thumbnail`; forwards use `Message.forward_origin` helpers.
+17. Timer ids are exposed to users (`/agenda`) and used for deletion; all
+    mutations are scoped to `(chat_id, user_id)`.
 
-## Known gaps / assumptions
+## Deployment
 
-* **No live Telegram run**: verification is offline (imports, Application build,
-  handler/command parity, DB/repository tests, fake-bot timer delivery, PDF,
-  archive, Flask and chart rendering). A real `TOKEN` is needed for end-to-end
-  polling. Tell `TOKEN=...` and run `python3 v3/timerbot31.py`.
-* `/restart_pull` still assumes the production layout from master (branch
-  `master`, `GIT_BRANCH` override available, `:!config.py` exclude, `os.execl`).
-* `/eval` executes synchronously on the event loop (admin-only, short
-  expressions; same as master) — a long expression blocks other updates.
-* `nudenet` is optional: if not installed, the NSFW filter logs a single warning
-  and skips detection. It loads an ONNX model (~100 MB) on first use.
-* Legacy KawalCorona API (`api.kawalcorona.com`) is dead upstream; the
-  `/cor`, `/corstat` and `corona-poll` paths are implemented and unit-testable
-  with it mocked, but cannot be validated against the live service.
-* The legacy `/cm` social downloader, `/cyt` and `/itungin` remain opt-in and
-  less tested than the always-on commands; their parsing helpers are covered by
-  unit tests.
-* `app.py` reads channel id `-1001162202776` by default (`MEDIA_CHAT_ID` env
-  overrides). `flask_ngrok2` is optional; ngrok is used only when
-  `NGROK_AUTH_TOKEN` is set.
-* The legacy PDFs referenced Candara fonts (`arial_0.ttf`, `arialbd_0.ttf`,
-  `ariali_0.ttf`) in `v3/` that are not in the repository. The renderer uses
-  them when present and falls back to Helvetica.
+* **Entry points:** `python3 timerbot31.py`, `python -m timerbot` (after
+  `pip install -e .`), or the console script `timerbot`.
+* **Supervision:** `python3 scripts/backup.py` restarts the bot on exit;
+  `python3 scripts/kandang_sarbot.py` pulls `GIT_BRANCH`, runs the bot, restarts
+  with cooldown after repeated crashes, alerts `BOT_CHAT_ID`, and uploads the
+  source+database archive daily at 18:00.
+* **Media viewer:** `python3 scripts/flask_web.py` serves `templates/participants.html`
+  (`MEDIA_CHAT_ID` selects the chat, `DB_PATH` the database, optional
+  `NGROK_AUTH_TOKEN` exposes it through `flask_ngrok2`).
+* **Restart from chat:** `/restart_pull` (SUDO) fetches, AST-checks changed `.py`
+  files with `domain.safety.check_code_safety`, pulls, writes
+  `/tmp/bot_restart_info.json` and `os.execl`s the process; `post_init` reports
+  the result to the originating chat.
+* **Backups:** `daily-backup` job (18:00 `TZ`) copies the DB and tars `*.py` +
+  database, then sends it to `BOT_CHAT_ID`.
 
-## Tests
+## Testing
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t .
+python -m unittest discover -s tests -t . -v     # offline, no token, no network
+python -m compileall -q src scripts
+python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **51 tests, OK** (time parsing, spam heuristic, AST
-safety checker, kamus, social parsing, language-detect cleanup, schema + all
-repositories, fake-bot timer delivery incl. ban/sholat/failure paths,
-offline Application build with exact command list / handler groups / job
-names). Also verified with `py_compile`/`compileall`, `pyflakes` (clean), a
-ReportLab PDF build, backup tar creation, Flask `/` request and PNG chart
-rendering.
+Result on this branch: **86 tests, OK**, pyflakes clean, compileall clean.
+Coverage includes:
+
+| File | Focus |
+| --- | --- |
+| `test_timeparse.py` | `/set` durations, clock/datetime, `/repeat` interval parsing + formatting |
+| `test_spam.py`, `test_safety.py`, `test_helpers.py` | spam heuristics, AST safety checker, kamus completeness, social parsing, language-detect cleanup, English-day window |
+| `test_db.py` | schema tables, `repeat_seconds` column, ownership-safe delete, delete-all, repeat counting, legacy-DB migration + idempotency, settings/qotd/rekam repositories |
+| `test_timers.py` | `TimerService`: schedule, repeat guards (min interval, empty message, per-user limit), ownership-enforced cancel, cancel-all, agenda overdue logic, complete/reschedule |
+| `test_timer_delivery.py` | fake-bot delivery: plain message, repeating reschedule + second fire + `/hapus` stop, sholat template, ban, failed ban |
+| `test_commands_timer.py` | handler-level `/set`, `/repeat`, `/agenda`, `/hapus`, `/hapus all` flows through services to replies |
+| `test_registration.py` | offline `build_application`: 40 commands (38 legacy parity + `/repeat` + `/hapus`), handler groups 0–8, job names, runtime wiring, opt-in legacy commands |
+
+Also verified manually: ReportLab PDF build, Flask `GET /` with the template,
+script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
+
+## Known gaps / assumptions
+
+* **No live Telegram run on this branch:** verification is offline (imports,
+  Application build, handler/command parity, DB/repository/migration tests,
+  fake-bot delivery, handler flows, PDF, Flask). A real `TOKEN` is needed for
+  end-to-end polling.
+* `/restart_pull` still assumes the production layout (`GIT_BRANCH` override
+  available, `:!config.py` exclude, `os.execl`); it was not re-tested against a
+  live remote.
+* `nudenet` is optional: if not installed, the NSFW filter logs a single warning
+  and skips detection. It loads an ONNX model (~100 MB) on first use.
+* Legacy KawalCorona API (`api.kawalcorona.com`) is dead upstream; the `/cor`,
+  `/corstat` and `corona-poll` paths are implemented and unit-testable with it
+  mocked, but cannot be validated against the live service.
+* The legacy `/cm` social downloader, `/cyt` and `/itungin` remain opt-in and
+  less tested than the always-on commands; their parsing helpers are covered by
+  unit tests.
+* `scripts/flask_web.py` reads channel id `-1001162202776` by default
+  (`MEDIA_CHAT_ID` env overrides) and uses `templates/` relative to the project
+  root.
+* The legacy PDFs referenced Candara fonts (`arial_0.ttf`, `arialbd_0.ttf`,
+  `ariali_0.ttf`) in `v3/` that are not in the repository. The renderer uses
+  them when present and falls back to Helvetica.

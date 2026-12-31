@@ -15,8 +15,8 @@ emoji
 Pillow
 python-dateutil
 
-# Optional dependencies
-# - flask: standalone media viewer (v3/app.py)
+# Optional dependencies (install via `pip install -e .[viewer]` / `.[nsfw]` / `.[heic]`)
+# - flask: standalone media viewer (scripts/flask_web.py)
 flask
 # - nudenet: NSFW image filter (/setting nsfw ON); loads an ONNX model
 # nudenet

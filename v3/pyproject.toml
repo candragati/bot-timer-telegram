@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "timerbot"
+version = "4.0.0"
+description = "Async, layered Telegram group-assistant bot (timers, prayer times, quotes, media, moderation)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "python-telegram-bot[job-queue]>=22.0,<23",
+    "python-dotenv",
+    "aiosqlite",
+    "httpx",
+    "feedparser",
+    "openpyxl",
+    "reportlab",
+    "python-bidi",
+    "arabic-reshaper",
+    "emojipy",
+    "emoji",
+    "Pillow",
+    "python-dateutil",
+]
+
+[project.optional-dependencies]
+viewer = ["flask"]
+nsfw = ["nudenet"]
+heic = ["pillow-heif"]
+dev = ["pyflakes", "pytest", "pytest-asyncio"]
+
+[project.scripts]
+timerbot = "timerbot.app:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+asyncio_mode = "auto"

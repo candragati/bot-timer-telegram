@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from bot.utils.spam import is_spam_text, remove_urls_no_regex
+from timerbot.domain.spam import is_spam_text, remove_urls_no_regex
 
 
 class RemoveUrlsTests(unittest.TestCase):

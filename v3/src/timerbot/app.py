@@ -1,0 +1,115 @@
+"""Composition root: build the PTB application and run long polling."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from zoneinfo import ZoneInfo
+
+from telegram import Update
+from telegram.ext import Application, ApplicationBuilder, ContextTypes, Defaults
+
+from timerbot.config import Settings, load_settings
+from timerbot.infrastructure.database import Database
+from timerbot.infrastructure.telegram.handlers import register_handlers
+from timerbot.infrastructure.telegram.jobs import register_jobs
+from timerbot.infrastructure.telegram.runtime import RUNTIME_KEY, Runtime, build_runtime
+from timerbot.logging_setup import setup_logging
+
+logger = logging.getLogger(__name__)
+
+DATABASE_KEY = "database"
+
+
+async def post_init(application: Application) -> None:
+    """Connect the database, then report a restart if ``/restart_pull`` asked for it."""
+    runtime: Runtime = application.bot_data[RUNTIME_KEY]
+    await runtime.database.connect()
+    logger.info("Bot started; database at %s", runtime.settings.db_path)
+    await notify_restart(application)
+
+
+async def post_shutdown(application: Application) -> None:
+    """Close integration clients and the database connection cleanly."""
+    runtime: Runtime | None = application.bot_data.get(RUNTIME_KEY)
+    if runtime is not None:
+        await runtime.aclose()
+
+
+async def notify_restart(application: Application) -> None:
+    """Edit/send the message written by ``/restart_pull`` before ``os.execl``."""
+    runtime: Runtime = application.bot_data[RUNTIME_KEY]
+    restart_file = runtime.settings.restart_file
+    exists = await asyncio.to_thread(restart_file.exists)
+    if not exists:
+        return
+    try:
+        raw = await asyncio.to_thread(restart_file.read_text, encoding="utf-8")
+        data = json.loads(raw)
+        chat_id = data.get("cid")
+        if chat_id:
+            text = f"{data['msg']}\n? Bot berhasil direstart!"
+            try:
+                await application.bot.edit_message_text(
+                    chat_id=chat_id, message_id=data["message_id"], text=text,
+                    parse_mode="Markdown",
+                )
+            except Exception:
+                await application.bot.send_message(chat_id=chat_id, text=text, parse_mode="Markdown")
+    except Exception:
+        logger.exception("failed to send restart notification")
+    finally:
+        await asyncio.to_thread(restart_file.unlink, missing_ok=True)
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Log unhandled handler exceptions (legacy ``bot_timer.error``)."""
+    logger.error("Update %s caused error %s", update, context.error, exc_info=context.error)
+
+
+def build_application(
+    settings: Settings,
+    *,
+    database: Database | None = None,
+    runtime: Runtime | None = None,
+) -> Application:
+    """Build the PTB ``Application`` without any network calls.
+
+    The database is connected in :func:`post_init` when polling starts, so
+    this function is safe to call in tests.
+    """
+    settings.ensure_directories()
+    database = database or Database(settings.db_path)
+    application = (
+        ApplicationBuilder()
+        .token(settings.token)
+        .defaults(Defaults(tzinfo=ZoneInfo(settings.timezone)))
+        .concurrent_updates(True)
+        .post_init(post_init)
+        .post_shutdown(post_shutdown)
+        .build()
+    )
+    runtime = runtime or build_runtime(settings, database, application.bot)
+    application.bot_data[RUNTIME_KEY] = runtime
+    application.bot_data[DATABASE_KEY] = database
+    register_handlers(application, settings)
+    register_jobs(application, settings)
+    application.add_error_handler(error_handler)
+    return application
+
+
+def main() -> None:
+    """Load settings, configure logging and start long polling."""
+    settings = load_settings()
+    setup_logging(settings)
+    application = build_application(settings)
+    logger.info(
+        "Starting bot in timezone %s (timer poll every 1s, %d handlers)",
+        settings.timezone,
+        sum(len(handlers) for handlers in application.handlers.values()),
+    )
+    application.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()

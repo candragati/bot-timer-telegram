@@ -4,10 +4,10 @@ from __future__ import annotations
 import datetime
 import unittest
 
-from bot.kamus import _MESSAGES, kamus
-from bot.handlers.langdetect import english_day_window
-from bot.services.langdetect import clean_text_for_detection
-from bot.services.social import (
+from timerbot.application.english_day import english_day_window
+from timerbot.domain.kamus import _MESSAGES, kamus
+from timerbot.domain.text import clean_text_for_detection
+from timerbot.infrastructure.integrations.social import (
     build_caption,
     detect_social_endpoint,
     extract_first_url,

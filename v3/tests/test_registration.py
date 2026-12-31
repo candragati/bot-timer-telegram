@@ -1,12 +1,12 @@
-"""Offline checks that the application builds and registers the legacy command set."""
+"""Offline checks that the application builds and registers the full command set."""
 from __future__ import annotations
 
 import pathlib
 import tempfile
 import unittest
 
-from bot.config import Settings
-from bot.main import build_application
+from timerbot.app import build_application
+from timerbot.config import Settings
 
 LEGACY_COMMANDS = {
     "log", "eval", "bash", "restart_pull", "start", "afk", "setbio", "bio", "setme", "me",
@@ -15,7 +15,10 @@ LEGACY_COMMANDS = {
     "xmedia", "rmedia", "set", "hitung", "rg", "rb", "cor", "corstat", "lupaumur", "setumur",
     "spam",
 }
-LEGACY_GROUPS = {0: 39, 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 7: 1, 8: 1}
+#: New timer-management commands added on top of the legacy parity set.
+NEW_COMMANDS = {"repeat", "hapus"}
+ALL_COMMANDS = LEGACY_COMMANDS | NEW_COMMANDS
+LEGACY_GROUPS = {0: 41, 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 7: 1, 8: 1}
 
 
 class ApplicationBuildTests(unittest.TestCase):
@@ -35,13 +38,24 @@ class ApplicationBuildTests(unittest.TestCase):
                 if hasattr(handler, "commands")
                 for command in handler.commands
             }
-            self.assertEqual(commands, LEGACY_COMMANDS)
+            self.assertEqual(commands, ALL_COMMANDS)
+            self.assertTrue(LEGACY_COMMANDS <= commands)
             self.assertEqual(
                 {group: len(handlers) for group, handlers in application.handlers.items()},
                 LEGACY_GROUPS,
             )
             job_names = {job.name for job in application.job_queue.jobs()}
             self.assertEqual(job_names, {"timer-poll", "corona-poll", "daily-backup"})
+
+    def test_runtime_is_wired_into_bot_data(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            application = build_application(self._settings(tmp))
+            runtime = application.bot_data["runtime"]
+            self.assertIsNotNone(runtime.services.timers)
+            self.assertIsNotNone(runtime.services.delivery)
+            self.assertIsNotNone(runtime.services.prayer)
+            self.assertIsNotNone(runtime.integrations.pdf)
+            self.assertIs(application.bot_data["database"], runtime.database)
 
     def test_legacy_commands_are_opt_in(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

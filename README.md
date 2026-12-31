@@ -1,56 +1,247 @@
-# bot-timer-telegram + test lagi
->telegram bot timer
+# bot-timer-telegram
+
+> Telegram group-assistant bot for the `srabatsrobot` community — timers, prayer-time
+> reminders, quotes, saved media, chat recording, reputation, ASL verification and
+> moderation.
 
 [![](https://img.shields.io/badge/Telegram-Account-blue.svg)](https://t.me/srabatsrobot)
-![](https://img.shields.io/badge/Python-3-green.svg)
+![](https://img.shields.io/badge/Python-3.10%2B-green.svg)
 
-*pengembangan dari file timer.py pada folder example python-telegram-bot*
+The bot started life as `timer.py` from the python-telegram-bot examples and grew a
+whole group-management feature set. It now lives in [`v3/`](v3/README.md) as a
+**layered, fully asynchronous** package (`timerbot`) built on
+**python-telegram-bot v22** (async `Application`, `JobQueue`), `aiosqlite` and
+`httpx`.
 
-## usage example:
+* **Architecture & design notes:** [`v3/README.md`](v3/README.md)
+* **Legacy history:** this branch (`refactor/solid-async-ptb`) replaces the original
+  single-file `timerbot31.py` (PTB 12, threads, sync SQLite, `requests`); the
+  `master` branch keeps the legacy implementation.
 
-**`/set 5 oke`** = 5 detik kemudian bot menulis 'oke'
+## Features
 
-**`/set 5s oke`** = 5 detik kemudian bot menulis 'oke'
+| Area | What it does |
+| --- | --- |
+| Timers | `/set` one-shot timers (duration, `HH:MM:SS`, `YYYY-MM-DD HH:MM:SS`), `/repeat` recurring timers, `/hitung` raw seconds, `/agenda` with timer ids, `/hapus` to cancel your own timers |
+| Prayer times | `/set sholat <kota>` schedules today's reminders (imsak, terbit, dzuhur/jumat, ashar, maghrib, isya, plus a derived tahajud time) |
+| Quotes | `/qotd` save/display, `/rqotd` random, `/dqotd` hide, `/sqotd` stats, `/xqotd` XLSX export |
+| Saved media | `/smedia` store a replied media under a keyword, `/media` resend by keyword, `/rmedia` random, `/xmedia` download previews |
+| Chat recording | `/baca` … `/tulis` captures messages (text, photos, stickers, forwards) into a PDF with avatars; `/judul` sets title/author |
+| Profiles & reputation | `/setbio`, `/bio`, `/setme`, `/me`, `/afk` (+ auto AFK reply and welcome-back sticker), `/rg` / `/rb` reputation |
+| New-member ASL | 10-minute ASL prompt with ban timer, age history validation, `/lupaUmur`, `/setUmur` |
+| Moderation | Spam heuristics with auto-ban, NSFW filter (optional `nudenet`), English-day enforcement with warnings and 24 h mute |
+| Group settings | `/setting en|asl|spam|nsfw <value>` (admins only) |
+| Misc | `/berita` Google News RSS, `/cor` / `/corstat` COVID stats + charts and subscriptions, `/help*`, admin `/log` `/bash` `/eval` `/restart_pull` |
 
-**`/set 5m oke`** = 5 menit kemudian bot menulis 'oke'
+## Quick start
 
-**`/set 5h oke`** = 5 jam kemudian bot menulis 'oke'
+```bash
+git clone <repo> bot-timer-telegram
+cd bot-timer-telegram/v3
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt          # includes python-telegram-bot[job-queue]>=22
+cp .env.example .env                     # then set TOKEN (and BOT_CHAT_ID / BOT_ID)
+python3 timerbot31.py                    # or: python3 -m timerbot   (after `pip install -e .`)
+```
 
-**`/set 5j oke`** = 5 jam kemudian bot menulis 'oke'
+* Python **3.10+** is required.
+* The SQLite database (`v3/database` by default) is created and migrated
+  automatically on first start; an existing legacy database keeps working.
+* `pip install -e .` in `v3/` makes `timerbot` importable; `python -m pytest` then
+  runs the suite from `v3/`.
 
+## Environment variables
 
+See [`v3/.env.example`](v3/.env.example) for the annotated list.
 
-**`/set 13:00:00 oke`** = pada pukul 13:00:00 bot menulis 'oke'
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `TOKEN` | — (**required**) | Telegram bot token (`BOT_TOKEN` also accepted) |
+| `BOT_ID` | none | The bot's own user id (ignored when it joins a group) |
+| `BOT_CHAT_ID` | none | Chat receiving backups and operational alerts |
+| `SUDO_IDS` | legacy 3 admin ids | Comma-separated Telegram ids allowed to use `/eval` `/bash` `/log` `/restart_pull` |
+| `DB_PATH` | `v3/database` | SQLite database file |
+| `LOG_DIR` | `v3/logs` | Rotating log directory |
+| `TZ` | `Asia/Jakarta` | Timezone for daily jobs and messages |
+| `GIT_BRANCH` | `master` | Branch pulled by `/restart_pull` |
+| `ENABLE_LEGACY_COMMANDS` | `false` | Register `/cm` `/cyt` `/usmedia` `/umedia` (and `/itungin` when API keys are set) |
+| `ENABLE_CORONA_JOB` | `true` | Run the corona subscription poller |
+| `ENABLE_BACKUP_JOB` | `true` | Daily 18:00 backup upload |
+| `ICETEA`, `API_SOCMED`, `QKEY`, `MATHPIX_APP_ID`, `MATHPIX_APP_KEY`, `WOLFRAM_APP_ID`, `MEDIA_TARGET_CHAT_ID` | none | Optional integrations |
 
-**`/set 2018-12-11 01:02:03 oke`** = pada tanggal 11 desember 2018, jam 01:02:03 bot menulis 'oke'
+## Command reference
 
+40 commands are registered by default: the 38 legacy-parity commands plus `/repeat` and `/hapus`
+(group 0 holds 41 handlers because the new-members message handler lives there too).
 
-## jadwal sholat:
-**`/set sholat <nama kota>`**<br>
-_cek daftar nama2 kota yang tersedia di https://api.banghasan.com/sholat/format/json/kota_
+### Timers
 
-## cek agenda
-**`/agenda`**
+| Command | Description |
+| --- | --- |
+| `/set <durasi> <pesan>` | One-shot timer. Duration: bare seconds (`5`), `5s`, `5d`, `5m`, `5h`, `5j` |
+| `/set HH:MM:SS <pesan>` | One-shot timer today at that clock time |
+| `/set YYYY-MM-DD HH:MM:SS <pesan>` | One-shot timer at an exact date/time |
+| `/set sholat <kota>` | Schedule today's prayer reminders for a city (see [city list](https://api.banghasan.com/sholat/format/json/kota)) |
+| `/repeat <durasi\|HH:MM:SS> <pesan>` | **Recurring timer**: fires every interval until `/hapus <id>`. Minimum 5 s, max 10 active repeats per user per chat |
+| `/hitung <detik> <pesan>` | Timer given raw seconds |
+| `/agenda` | List your pending timers: `#id`, due time, message, `[ulang tiap <interval>]` for repeats, overdue marker |
+| `/hapus <id>` | Delete your own timer by id (pending, done or repeating) |
+| `/hapus all` | Show how many timers you have; add `ya` (`/hapus all ya`) to delete them all |
+| `/start` | Greeting / usage hint |
 
-## todo  
- - [x] jadwal sholat
- - [x] penambahan timer dengan format jam
- - [x] penambahan timer dengan format tanggal
- - [x] pembuatan database
- - [ ] hapus timer
- - [ ] repeated timer
+Examples:
 
+```
+/set 5 oke                     → bot writes 'oke' after 5 seconds
+/set 5m oke                    → 5 minutes
+/set 2h oke                    → 2 hours
+/set 13:00:00 sholat           → today at 13:00:00
+/set 2018-12-11 01:02:03 oke   → that date and time
+/set sholat jakarta            → prayer reminders for Jakarta
+/repeat 5m minum obat          → repeats every 5 minutes until /hapus <id>
+/repeat 00:30:00 laporan       → repeats every 30 minutes (HH:MM:SS interval)
+/agenda                        → #12 2026-12-31 10:05:00 minum obat [ulang tiap 5m]
+/hapus 12                      → stops the repeating timer
+/hapus all ya                  → deletes every timer you own in this chat
+```
 
-## requirements
-python-telegram-bot
-emoji
-openpyxl
-googletrans
-reportlab
-python-bidi
-arabic_reshaper
+Ownership is enforced in SQL: `/hapus <id>` only deletes rows whose `chat_id` and
+`user_id` both match the caller, so ids cannot be used to touch other members'
+timers. `/agenda` shows ids so members can copy the id they want to remove.
 
-#### change log
+### Other commands
+
+| Group | Commands |
+| --- | --- |
+| Help | `/help`, `/help_timer`, `/help_jadwal_sholat`, `/help_qotd` |
+| Quotes | `/qotd` (reply to save, or `/qotd <id>`), `/rqotd`, `/dqotd <id>`, `/sqotd [member\|@username]`, `/xqotd` |
+| Media | `/smedia <keyword>` (reply), `/media <keyword>`, `/rmedia`, `/xmedia` |
+| Recording | `/baca`, `/tulis`, `/judul` (reply) |
+| Profiles | `/setbio <teks>` (reply), `/bio` (reply), `/setme <teks>`, `/me`, `/afk <alasan>` |
+| Reputation | `/rg <alasan>` (reply), `/rb <alasan>` (reply) |
+| Settings | `/setting en <Sen..Sun\|clear>`, `/setting asl\|spam\|nsfw ON\|OFF[\|UMUR]` |
+| ASL | `/lupaUmur`, `/setUmur <umur>` |
+| Misc | `/berita [id\|en] [kata kunci]`, `/cor <provinsi\|sub\|unsub>`, `/corstat <provinsi>`, `/spam` (reply) |
+| Admin (SUDO) | `/log`, `/log -cut N`, `/log -trun [name]`, `/bash <cmd>`, `/eval <python>`, `/restart_pull` |
+| Legacy (opt-in) | `/cm`, `/cyt`, `/usmedia`, `/umedia`, `/itungin` |
+
+Automatic behaviour (message handler groups, unchanged from master):
+new members get the ASL prompt (group 0), mentions/replies to AFK members are
+answered (group 1), non-English messages on the English day are warned/muted
+(group 2), messages are recorded while `/baca` is active (group 3), any message
+clears AFK (group 4), ASL answers are parsed (group 5), spam is auto-banned when
+`setting spam ON` (group 7), NSFW media is deleted when `setting nsfw ON` (group 8).
+
+## Architecture
+
+```
+bot-timer-telegram/
+├── README.md                       this file
+└── v3/
+    ├── pyproject.toml              project 'timerbot' (src layout, pytest config)
+    ├── README.md                   detailed architecture / SOLID / async / DB notes
+    ├── requirements.txt            pip requirements (mirrors pyproject dependencies)
+    ├── .env.example                annotated environment template
+    ├── timerbot31.py               thin entry → timerbot.app.main()
+    ├── config.py                   legacy Config shim (no Updater at import)
+    ├── templates/participants.html Flask template for the media viewer
+    ├── gambar/                     text assets (legacy avatars/previews folder)
+    ├── scripts/
+    │   ├── backup.py               asyncio supervisor (restart loop)
+    │   ├── kandang_sarbot.py       process monitor + git pull + 18:00 backup
+    │   ├── flask_web.py            optional read-only Flask media viewer
+    │   └── check_safety_code.py    standalone AST safety checker
+    ├── src/timerbot/
+    │   ├── app.py                  composition root (build_application / main)
+    │   ├── __main__.py             python -m timerbot
+    │   ├── config.py               Settings dataclass + load_settings()
+    │   ├── logging_setup.py        rotating file + console logging
+    │   ├── domain/                 pure logic, zero I/O
+    │   │   ├── models.py           Timer, AgendaEntry, MediaDescriptor, ...
+    │   │   ├── ports.py            Protocol interfaces (repos, integrations, Messenger)
+    │   │   ├── errors.py           DomainError hierarchy
+    │   │   ├── timeparse.py        /set durations, clock/datetime, /repeat intervals
+    │   │   ├── spam.py, escaping.py, safety.py, text.py, asl.py
+    │   │   └── kamus.py            id/en message catalogue
+    │   ├── application/            use-case services (depend only on ports)
+    │   │   ├── timers.py           TimerService, TimerDeliveryService
+    │   │   ├── prayer.py, quotes.py, media.py, recording.py, reputation.py
+    │   │   ├── profiles.py, settings.py, membership.py, english_day.py
+    │   │   ├── moderation.py, corona.py, news.py, admin.py
+    │   └── infrastructure/
+    │       ├── database.py         aiosqlite wrapper + schema + migrations
+    │       ├── repositories/       SQLite implementations of the repo ports
+    │       ├── integrations/       sholat, corona, langdetect, nsfw, pdf, slideshow,
+    │       │                       backup, social, news, icetea
+    │       └── telegram/
+    │           ├── runtime.py      typed DI container (Integrations/Services/Runtime)
+    │           ├── messenger.py    MessengerPort adapter over Bot
+    │           ├── jobs.py         timer-poll, corona-poll, daily-backup
+    │           ├── compat.py       forward_origin helpers
+    │           └── handlers/       thin presentation layer (17 modules)
+    └── tests/                      unittest suite (offline, 86 tests)
+```
+
+Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
+never import repositories or SQL; they call application services through the
+runtime container and render the result.
+
+## Development & testing
+
+```bash
+cd v3
+python -m unittest discover -s tests -t . -v   # stdlib unittest (86 tests, offline)
+python -m compileall -q src scripts            # syntax check
+python -m pyflakes src scripts tests           # lint
+# with dev extras (pip install -e ".[dev]"):
+python -m pytest -q
+```
+
+Tests never touch the network or a real bot token: they cover time/interval
+parsing, spam/safety/AST helpers, kamus completeness, the SQLite schema and
+migrations (including a legacy DB without `repeat_seconds`), every repository,
+the timer use cases (schedule, repeat guards/limits, ownership-enforced cancel,
+agenda, reschedule), fake-bot delivery, handler-level `/set` `/repeat` `/agenda`
+`/hapus` flows, and an offline `build_application` with exact command, handler
+group and job assertions.
+
+## Legacy migration notes
+
+* **Layout:** `v3/bot/*` moved to `v3/src/timerbot/{domain,application,infrastructure}`
+  and the standalone scripts to `v3/scripts/`. Entry points (`v3/timerbot31.py`,
+  `v3/config.py`) keep working; `v3/app.py` is now `v3/scripts/flask_web.py`,
+  `v3/backup.py` → `v3/scripts/backup.py`, `v3/kandang_sarbot.py` →
+  `v3/scripts/kandang_sarbot.py`.
+* **Database:** same tables and column names; one additive migration
+  (`daftar_timer.repeat_seconds INTEGER DEFAULT 0`) is applied automatically on
+  connect via `PRAGMA table_info` + `ALTER TABLE`, so old database files keep
+  working untouched.
+* **Behaviour:** intentional bug fixes from the refactor are listed in
+  [`v3/README.md`](v3/README.md#deliberate-behaviour-fixes-vs-master).
+* **Legacy commands** (`/cm`, `/cyt`, `/usmedia`, `/umedia`, `/itungin`) stay opt-in
+  via `ENABLE_LEGACY_COMMANDS=true`.
+
+## TODO
+
+- [x] jadwal sholat
+- [x] penambahan timer dengan format jam
+- [x] penambahan timer dengan format tanggal
+- [x] pembuatan database
+- [x] hapus timer — `/hapus <id>` and `/hapus all` (confirm with `/hapus all ya`); ids shown in `/agenda`; ownership enforced by chat + user; works for pending, done and repeating rows
+- [x] repeated timer — `/repeat <durasi|HH:MM:SS> <pesan>`; fires and reschedules itself; interval stored in `daftar_timer.repeat_seconds` (auto-migrated); min 5 s, max 10 active repeats per user per chat; `/hapus <id>` stops it; `/agenda` marks repeats with `[ulang tiap …]`
+
+## Requirements
+
+python-telegram-bot[job-queue] (>=22,<23), python-dotenv, aiosqlite, httpx,
+feedparser, openpyxl, reportlab, python-bidi, arabic-reshaper, emojipy, emoji,
+Pillow, python-dateutil; optional: flask (media viewer), nudenet (NSFW filter),
+pillow-heif (HEIC thumbnails). See `v3/requirements.txt`.
+
+## Change log
+
+- 2026-12 (refactor/solid-async-ptb): layered `src/timerbot` package (domain /
+  application / infrastructure), fully async I/O, `/hapus` + `/repeat` timer
+  commands, DB migration for `repeat_seconds`, rewritten READMEs, 86 offline tests.
 - 22-12-2018 : tambahan waktu sholat tahajud
 - 30-11-2018 : hari jum'at, sholat dzuhur berubah menjadi sholat jumat
 - 25-11-2018 : khusus hari minggu, bot akan menggunakan bahasa inggris (mengikuti rules pada group @KodingTeh)
@@ -59,4 +250,3 @@ arabic_reshaper
 - 15-11-2018 : tambah fitur agenda
 - 13-11-2018 : timerbot versi 3 mulai menggunakan database sqlite
 - 02-11-2018 : fix bug markdown. thanks @MuhShalah007
-
