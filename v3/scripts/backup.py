@@ -4,8 +4,8 @@ The original script spawned ``python3 ~/v3/timerbot31.py`` from a background
 thread and returned on the first non-zero exit. This version is a proper
 asyncio restart loop with logging and a configurable delay.
 
-Run with ``python3 scripts/backup.py`` (the standalone Flask viewer is now
-``scripts/flask_web.py``; this file is the process supervisor).
+Run with ``python3 scripts/backup.py`` (the standalone media viewer is now
+``scripts/web_viewer.py``; this file is the process supervisor).
 """
 from __future__ import annotations
 

@@ -25,7 +25,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-viewer = ["flask==3.1.3"]
+viewer = ["quart==0.23.1"]
 nsfw = ["nudenet"]        # optional, not installed in the verified environment
 heic = ["pillow-heif"]    # optional, not installed in the verified environment
 dev = ["pyflakes==4.1.0", "pytest", "pytest-asyncio"]

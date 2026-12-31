@@ -17,8 +17,8 @@ Pillow==13.0.0
 python-dateutil==4.0.0
 
 # Optional dependencies (install via `pip install -e .[viewer]` / `.[nsfw]` / `.[heic]`)
-# - flask: standalone media viewer (scripts/flask_web.py)
-flask==3.1.3
+# - quart: async ASGI media viewer (scripts/web_viewer.py)
+quart==0.23.1
 # - nudenet: NSFW image filter (/setting nsfw ON); loads an ONNX model
 #   not pinned: optional and not installed in the verified environment
 # nudenet

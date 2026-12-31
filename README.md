@@ -145,12 +145,13 @@ bot-timer-telegram/
     ├── .env.example                annotated environment template
     ├── timerbot31.py               thin entry → timerbot.app.main()
     ├── config.py                   legacy Config shim (no Updater at import)
-    ├── templates/participants.html Flask template for the media viewer
+    ├── templates/participants.html media-viewer template (scripts/web_viewer.py)
     ├── gambar/                     text assets (legacy avatars/previews folder)
     ├── scripts/
     │   ├── backup.py               asyncio supervisor (restart loop)
     │   ├── kandang_sarbot.py       process monitor + git pull + 18:00 backup
-    │   ├── flask_web.py            optional read-only Flask media viewer
+    │   ├── web_viewer.py          optional async Quart (ASGI) media viewer
+    │   ├── flask_web.py           compat alias → web_viewer.py
     │   └── check_safety_code.py    standalone AST safety checker
     ├── src/timerbot/
     │   ├── app.py                  composition root (build_application / main)
@@ -210,7 +211,8 @@ group and job assertions.
 
 * **Layout:** `v3/bot/*` moved to `v3/src/timerbot/{domain,application,infrastructure}`
   and the standalone scripts to `v3/scripts/`. Entry points (`v3/timerbot31.py`,
-  `v3/config.py`) keep working; `v3/app.py` is now `v3/scripts/flask_web.py`,
+  `v3/config.py`) keep working; `v3/app.py` is now `v3/scripts/web_viewer.py`
+  (async Quart viewer; `flask_web.py` kept as alias),
   `v3/backup.py` → `v3/scripts/backup.py`, `v3/kandang_sarbot.py` →
   `v3/scripts/kandang_sarbot.py`.
 * **Database:** same tables and column names; one additive migration
@@ -233,9 +235,9 @@ group and job assertions.
 
 ## Requirements
 
-python-telegram-bot[job-queue] (>=22,<23), python-dotenv, aiosqlite, httpx,
-feedparser, openpyxl, reportlab, python-bidi, arabic-reshaper, emojipy, emoji,
-Pillow, python-dateutil; optional: flask (media viewer), nudenet (NSFW filter),
+python-telegram-bot[job-queue]==22.8, python-dotenv, aiosqlite, httpx,
+feedparser, openpyxl, reportlab, python-bidi, arabic-reshaper, emoji,
+Pillow, python-dateutil; optional: quart (async media viewer), nudenet (NSFW filter),
 pillow-heif (HEIC thumbnails). See `v3/requirements.txt`.
 
 ## Change log

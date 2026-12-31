@@ -55,12 +55,13 @@ v3/
 ├── timerbot31.py                      thin entry → timerbot.app.main()
 ├── config.py                          legacy Config shim (no Updater at import)
 ├── README.md                          this file
-├── templates/participants.html        Flask template used by scripts/flask_web.py
+├── templates/participants.html        template used by scripts/web_viewer.py (Quart)
 ├── gambar/                            text assets (avatars/previews, ignored by git)
 ├── scripts/                           standalone runnables (sys.path → src/)
 │   ├── backup.py                      asyncio supervisor (restart loop)
 │   ├── kandang_sarbot.py              process monitor + git pull + 18:00 backup
-│   ├── flask_web.py                   optional read-only Flask media viewer
+│   ├── web_viewer.py                 optional async Quart (ASGI) media viewer
+│   ├── flask_web.py                  compat alias → web_viewer.py
 │   └── check_safety_code.py           standalone AST safety checker
 ├── src/timerbot/
 │   ├── __init__.py, __main__.py, app.py, config.py, logging_setup.py
@@ -198,7 +199,7 @@ Handlers obtain it with `get_runtime(context)` from `bot_data[RUNTIME_KEY]`.
 * **Database:** `aiosqlite` connection wrapped in `Database`; every query is
   awaited and serialised with an `asyncio.Lock` so `execute`/`commit` cannot
   interleave. No sync `sqlite3` in request paths — only `integrations/backup.py`
-  (inside `asyncio.to_thread`) and the standalone Flask script.
+  (inside `asyncio.to_thread`); the standalone viewer uses `aiosqlite` too.
 * **HTTP:** every integration owns a lazily-created, reused `httpx.AsyncClient`
   (`SholatService`, `CoronaService`, `LanguageDetector`, `NewsClient`,
   `IceTeaBridge`, `LegacyHttpClient`) and an `aclose()`; `Runtime.aclose()`
@@ -325,9 +326,10 @@ These are bugs in master that would crash or misbehave; feature intent is kept:
   `python3 scripts/kandang_sarbot.py` pulls `GIT_BRANCH`, runs the bot, restarts
   with cooldown after repeated crashes, alerts `BOT_CHAT_ID`, and uploads the
   source+database archive daily at 18:00.
-* **Media viewer:** `python3 scripts/flask_web.py` serves `templates/participants.html`
-  (`MEDIA_CHAT_ID` selects the chat, `DB_PATH` the database, optional
-  `NGROK_AUTH_TOKEN` exposes it through `flask_ngrok2`).
+* **Media viewer:** `python3 scripts/web_viewer.py` (async Quart/ASGI) serves
+  `templates/participants.html` (`MEDIA_CHAT_ID` selects the chat, `DB_PATH` the
+  database, optional `NGROK_AUTH_TOKEN` exposes it through ngrok when `pyngrok`
+  is installed; `PORT` defaults to 5000). `scripts/flask_web.py` is a compat alias.
 * **Restart from chat:** `/restart_pull` (SUDO) fetches, AST-checks changed `.py`
   files with `domain.safety.check_code_safety`, pulls, writes
   `/tmp/bot_restart_info.json` and `os.execl`s the process; `post_init` reports
@@ -357,14 +359,14 @@ Coverage includes:
 | `test_commands_timer.py` | handler-level `/set`, `/repeat`, `/agenda`, `/hapus`, `/hapus all` flows through services to replies |
 | `test_registration.py` | offline `build_application`: 40 commands (38 legacy parity + `/repeat` + `/hapus`), handler groups 0–8, job names, runtime wiring, opt-in legacy commands |
 
-Also verified manually: ReportLab PDF build, Flask `GET /` with the template,
+Also verified manually: ReportLab PDF build, Quart `GET /` with the template,
 script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
 
 ## Known gaps / assumptions
 
 * **No live Telegram run on this branch:** verification is offline (imports,
   Application build, handler/command parity, DB/repository/migration tests,
-  fake-bot delivery, handler flows, PDF, Flask). A real `TOKEN` is needed for
+  fake-bot delivery, handler flows, PDF, Quart). A real `TOKEN` is needed for
   end-to-end polling.
 * `/restart_pull` still assumes the production layout (`GIT_BRANCH` override
   available, `:!config.py` exclude, `os.execl`); it was not re-tested against a
@@ -377,7 +379,7 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
 * The legacy `/cm` social downloader, `/cyt` and `/itungin` remain opt-in and
   less tested than the always-on commands; their parsing helpers are covered by
   unit tests.
-* `scripts/flask_web.py` reads channel id `-1001162202776` by default
+* `scripts/web_viewer.py` reads channel id `-1001162202776` by default
   (`MEDIA_CHAT_ID` env overrides) and uses `templates/` relative to the project
   root.
 * The legacy PDFs referenced Candara fonts (`arial_0.ttf`, `arialbd_0.ttf`,
