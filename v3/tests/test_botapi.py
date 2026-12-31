@@ -1,0 +1,146 @@
+"""Tests for the optional custom Telegram Bot API endpoint (BOT_API_URL)."""
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from timerbot.app import build_application
+from timerbot.botapi import OFFICIAL_BOT_API, bot_api_base, pick_bot_api, probe_bot_api
+from timerbot.config import Settings, load_settings
+
+
+class BotApiBaseTests(unittest.TestCase):
+    def test_none_and_empty_mean_official(self) -> None:
+        for value in (None, "", "  ", "none", "NONE", "official", "default"):
+            self.assertEqual(bot_api_base(value), OFFICIAL_BOT_API, value)
+
+    def test_custom_url_gets_slash_bot_and_no_trailing_slash(self) -> None:
+        self.assertEqual(bot_api_base("http://127.0.0.1:8082"), "http://127.0.0.1:8082/bot")
+        self.assertEqual(bot_api_base("http://127.0.0.1:8082/"), "http://127.0.0.1:8082/bot")
+        self.assertEqual(bot_api_base("http://127.0.0.1:8082/bot"), "http://127.0.0.1:8082/bot")
+        self.assertEqual(bot_api_base("http://127.0.0.1:8082/bot/"), "http://127.0.0.1:8082/bot")
+
+    def test_env_loading(self) -> None:
+        settings = load_settings(
+            {"TOKEN": "1:T", "BOT_API_URL": "http://127.0.0.1:8082/"},
+            env_file=Path("/tmp/no-such-env-file"),
+        )
+        self.assertEqual(settings.bot_api_url, "http://127.0.0.1:8082/")
+        empty = load_settings(
+            {"TOKEN": "1:T", "BOT_API_URL": ""}, env_file=Path("/tmp/no-such-env-file")
+        )
+        self.assertIsNone(empty.bot_api_url)
+
+
+class BotApiPickTests(unittest.TestCase):
+    def _settings(self, url: str | None) -> Settings:
+        return Settings(token="1:T", bot_api_url=url)
+
+    def test_unset_uses_official_without_probing(self) -> None:
+        with patch("timerbot.botapi.probe_bot_api") as probe:
+            self.assertEqual(pick_bot_api(self._settings(None)), OFFICIAL_BOT_API)
+        probe.assert_not_called()
+
+    def test_reachable_custom_is_used(self) -> None:
+        with patch("timerbot.botapi.probe_bot_api", return_value=True):
+            self.assertEqual(
+                pick_bot_api(self._settings("http://127.0.0.1:8082/")),
+                "http://127.0.0.1:8082/bot",
+            )
+
+    def test_down_custom_falls_back_to_official(self) -> None:
+        with patch("timerbot.botapi.probe_bot_api", return_value=False):
+            self.assertEqual(
+                pick_bot_api(self._settings("http://127.0.0.1:8082/")), OFFICIAL_BOT_API
+            )
+
+    def test_probe_checks_getme_ok(self) -> None:
+        class Resp:
+            status_code = 200
+
+            def json(self):
+                return {"ok": True}
+
+        with patch("timerbot.botapi.httpx.get", return_value=Resp()) as get:
+            self.assertTrue(probe_bot_api("http://127.0.0.1:8082/bot", "1:T"))
+        self.assertEqual(get.call_args.args[0], "http://127.0.0.1:8082/bot1:T/getMe")
+
+        class Bad:
+            status_code = 500
+
+            def json(self):
+                return {}
+
+        with patch("timerbot.botapi.httpx.get", return_value=Bad()):
+            self.assertFalse(probe_bot_api("http://127.0.0.1:8082/bot", "1:T"))
+        with patch("timerbot.botapi.httpx.get", side_effect=OSError("down")):
+            self.assertFalse(probe_bot_api("http://127.0.0.1:8082/bot", "1:T"))
+
+
+class ApplicationBaseUrlTests(unittest.TestCase):
+    def test_build_application_uses_custom_base_url(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            settings = Settings(
+                token="1:T", base_dir=base, db_path=base / "d", log_dir=base / "l",
+                gambar_dir=base / "g", static_dir=base / "s",
+                bot_api_url="http://127.0.0.1:8082/",
+            )
+            application = build_application(settings)
+            self.assertEqual(application.bot.base_url, "http://127.0.0.1:8082/bot1:T")
+            self.assertEqual(application.bot.base_file_url, "http://127.0.0.1:8082/bot1:T")
+
+    def test_build_application_defaults_to_official(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            settings = Settings(
+                token="1:T", base_dir=base, db_path=base / "d", log_dir=base / "l",
+                gambar_dir=base / "g", static_dir=base / "s",
+            )
+            application = build_application(settings)
+            self.assertEqual(application.bot.base_url, "https://api.telegram.org/bot1:T")
+
+
+class SendRichUsesConfiguredEndpointTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rich_message_uses_custom_base_url(self) -> None:
+        from timerbot.infrastructure.telegram.handlers import example
+        from tests.support import BotHarness
+
+        h = await BotHarness().start()
+        try:
+            h.runtime.settings = Settings(
+                token="1:T", bot_api_url="http://127.0.0.1:8082/",
+                base_dir=h.runtime.settings.base_dir,
+            )
+            posted: list[str] = []
+
+            class FakeResponse:
+                def json(self):
+                    return {"ok": True, "result": {"message_id": 1}}
+
+            class FakeClient:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+                async def post(self, url, json=None):
+                    posted.append(url)
+                    return FakeResponse()
+
+            with patch(
+                "timerbot.infrastructure.telegram.handlers.example.httpx.AsyncClient",
+                return_value=FakeClient(),
+            ):
+                update, context = h.invoke("/ex_rich_text")
+                await example.rich_text(update, context)
+            self.assertEqual(posted, ["http://127.0.0.1:8082/bot1:T/sendRichMessage"])
+        finally:
+            await h.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()

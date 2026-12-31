@@ -5,11 +5,13 @@ import asyncio
 import contextlib
 import json
 import logging
+from dataclasses import replace
 from zoneinfo import ZoneInfo
 
 from telegram import Update
 from telegram.ext import Application, ApplicationBuilder, ContextTypes, Defaults
 
+from timerbot.botapi import OFFICIAL_BOT_API, bot_api_base, pick_bot_api
 from timerbot.config import Settings, load_settings
 from timerbot.infrastructure.database import Database
 from timerbot.infrastructure.telegram.handlers import register_handlers
@@ -117,15 +119,19 @@ def build_application(
     """
     settings.ensure_directories()
     database = database or Database(settings.db_path)
-    application = (
+    base_url = bot_api_base(settings.bot_api_url)
+    builder = (
         ApplicationBuilder()
         .token(settings.token)
         .defaults(Defaults(tzinfo=ZoneInfo(settings.timezone)))
         .concurrent_updates(True)
         .post_init(post_init)
         .post_shutdown(post_shutdown)
-        .build()
     )
+    if base_url != OFFICIAL_BOT_API:
+        # Local Bot API Server: files are served from the same endpoint.
+        builder = builder.base_url(base_url).base_file_url(base_url)
+    application = builder.build()
     runtime = runtime or build_runtime(settings, database, application.bot)
     application.bot_data[RUNTIME_KEY] = runtime
     application.bot_data[DATABASE_KEY] = database
@@ -139,6 +145,9 @@ def main() -> None:
     """Load settings, configure logging and start long polling."""
     settings = load_settings()
     setup_logging(settings)
+    # Use BOT_API_URL when reachable, otherwise fall back to the official API.
+    chosen = pick_bot_api(settings)
+    settings = replace(settings, bot_api_url=None if chosen == OFFICIAL_BOT_API else chosen)
     application = build_application(settings)
     logger.info(
         "Starting bot in timezone %s (timer poll every 1s, %d handlers)",

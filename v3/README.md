@@ -127,7 +127,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               └── legacy.py          opt-in: /cm /cyt /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (188 tests)
+└── tests/                             offline unittest suite (201 tests)
 ```
 
 ### Layers and dependency rule
@@ -226,6 +226,10 @@ Handlers obtain it with `get_runtime(context)` from `bot_data[RUNTIME_KEY]`.
   grep); no sync network or sleep calls remain in handlers.
 * **Shutdown:** `post_shutdown` awaits `runtime.aclose()` (integration clients +
   database).
+* **Bot API endpoint:** `BOT_API_URL` (optional) points the bot (and
+  `sendRichMessage`/webhook notifications) at a Local Bot API Server such as
+  `http://127.0.0.1:8082/`; at startup `botapi.pick_bot_api` probes
+  `getMe` and falls back to `https://api.telegram.org` when it is unset or down.
 * **Timer poll:** deliveries in one tick run concurrently (`asyncio.gather`), so
   one slow Telegram send cannot stretch the 1 s poll past its interval and make
   APScheduler log `skipped: maximum number of running instances reached`; the job
@@ -380,7 +384,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **188 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **201 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |

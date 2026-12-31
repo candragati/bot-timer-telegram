@@ -23,6 +23,7 @@ from telegram import (
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
+from timerbot.botapi import bot_api_base
 from timerbot.infrastructure.telegram.decorators import requires_message
 from timerbot.infrastructure.telegram.runtime import get_runtime
 
@@ -60,8 +61,8 @@ async def _send_rich(update: Update, context: ContextTypes.DEFAULT_TYPE, rich: d
     short error); the token never leaves the process in logs.
     """
     message = update.effective_message
-    token = get_runtime(context).settings.token
-    url = f"https://api.telegram.org/bot{token}/sendRichMessage"
+    settings = get_runtime(context).settings
+    url = f"{bot_api_base(settings.bot_api_url)}{settings.token}/sendRichMessage"
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.post(

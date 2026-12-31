@@ -54,7 +54,9 @@ def create_app(db_path: str | Path | None = None, media_chat_id: str | None = No
             telegram_notifier,
         )
 
-        register_webhook_route(app, secret, telegram_notifier(token, int(notify_chat)))
+        register_webhook_route(
+            app, secret, telegram_notifier(token, int(notify_chat), os.environ.get("BOT_API_URL"))
+        )
 
     @app.route("/")
     async def media():  # pragma: no cover - template rendering not exercised in tests

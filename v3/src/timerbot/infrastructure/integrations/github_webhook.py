@@ -13,6 +13,7 @@ from typing import Awaitable, Callable, Mapping
 
 import httpx
 
+from timerbot.botapi import bot_api_base
 from timerbot.domain.github_webhook import (
     format_push_message,
     is_github_user_agent,
@@ -72,13 +73,16 @@ async def handle_webhook(
     return 200, "success"
 
 
-def telegram_notifier(token: str, chat_id: int) -> Notifier:
-    """Notifier that posts to the Telegram Bot API (same bot as the timer bot)."""
+def telegram_notifier(token: str, chat_id: int, base_url: str | None = None) -> Notifier:
+    """Notifier that posts to the Telegram Bot API (same bot as the timer bot).
+
+    ``base_url`` follows ``BOT_API_URL`` (custom Bot API); empty means official.
+    """
 
     async def notify(text: str) -> None:
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.post(
-                f"https://api.telegram.org/bot{token}/sendMessage",
+                f"{bot_api_base(base_url)}{token}/sendMessage",
                 json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
             )
             response.raise_for_status()

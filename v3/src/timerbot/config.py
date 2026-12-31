@@ -71,6 +71,7 @@ class Settings:
     enable_legacy_commands: bool = False
     enable_corona_job: bool = False
     enable_backup_job: bool = True
+    bot_api_url: str | None = None
     github_webhook_secret: str | None = None
     github_webhook_port: int | None = None
     github_notify_chat_id: int | None = None
@@ -130,6 +131,7 @@ def load_settings(
         enable_legacy_commands=_as_bool(source.get("ENABLE_LEGACY_COMMANDS"), False),
         enable_corona_job=_as_bool(source.get("ENABLE_CORONA_JOB"), False),
         enable_backup_job=_as_bool(source.get("ENABLE_BACKUP_JOB"), True),
+        bot_api_url=(source.get("BOT_API_URL") or "").strip() or None,
         github_webhook_secret=source.get("GITHUB_WEBHOOK_SECRET") or None,
         github_webhook_port=_as_int(source.get("GITHUB_WEBHOOK_PORT")),
         github_notify_chat_id=_as_int(source.get("GITHUB_NOTIFY_CHAT_ID")),
