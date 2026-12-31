@@ -127,7 +127,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               └── legacy.py          opt-in: /cm /cyt /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (103 tests)
+└── tests/                             offline unittest suite (182 tests)
 ```
 
 ### Layers and dependency rule
@@ -240,6 +240,12 @@ Handlers obtain it with `get_runtime(context)` from `bot_data[RUNTIME_KEY]`.
   `ping`/other events, escapes commit text). `scripts/web_viewer.py` mounts the
   same route when those env vars are set. Point the repo's GitHub webhook at
   `http://<host>:<port>/api/git_webhook` (content type `application/json`).
+* **Test coverage:** `tests/support.py` provides fake Telegram objects and an
+  in-memory Runtime with stubbed HTTP integrations; `tests/test_handlers_features.py`
+  and `tests/test_handlers_flows.py` drive every command/message handler
+  end-to-end, `tests/test_services.py` covers the use cases and pure helpers and
+  `tests/test_race_conditions.py` the concurrency guarantees. Run with coverage:
+  `coverage run --source=timerbot -m unittest discover -s tests && coverage report`.
 * **Race safety (SQLite):** a single connection guarded by an `asyncio.Lock`,
   WAL on file databases (`synchronous=NORMAL`, `foreign_keys=ON`,
   `busy_timeout=5000`). Sequences that must not interleave run inside
@@ -369,7 +375,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **103 tests, OK**, pyflakes clean, compileall clean.
+Result on this branch: **182 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |

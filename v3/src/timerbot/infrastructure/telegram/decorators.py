@@ -54,7 +54,14 @@ def requires_message(handler: Handler) -> Handler:
 def sudo_only(
     denied: str = DENIED_SUDO, *, parse_mode: str | None = None
 ) -> Callable[[Handler], Handler]:
-    """Restrict a handler to superusers listed in ``SUDO_IDS``."""
+    """Restrict a handler to superusers listed in ``SUDO_IDS``.
+
+    Usable bare (``@sudo_only``) or with arguments
+    (``@sudo_only("denied text", parse_mode="Markdown")``).
+    """
+    if callable(denied):  # bare @sudo_only
+        handler = denied
+        return sudo_only()(handler)
 
     def decorator(handler: Handler) -> Handler:
         @functools.wraps(handler)
@@ -75,7 +82,14 @@ def sudo_only(
 def admin_only(
     denied: str = DENIED_ADMIN, *, parse_mode: str | None = None
 ) -> Callable[[Handler], Handler]:
-    """Restrict a handler to administrators/creators of the current chat."""
+    """Restrict a handler to administrators/creators of the current chat.
+
+    Usable bare (``@admin_only``) or with arguments
+    (``@admin_only("denied text")``).
+    """
+    if callable(denied):  # bare @admin_only
+        handler = denied
+        return admin_only()(handler)
 
     def decorator(handler: Handler) -> Handler:
         @functools.wraps(handler)
