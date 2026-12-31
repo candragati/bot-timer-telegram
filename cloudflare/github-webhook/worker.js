@@ -157,8 +157,94 @@ export async function handleRequest(request, env) {
   return new Response('success', { status: 200 });
 }
 
+
+/** Parse a GitHub commits Atom feed into [{sha, url, title, author, updated}]. */
+export function parseCommitsAtom(xml) {
+  const entries = [];
+  for (const match of String(xml).matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
+    const entry = match[1];
+    const id = (entry.match(/<id>([^<]+)<\/id>/) || [])[1] || '';
+    const sha = id.trim().split('/').pop();
+    const url = (entry.match(/<link[^>]*href="([^"]+)"/) || [])[1] || '';
+    const title = (entry.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || '';
+    const author = (entry.match(/<name>([^<]*)<\/name>/) || [])[1] || '';
+    const updated = (entry.match(/<updated>([^<]+)<\/updated>/) || [])[1] || '';
+    entries.push({
+      sha,
+      url,
+      title: title.trim().replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'),
+      author,
+      updated,
+    });
+  }
+  return entries;
+}
+
+export function formatAtomPush(repo, branch, commits) {
+  const lines = [
+    `🔨 <b>${commits.length} new commit${commits.length > 1 ? 's' : ''}</b> to ` +
+      `${href(`https://github.com/${repo}`, repo)}`,
+    `<b>📁 Branch:</b> <code>${escapeHtml(branch)}</code>`,
+    '',
+  ];
+  for (const commit of commits.slice(0, 10)) {
+    lines.push(`${href(commit.url, commit.sha.slice(0, 7))}: <code>${escapeHtml(commit.title)}</code>`);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Cron poller: no repo-admin webhook needed. Reads the public Atom commit feed
+ * (no API token, no unauthenticated API rate limit), keeps the last seen SHA in
+ * KV STATE and notifies on new commits.
+ */
+export async function pollRepos(env) {
+  const repos = String(env.GITHUB_REPOS || '').split(',').map((r) => r.trim()).filter(Boolean);
+  if (!repos.length) return 'no GITHUB_REPOS configured';
+  const branch = env.GITHUB_BRANCH || '';
+  let notified = 0;
+  for (const repo of repos) {
+    const url = `https://github.com/${repo}/commits${branch ? '/' + branch : ''}.atom`;
+    const response = await fetch(url, { headers: { 'User-Agent': 'github-webhook-notifier' } });
+    if (!response.ok) continue;
+    const commits = parseCommitsAtom(await response.text());
+    if (!commits.length) continue;
+    const latest = commits[0].sha;
+    const key = `last:${repo}:${branch || 'default'}`;
+    const seen = env.STATE ? await env.STATE.get(key) : null;
+    if (!seen) {
+      // First run: remember the head, never notify about history.
+      if (env.STATE) await env.STATE.put(key, latest);
+      continue;
+    }
+    if (seen === latest) continue;
+    const fresh = [];
+    for (const commit of commits) {
+      if (commit.sha === seen) break;
+      fresh.push(commit);
+    }
+    if (!fresh.length) fresh.push(commits[0]);
+    await sendTelegram(env, formatAtomPush(repo, branch || 'default', fresh));
+    if (env.STATE) await env.STATE.put(key, latest);
+    notified += fresh.length;
+  }
+  return notified ? `notified ${notified}` : 'no new pushes';
+}
+
 export default {
   async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.method === 'GET' && url.pathname === '/api/poll') {
+      const secret = url.searchParams.get('secret') || '';
+      if (!env.GITHUB_WEBHOOK_SECRET || secret !== env.GITHUB_WEBHOOK_SECRET) {
+        return new Response('forbidden', { status: 403 });
+      }
+      return new Response(await pollRepos(env), { status: 200 });
+    }
     return handleRequest(request, env);
+  },
+
+  async scheduled(_controller, env, ctx) {
+    ctx.waitUntil(pollRepos(env));
   },
 };

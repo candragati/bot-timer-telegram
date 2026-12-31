@@ -18,10 +18,13 @@ LEGACY_COMMANDS = {
 #: New timer-management commands added on top of the legacy parity set.
 NEW_COMMANDS = {"repeat", "hapus"}
 #: Demo commands for newer Bot API features (/ex_*).
-EXAMPLE_COMMANDS = {"ex_rich_text", "ex_button", "ex_markup", "ex_poll", "ex_dice", "ex_location"}
+EXAMPLE_COMMANDS = {
+    "ex_rich_text", "ex_rich_html", "ex_html", "ex_button", "ex_markup",
+    "ex_poll", "ex_dice", "ex_location",
+}
 ALL_COMMANDS = LEGACY_COMMANDS | NEW_COMMANDS | EXAMPLE_COMMANDS
 #: group 0 also holds the /ex_* callback-query handler.
-LEGACY_GROUPS = {0: 48, 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 7: 1, 8: 1}
+LEGACY_GROUPS = {0: 50, 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 7: 1, 8: 1}
 
 
 class ApplicationBuildTests(unittest.TestCase):

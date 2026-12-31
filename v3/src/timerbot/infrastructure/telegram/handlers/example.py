@@ -12,6 +12,9 @@ check which client features render correctly:
 """
 from __future__ import annotations
 
+import logging
+
+import httpx
 from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -21,6 +24,24 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from timerbot.infrastructure.telegram.decorators import requires_message
+from timerbot.infrastructure.telegram.runtime import get_runtime
+
+logger = logging.getLogger(__name__)
+
+#: Bot API 10.1 ``sendRichMessage`` demo payloads (InputRichMessage: exactly one
+#: of ``html``, ``markdown`` or ``blocks``).
+RICH_MARKDOWN = (
+    "**Rich Markdown demo**\n\n"
+    "| Fitur | Status |\n"
+    "| :--- | :--- |\n"
+    "| Tabel | ✅ |\n"
+    "| Math | $E = mc^2$ |\n\n"
+    "<details><summary>Detail</summary>Isi tersembunyi di dalam tray</details>"
+)
+RICH_HTML_RICH = (
+    "<b>Rich HTML demo</b>\n"
+    "<i>italic</i> · <code>code</code> · <tg-spoiler>spoiler</tg-spoiler>"
+)
 
 RICH_HTML = (
     "<b>Rich HTML demo</b>\n"
@@ -32,9 +53,46 @@ RICH_HTML = (
 )
 
 
+async def _send_rich(update: Update, context: ContextTypes.DEFAULT_TYPE, rich: dict) -> dict | None:
+    """POST to Bot API 10.1 ``sendRichMessage`` (token from ``settings.token``).
+
+    Returns the API result on success, ``None`` on failure (the caller shows a
+    short error); the token never leaves the process in logs.
+    """
+    message = update.effective_message
+    token = get_runtime(context).settings.token
+    url = f"https://api.telegram.org/bot{token}/sendRichMessage"
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                url, json={"chat_id": message.chat.id, "rich_message": rich}
+            )
+        data = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("sendRichMessage failed: %s", exc)
+        await message.reply_text("sendRichMessage gagal: %s" % exc)
+        return None
+    if not data.get("ok"):
+        await message.reply_text("sendRichMessage ditolak: %s" % data.get("description"))
+        return None
+    return data.get("result")
+
+
 @requires_message
 async def rich_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """``/ex_rich_text`` — HTML formatting supported by Bot API 10.x."""
+    """``/ex_rich_text`` — Bot API 10.1 ``sendRichMessage`` with Markdown."""
+    await _send_rich(update, context, {"markdown": RICH_MARKDOWN})
+
+
+@requires_message
+async def rich_html(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """``/ex_rich_html`` — Bot API 10.1 ``sendRichMessage`` with HTML."""
+    await _send_rich(update, context, {"html": RICH_HTML_RICH})
+
+
+@requires_message
+async def rich_html_legacy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """``/ex_html`` — classic ``parse_mode=HTML`` message (works on older clients)."""
     message = update.effective_message
     await message.reply_text(RICH_HTML, parse_mode=ParseMode.HTML)
 

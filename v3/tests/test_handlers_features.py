@@ -92,8 +92,91 @@ class BasicCommandTests(HandlerTestBase):
 
 
 class ExampleCommandTests(HandlerTestBase):
-    async def test_rich_text_uses_html(self) -> None:
-        msg = await self.call(example.rich_text)
+    async def test_rich_text_posts_send_rich_message(self) -> None:
+        from unittest.mock import patch
+
+        posted: list[dict] = []
+
+        class FakeResponse:
+            def json(self):
+                return {"ok": True, "result": {"message_id": 1}}
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json=None):
+                posted.append({"url": url, "json": json})
+                return FakeResponse()
+
+        with patch(
+            "timerbot.infrastructure.telegram.handlers.example.httpx.AsyncClient",
+            return_value=FakeClient(),
+        ):
+            await self.call(example.rich_text)
+        self.assertEqual(len(posted), 1)
+        self.assertIn("/sendRichMessage", posted[0]["url"])
+        self.assertIn("rich_message", posted[0]["json"])
+        self.assertIn("markdown", posted[0]["json"]["rich_message"])
+        self.assertNotIn("html", posted[0]["json"]["rich_message"])  # exactly one content field
+
+    async def test_rich_html_posts_html_field(self) -> None:
+        from unittest.mock import patch
+
+        posted: list[dict] = []
+
+        class FakeResponse:
+            def json(self):
+                return {"ok": True, "result": {"message_id": 1}}
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json=None):
+                posted.append(json)
+                return FakeResponse()
+
+        with patch(
+            "timerbot.infrastructure.telegram.handlers.example.httpx.AsyncClient",
+            return_value=FakeClient(),
+        ):
+            await self.call(example.rich_html)
+        self.assertIn("html", posted[0]["rich_message"])
+
+    async def test_rich_message_rejection_is_reported(self) -> None:
+        from unittest.mock import patch
+
+        class FakeResponse:
+            def json(self):
+                return {"ok": False, "description": "Bad Request: rich_message invalid"}
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json=None):
+                return FakeResponse()
+
+        with patch(
+            "timerbot.infrastructure.telegram.handlers.example.httpx.AsyncClient",
+            return_value=FakeClient(),
+        ):
+            msg = await self.call(example.rich_text)
+        self.assertTrue(msg.replies)
+        self.assertIn("rich_message invalid", msg.replies[0])
+
+    async def test_legacy_html_uses_parse_mode(self) -> None:
+        msg = await self.call(example.rich_html_legacy)
         self.assertTrue(msg.replies)
         self.assertEqual(msg.reply_kwargs[0].get("parse_mode"), "HTML")
 
