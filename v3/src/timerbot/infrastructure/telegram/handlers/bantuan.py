@@ -120,10 +120,15 @@ Prompt ASL 10 menit (dengan ban timer) jalan otomatis saat member baru join bila
 | `/ex_dice` | Animasi dadu |
 | `/ex_location` | Map pin |
 
-<details><summary>Legacy (opsional, ENABLE_LEGACY_COMMANDS=true)</summary>
+**🧩 Legacy (opsional, ENABLE_LEGACY_COMMANDS=true)**
 
-`/cm` · `/cyt` · `/usmedia <keyword>` · `/umedia` · `/itungin`
-</details>
+| Perintah | Fungsi |
+|:---|:---|
+| `/cm` | Download media dari link sosial media di pesan |
+| `/cyt` | Download video YouTube lewat API qiospay |
+| `/usmedia <keyword>` | Reply media → update file id tersimpan di keyword itu |
+| `/umedia` | Kirim ulang media arsip tanpa `image_size` |
+| `/itungin` | Reply foto rumus → OCR lalu selesaikan (butuh key Mathpix + Wolfram) |
 
 > Tips: durasi `s`/`d` = detik, `m` = menit, `h`/`j` = jam. Contoh: `/set 10m minum obat`, `/repeat 1h cek pompa`, `/set sholat bandung`.
 """
