@@ -39,3 +39,5 @@ python3 deploy.py --show     # prints the workers.dev URL
 
 Configure it in the repo: Settings → Webhooks → Add webhook, payload URL above,
 content type `application/json`, the same secret as `GITHUB_WEBHOOK_SECRET`.
+
+<!-- webhook test 20261231T122348Z -->
