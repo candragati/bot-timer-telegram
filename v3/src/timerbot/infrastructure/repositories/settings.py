@@ -35,20 +35,23 @@ class SettingRepository(BaseRepository):
         """Insert a settings row or update ``field`` for ``chat_id``."""
         if field not in SETTING_FIELDS:
             raise ValueError(f"unknown setting field: {field}")
-        existing = await self._db.fetch_one(
-            "SELECT chat_id FROM setting WHERE CAST(chat_id AS TEXT) = ?",
-            (id_text(chat_id),),
-        )
-        if existing is None:
-            await self._db.execute(
-                f"INSERT INTO setting (chat_id, chat_type, {field}) VALUES (?,?,?)",
-                (chat_id, chat_type, value),
+        # One transaction: two concurrent /setting calls for a new chat would
+        # otherwise both see "no row" and hit the chat_id PRIMARY KEY.
+        async with self._db.transaction() as tx:
+            existing = await tx.fetch_one(
+                "SELECT chat_id FROM setting WHERE CAST(chat_id AS TEXT) = ?",
+                (id_text(chat_id),),
             )
-        else:
-            await self._db.execute(
-                f"UPDATE setting SET {field} = ? WHERE CAST(chat_id AS TEXT) = ?",
-                (value, id_text(chat_id)),
-            )
+            if existing is None:
+                await tx.execute(
+                    f"INSERT INTO setting (chat_id, chat_type, {field}) VALUES (?,?,?)",
+                    (chat_id, chat_type, value),
+                )
+            else:
+                await tx.execute(
+                    f"UPDATE setting SET {field} = ? WHERE CAST(chat_id AS TEXT) = ?",
+                    (value, id_text(chat_id)),
+                )
 
     async def clear_english_day(self, chat_id: int) -> None:
         await self._db.execute(

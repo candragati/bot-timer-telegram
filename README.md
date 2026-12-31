@@ -181,7 +181,7 @@ bot-timer-telegram/
     │           ├── jobs.py         timer-poll, corona-poll, daily-backup
     │           ├── compat.py       forward_origin helpers
     │           └── handlers/       thin presentation layer (17 modules)
-    └── tests/                      unittest suite (offline, 86 tests)
+    └── tests/                      unittest suite (offline, 91 tests)
 ```
 
 Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
@@ -192,7 +192,7 @@ runtime container and render the result.
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t . -v   # stdlib unittest (86 tests, offline)
+python -m unittest discover -s tests -t . -v   # stdlib unittest (91 tests, offline)
 python -m compileall -q src scripts            # syntax check
 python -m pyflakes src scripts tests           # lint
 # with dev extras (pip install -e ".[dev]"):

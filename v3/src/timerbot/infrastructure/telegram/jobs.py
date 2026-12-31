@@ -32,11 +32,9 @@ async def timer_poll_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         try:
             await runtime.services.delivery.deliver(timer, now)
         except Exception:  # pragma: no cover - delivery failure should not stop the loop
+            # The row was already claimed (advanced) before sending; do not
+            # advance it again, just log and continue with the next timer.
             logger.exception("Failed to deliver timer %s for chat %s", timer.waktu, timer.chat_id)
-            try:
-                await runtime.services.timers.complete(timer, now)
-            except Exception:
-                logger.exception("Failed to finish timer %s", timer.id)
 
 
 async def corona_poll_job(context: ContextTypes.DEFAULT_TYPE) -> None:

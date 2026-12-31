@@ -9,8 +9,9 @@ schema (``daftar_timer.repeat_seconds``) are applied through additive
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, AsyncIterator, Iterable, Sequence
 
 import aiosqlite
 
@@ -224,40 +225,54 @@ class Database:
         return self._conn
 
     async def connect(self) -> None:
-        if self._conn is not None:
-            return
-        if self._path != ":memory:":
-            Path(self._path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = await aiosqlite.connect(self._path)
-        await self._conn.execute("PRAGMA busy_timeout = 5000")
-        await self.init_schema()
+        async with self._lock:
+            if self._conn is not None:
+                return
+            if self._path != ":memory:":
+                Path(self._path).parent.mkdir(parents=True, exist_ok=True)
+            self._conn = await aiosqlite.connect(self._path)
+            if self._path != ":memory:":
+                # WAL lets readers proceed while a write is in progress and makes
+                # the file resilient to a crash mid-commit.
+                await (await self._conn.execute("PRAGMA journal_mode = WAL")).close()
+            await self._conn.execute("PRAGMA synchronous = NORMAL")
+            await self._conn.execute("PRAGMA foreign_keys = ON")
+            await self._conn.execute("PRAGMA busy_timeout = 5000")
+            # Schema is created under the same lock so a concurrent connect()
+            # can never observe a half-initialised connection.
+            await self._init_schema_locked()
+            await self._apply_migrations_locked()
 
     async def close(self) -> None:
-        if self._conn is not None:
-            await self._conn.close()
-            self._conn = None
+        async with self._lock:
+            if self._conn is not None:
+                await self._conn.close()
+                self._conn = None
+
+    async def _init_schema_locked(self) -> None:
+        conn = self._require_conn()
+        await conn.executescript(";\n".join(SCHEMA_STATEMENTS))
+        await conn.commit()
+
+    async def _apply_migrations_locked(self) -> None:
+        conn = self._require_conn()
+        for table, column, definition in COLUMN_MIGRATIONS:
+            cursor = await conn.execute(f"PRAGMA table_info({table})")
+            columns = {row[1] for row in await cursor.fetchall()}
+            await cursor.close()
+            if column not in columns:
+                await conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+        await conn.commit()
 
     async def init_schema(self) -> None:
-        conn = self._require_conn()
         async with self._lock:
-            for statement in SCHEMA_STATEMENTS:
-                await conn.execute(statement)
-            await conn.commit()
-        await self.apply_migrations()
+            await self._init_schema_locked()
+            await self._apply_migrations_locked()
 
     async def apply_migrations(self) -> None:
         """Add columns introduced after the legacy schema (idempotent)."""
-        conn = self._require_conn()
         async with self._lock:
-            for table, column, definition in COLUMN_MIGRATIONS:
-                cursor = await conn.execute(f"PRAGMA table_info({table})")
-                columns = {row[1] for row in await cursor.fetchall()}
-                await cursor.close()
-                if column not in columns:
-                    await conn.execute(
-                        f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
-                    )
-            await conn.commit()
+            await self._apply_migrations_locked()
 
     async def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
         """Run a write statement and return the number of affected rows."""
@@ -268,6 +283,21 @@ class Database:
             rowcount = cursor.rowcount
             await cursor.close()
             return rowcount
+
+    async def insert(self, sql: str, params: Sequence[Any] = ()) -> int:
+        """Run an INSERT and return the new rowid atomically.
+
+        ``execute`` + a separate ``SELECT last_insert_rowid()`` is a race: another
+        coroutine can insert between the two awaits and return its rowid. Both
+        statements run here under one lock hold.
+        """
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(sql, params)
+            await conn.commit()
+            rowid = cursor.lastrowid
+            await cursor.close()
+            return int(rowid or 0)
 
     async def executemany(self, sql: str, seq_of_params: Iterable[Sequence[Any]]) -> None:
         conn = self._require_conn()
@@ -282,6 +312,61 @@ class Database:
             rows = await cursor.fetchall()
             await cursor.close()
             return [tuple(row) for row in rows]
+
+    async def fetch_one(self, sql: str, params: Sequence[Any] = ()) -> tuple[Any, ...] | None:
+        rows = await self.fetch_all(sql, params)
+        return rows[0] if rows else None
+
+    async def scalar(self, sql: str, params: Sequence[Any] = ()) -> Any:
+        row = await self.fetch_one(sql, params)
+        return row[0] if row else None
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator["Transaction"]:
+        """Hold the connection lock across several statements (commit/rollback).
+
+        Use for read-modify-write sequences (check-then-insert, claim-then-send)
+        that must not interleave with another coroutine::
+
+            async with db.transaction() as tx:
+                count = await tx.scalar("SELECT COUNT(*) ...")
+                if count < limit:
+                    await tx.execute("INSERT ...")
+        """
+        conn = self._require_conn()
+        async with self._lock:
+            tx = Transaction(conn)
+            try:
+                yield tx
+                await conn.commit()
+            except BaseException:
+                await conn.rollback()
+                raise
+
+
+class Transaction:
+    """Statements executed inside :meth:`Database.transaction` (lock held)."""
+
+    def __init__(self, conn: aiosqlite.Connection) -> None:
+        self._conn = conn
+
+    async def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
+        cursor = await self._conn.execute(sql, params)
+        rowcount = cursor.rowcount
+        await cursor.close()
+        return rowcount
+
+    async def insert(self, sql: str, params: Sequence[Any] = ()) -> int:
+        cursor = await self._conn.execute(sql, params)
+        rowid = cursor.lastrowid
+        await cursor.close()
+        return int(rowid or 0)
+
+    async def fetch_all(self, sql: str, params: Sequence[Any] = ()) -> list[tuple[Any, ...]]:
+        cursor = await self._conn.execute(sql, params)
+        rows = await cursor.fetchall()
+        await cursor.close()
+        return [tuple(row) for row in rows]
 
     async def fetch_one(self, sql: str, params: Sequence[Any] = ()) -> tuple[Any, ...] | None:
         rows = await self.fetch_all(sql, params)

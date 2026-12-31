@@ -127,7 +127,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               └── legacy.py          opt-in: /cm /cyt /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (86 tests)
+└── tests/                             offline unittest suite (91 tests)
 ```
 
 ### Layers and dependency rule
@@ -226,6 +226,15 @@ Handlers obtain it with `get_runtime(context)` from `bot_data[RUNTIME_KEY]`.
   grep); no sync network or sleep calls remain in handlers.
 * **Shutdown:** `post_shutdown` awaits `runtime.aclose()` (integration clients +
   database).
+* **Race safety (SQLite):** a single connection guarded by an `asyncio.Lock`,
+  WAL on file databases (`synchronous=NORMAL`, `foreign_keys=ON`,
+  `busy_timeout=5000`). Sequences that must not interleave run inside
+  `Database.transaction()`; `Database.insert()` returns the new rowid
+  atomically (the old `execute` + `SELECT last_insert_rowid()` pair could return
+  another coroutine's id); timer delivery *claims* the row
+  (`UPDATE ... WHERE done = 0 AND waktu <= ?`) before sending, so a slow send or
+  a second poll can never deliver the same timer twice; `/repeat`'s limit check
+  and insert share one transaction. Covered by `tests/test_race_conditions.py`.
 * **Caveat:** `/eval` executes admin-supplied Python in a worker thread;
   `capture_output` redirects process-wide `sys.stdout`/`sys.stderr`, so log lines
   emitted while it runs can appear in the captured output. This is documented in
@@ -346,7 +355,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **86 tests, OK**, pyflakes clean, compileall clean.
+Result on this branch: **91 tests, OK**, pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |

@@ -125,16 +125,28 @@ class TimerService:
             )
         if not pesan.strip():
             raise InvalidRepeatMessageError("repeat needs a message")
-        if await self._timers.count_active_repeats(chat_id, user_id) >= MAX_REPEATS_PER_USER:
-            raise RepeatLimitError(MAX_REPEATS_PER_USER)
         moment = now or datetime.datetime.now()
         waktu = format_timestamp(moment + datetime.timedelta(seconds=interval_seconds))
-        return await self.schedule_at(
+        # The count and the insert happen in one transaction inside the
+        # repository, so two concurrent /repeat cannot exceed the limit.
+        timer_id = await self._timers.schedule_repeat_below_limit(
+            limit=MAX_REPEATS_PER_USER,
             waktu=waktu,
             chat_id=chat_id,
             chat_type=chat_type,
             user_id=user_id,
             user_name=user_name,
+            pesan=pesan,
+            repeat_seconds=interval_seconds,
+        )
+        if timer_id is None:
+            raise RepeatLimitError(MAX_REPEATS_PER_USER)
+        return Timer(
+            id=timer_id,
+            waktu=waktu,
+            chat_id=chat_id,
+            user_id=user_id,
+            user_name=user_name or "",
             pesan=pesan,
             repeat_seconds=interval_seconds,
         )
@@ -185,6 +197,10 @@ class TimerService:
     async def due(self, now: datetime.datetime) -> list[Timer]:
         return await self._timers.due_timers(format_timestamp(now))
 
+    async def claim(self, timer_id: int, now_timestamp: str, next_waktu: str | None) -> bool:
+        """Atomically claim a due timer (see :meth:`TimerRepositoryPort.claim`)."""
+        return await self._timers.claim(timer_id, now_timestamp, next_waktu)
+
     async def complete(self, timer: Timer, now: datetime.datetime) -> Timer | None:
         """Finish a delivered timer: repeating timers are rescheduled.
 
@@ -212,13 +228,26 @@ class TimerDeliveryService:
         self._messenger = messenger
 
     async def deliver(self, timer: Timer, now: datetime.datetime) -> Timer | None:
-        """Deliver one due timer row (prayer reminder, ban, or plain message)."""
+        """Deliver one due timer row (prayer reminder, ban, or plain message).
+
+        The row is claimed atomically *before* sending, so a slow send (or a
+        second bot instance) can never deliver the same timer twice. Returns
+        the rescheduled timer for repeats, ``None`` for one-shots or when the
+        row was already claimed.
+        """
+        next_waktu = (
+            format_timestamp(now + datetime.timedelta(seconds=timer.repeat_seconds))
+            if timer.is_repeating
+            else None
+        )
+        if not await self._timers.claim(timer.id, format_timestamp(now), next_waktu):
+            return None
         text = await self._build_text(timer, now)
         try:
             await self._messenger.send_message(timer.chat_id, text, parse_mode="Markdown")
         except Exception:
             await self._messenger.send_message(timer.chat_id, text)
-        return await self._timers.complete(timer, now)
+        return replace(timer, waktu=next_waktu) if next_waktu is not None else None
 
     async def _build_text(self, timer: Timer, now: datetime.datetime) -> str:
         if len(timer.sholat) > 1:

@@ -42,14 +42,12 @@ class TimerRepository(BaseRepository):
         repeat_seconds: int = 0,
     ) -> int:
         """Insert a timer row and return its rowid (the user-facing timer id)."""
-        await self._db.execute(
+        return await self._db.insert(
             "INSERT INTO daftar_timer "
             "(waktu, chat_id, chat_type, user_id, user_name, pesan, done, sholat, kota, "
             "repeat_seconds) VALUES (?,?,?,?,?,?,0,?,?,?)",
             (waktu, chat_id, chat_type, user_id, user_name, pesan, sholat, kota, int(repeat_seconds)),
         )
-        value = await self._db.scalar("SELECT last_insert_rowid()")
-        return int(value or 0)
 
     async def due_timers(self, now_timestamp: str) -> list[Timer]:
         """Timers whose due time has arrived and that haven't been fired yet."""
@@ -107,6 +105,62 @@ class TimerRepository(BaseRepository):
             "WHERE CAST(chat_id AS TEXT) = ? AND CAST(user_id AS TEXT) = ?",
             (id_text(chat_id), id_text(user_id)),
         )
+
+    async def claim(self, timer_id: int, now_timestamp: str, next_waktu: str | None) -> bool:
+        """Atomically take ownership of a due timer before delivering it.
+
+        One-shot timers are marked done, repeating ones are moved to
+        ``next_waktu``; both updates only match a row that is still pending and
+        due. Returns ``False`` when another poll claimed it first, so a timer is
+        never delivered twice.
+        """
+        if next_waktu is None:
+            rowcount = await self._db.execute(
+                "UPDATE daftar_timer SET done = 1 "
+                "WHERE rowid = ? AND done = 0 AND waktu <= ?",
+                (int(timer_id), now_timestamp),
+            )
+        else:
+            rowcount = await self._db.execute(
+                "UPDATE daftar_timer SET waktu = ?, done = 0 "
+                "WHERE rowid = ? AND done = 0 AND waktu <= ?",
+                (next_waktu, int(timer_id), now_timestamp),
+            )
+        return rowcount > 0
+
+    async def schedule_repeat_below_limit(
+        self,
+        *,
+        limit: int,
+        waktu: str,
+        chat_id: int,
+        chat_type: str | None,
+        user_id: int,
+        user_name: str | None,
+        pesan: str,
+        repeat_seconds: int,
+    ) -> int | None:
+        """Insert a repeating timer only when the user owns fewer than ``limit``.
+
+        The count and the insert run in one transaction: two concurrent
+        ``/repeat`` commands cannot both pass the check and exceed the limit.
+        Returns the new rowid, or ``None`` when the limit is reached.
+        """
+        async with self._db.transaction() as tx:
+            active = await tx.scalar(
+                "SELECT COUNT(*) FROM daftar_timer "
+                "WHERE CAST(user_id AS TEXT) = ? AND CAST(chat_id AS TEXT) = ? "
+                "AND done = 0 AND repeat_seconds > 0",
+                (id_text(user_id), id_text(chat_id)),
+            )
+            if int(active or 0) >= limit:
+                return None
+            return await tx.insert(
+                "INSERT INTO daftar_timer "
+                "(waktu, chat_id, chat_type, user_id, user_name, pesan, done, sholat, kota, "
+                "repeat_seconds) VALUES (?,?,?,?,?,?,0,'','',?)",
+                (waktu, chat_id, chat_type, user_id, user_name, pesan, int(repeat_seconds)),
+            )
 
     async def mark_done(self, timer_id: int) -> None:
         await self._db.execute("UPDATE daftar_timer SET done = 1 WHERE rowid = ?", (int(timer_id),))

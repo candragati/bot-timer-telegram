@@ -71,19 +71,20 @@ class MemberRepository(BaseRepository):
         tanggal: str,
     ) -> None:
         """``/setUmur``: replace or insert the user's recorded age."""
-        existing = await self._db.fetch_one(
-            "SELECT age FROM new_members WHERE CAST(user_id AS TEXT) = ?",
-            (id_text(user_id),),
-        )
-        if existing is None:
-            await self._db.execute(
-                "INSERT INTO new_members (chat_id, chat_type, user_id, user_name, age, done, waktu) "
-                "VALUES (?,?,?,?,?,1,?)",
-                (chat_id, chat_type, user_id, user_name, age, tanggal),
+        async with self._db.transaction() as tx:
+            existing = await tx.fetch_one(
+                "SELECT age FROM new_members WHERE CAST(user_id AS TEXT) = ?",
+                (id_text(user_id),),
             )
-        else:
-            await self._db.execute(
-                "UPDATE new_members SET done = 1, age = ?, waktu = ? "
-                "WHERE CAST(user_id AS TEXT) = ?",
-                (age, tanggal, id_text(user_id)),
-            )
+            if existing is None:
+                await tx.execute(
+                    "INSERT INTO new_members (chat_id, chat_type, user_id, user_name, age, done, waktu) "
+                    "VALUES (?,?,?,?,?,1,?)",
+                    (chat_id, chat_type, user_id, user_name, age, tanggal),
+                )
+            else:
+                await tx.execute(
+                    "UPDATE new_members SET done = 1, age = ?, waktu = ? "
+                    "WHERE CAST(user_id AS TEXT) = ?",
+                    (age, tanggal, id_text(user_id)),
+                )

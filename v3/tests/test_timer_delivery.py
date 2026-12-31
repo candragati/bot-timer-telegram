@@ -108,7 +108,7 @@ class TimerDeliveryTests(unittest.IsolatedAsyncioTestCase):
         ), [])
 
     async def test_sholat_message_uses_template(self) -> None:
-        row = self._row(sholat="maghrib", kota="Jakarta", pesan="sholat")
+        row = await self._schedule(sholat="maghrib", kota="Jakarta", pesan="sholat")
         await self.runtime.services.delivery.deliver(row, self.now)
         text = self.bot.messages[0][1]
         self.assertIn("maghrib", text)
@@ -116,7 +116,7 @@ class TimerDeliveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ban_timer_bans_user(self) -> None:
         await self._add_pending_member()
-        row = self._row(pesan="banned 42")
+        row = await self._schedule(pesan="banned 42")
         await self.runtime.services.delivery.deliver(row, self.now)
         self.assertEqual(self.bot.banned, [(-100, 42)])
         self.assertEqual(self.bot.stickers[0][1], "CAADBQADSQ4AAs_rwQcgxkK2JzKWwhYE")
@@ -130,7 +130,7 @@ class TimerDeliveryTests(unittest.IsolatedAsyncioTestCase):
         failing = FailingBot()
         runtime = build_runtime(Settings(token="123:TEST", db_path=":memory:"), self.db, bot=failing)
         await self._add_pending_member(runtime)
-        row = self._row(pesan="banned 42")
+        row = await self._schedule(pesan="banned 42")
         await runtime.services.delivery.deliver(row, self.now)
         record = await self._member_history(runtime)
         self.assertTrue(record)
