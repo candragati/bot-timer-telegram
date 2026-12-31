@@ -44,7 +44,7 @@ cp .env.example .env                     # then set TOKEN (and BOT_CHAT_ID / BOT
 python3 timerbot31.py                    # or: python3 -m timerbot   (after `pip install -e .`)
 ```
 
-* Python **3.11+** is required for the pinned stack (3.10 runs with adjusted `Pillow`/`python-bidi` pins; see [Python version compatibility](#python-version-compatibility)).
+* Python **3.10+** is required (3.10 and 3.13 are tested; see [Python version compatibility](#python-version-compatibility)).
 * The SQLite database (`v3/database` by default) is created and migrated
   automatically on first start; an existing legacy database keeps working.
 * `pip install -e .` in `v3/` makes `timerbot` importable; `python -m pytest` then
@@ -52,20 +52,21 @@ python3 timerbot31.py                    # or: python3 -m timerbot   (after `pip
 
 ## Python version compatibility
 
-| CPython | Status | Notes |
+| CPython | Status | Selected pins |
 | --- | --- | --- |
-| 3.10 | runtime-compatible only | PTB 22.8 and the bot code support 3.10, but the pinned stack needs older `Pillow` (13.0.0 needs 3.11) and `python-bidi` (0.7.0 needs 3.11); install those two at a 3.10-compatible version |
-| 3.11 | supported | minimum for the pinned `requirements.txt` / `pyproject.toml` (`Pillow==13.0.0`, `python-bidi==0.7.0`) |
-| 3.12 | supported | same pinned stack |
-| **3.13** | **verified** | full offline suite (tests, pyflakes, compileall) run here, Linux x86_64 |
+| **3.10** | **tested** | matrix via markers: `Pillow==12.3.0`, `python-bidi==0.6.12`, `reportlab==5.1.0`, `pyflakes==4.0.3` (full 213-test suite passes on 3.10.22) |
+| 3.11 | supported | `Pillow==13.0.0`, `python-bidi==0.7.0`, `reportlab==5.2.0`, `pyflakes==4.1.0` |
+| 3.12 | supported | same as 3.11 |
+| **3.13** | **verified** | full suite (tests, pyflakes, compileall) on Linux x86_64 |
 | 3.14 | untested | may work; report failures |
 | PyPy | untested | |
 
 Dependency notes:
+* `requirements.txt` and `pyproject.toml` carry `python_version` markers, so `pip install -r requirements.txt` resolves a working set on 3.10 and on 3.11+: `Pillow` (12.3.0 / 13.0.0), `python-bidi` (0.6.12 / 0.7.0), `reportlab` (5.1.0 / 5.2.0, because reportlab 5.2.0 requires `pillow>=13`), and dev-only `pyflakes` (4.0.3 / 4.1.0).
 * `apscheduler==3.11.4` is pinned: PTB's `[job-queue]` extra allows `3.10.4`, which rejects `zoneinfo.ZoneInfo` with `TypeError: Only timezones from the pytz library are supported`. 3.11+ accepts `ZoneInfo`; `app.build_tzinfo()` additionally falls back to `pytz.timezone()` if an older APScheduler is already installed.
 * `tzdata==2026.6` is pinned so `ZoneInfo("Asia/Jakarta")` resolves on Windows (there is no system tz database there).
-* `python-dateutil==2.9.0.post0` (instead of 4.x) keeps 3.10 usable for that dependency.
-* The optional viewer (`pip install -e .[viewer]`) uses `quart==0.23.1`, which requires **Python 3.13+**.
+* `python-dateutil==2.9.0.post0` (instead of 4.x) keeps 3.10 usable.
+* The optional viewer (`pip install -e .[viewer]`) is only installable on **Python 3.13+** (`quart==0.23.1`); on 3.10–3.12 skip the viewer or use a compatible Quart version manually.
 * `nudenet` and `pillow-heif` are optional and not pinned; their availability depends on your Python version/OS.
 
 ## Environment variables
@@ -203,7 +204,7 @@ bot-timer-telegram/
     │           ├── jobs.py         timer-poll, corona-poll, daily-backup
     │           ├── compat.py       forward_origin helpers
     │           └── handlers/       thin presentation layer (17 modules)
-    └── tests/                      unittest suite (offline, 210 tests)
+    └── tests/                      unittest suite (offline, 213 tests)
 ```
 
 Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
@@ -214,7 +215,7 @@ runtime container and render the result.
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t . -v   # stdlib unittest (210 tests, offline)
+python -m unittest discover -s tests -t . -v   # stdlib unittest (213 tests, offline)
 python -m compileall -q src scripts            # syntax check
 python -m pyflakes src scripts tests           # lint
 # with dev extras (pip install -e ".[dev]"):

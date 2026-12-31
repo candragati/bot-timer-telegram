@@ -1,5 +1,7 @@
 # Exact versions verified together (Python 3.13, PTB 22.8) so another server
-# resolves the same dependency graph. Bump deliberately and re-run the tests.
+# resolves the same dependency graph. Version markers keep Python 3.10 usable
+# (Pillow 12.3.0, python-bidi 0.6.12, pyflakes 4.0.3 on <3.11). Bump deliberately
+# and re-run the tests.
 # Core bot
 python-telegram-bot[job-queue]==22.8
 apscheduler==3.11.4  # >=3.11 accepts zoneinfo; 3.10.4 rejects it (PTB allows both)
@@ -11,16 +13,20 @@ httpx==0.28.1
 # Commands
 feedparser==6.0.14
 openpyxl==3.1.5
-reportlab==5.2.0
-python-bidi==0.7.0
+reportlab==5.2.0; python_version >= "3.11"
+reportlab==5.1.0; python_version < "3.11"  # 5.2.0 requires pillow>=13 (Python 3.11+)
+python-bidi==0.7.0; python_version >= "3.11"
+python-bidi==0.6.12; python_version < "3.11"  # latest python-bidi supporting Python 3.10
 arabic-reshaper==3.1.0
 emoji==2.16.0
-Pillow==13.0.0
+Pillow==13.0.0; python_version >= "3.11"
+Pillow==12.3.0; python_version < "3.11"  # latest Pillow supporting Python 3.10
 python-dateutil==2.9.0.post0  # 4.0.0 requires Python >=3.11; this keeps 3.10 working
 
 # Optional dependencies (install via `pip install -e .[viewer]` / `.[nsfw]` / `.[heic]`)
 # - quart: async ASGI media viewer (scripts/web_viewer.py)
-quart==0.23.1
+quart==0.23.1; python_version >= "3.13"
+# quart 0.23.1 requires Python 3.13+; the viewer extra is unavailable on 3.10-3.12
 # - nudenet: NSFW image filter (/setting nsfw ON); loads an ONNX model
 #   not pinned: optional and not installed in the verified environment
 # nudenet
@@ -29,5 +35,6 @@ quart==0.23.1
 # pillow-heif
 
 # Development tools
-pyflakes==4.1.0
+pyflakes==4.1.0; python_version >= "3.11"
+pyflakes==4.0.3; python_version < "3.11"
 # pytest / pytest-asyncio: dev only, not installed in the verified environment

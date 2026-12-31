@@ -7,7 +7,7 @@ name = "timerbot"
 version = "4.0.0"
 description = "Async, layered Telegram group-assistant bot (timers, prayer times, quotes, media, moderation)"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 dependencies = [
     # Exact versions verified together (Python 3.13, PTB 22.8).
     "python-telegram-bot[job-queue]==22.8",
@@ -18,19 +18,22 @@ dependencies = [
     "httpx==0.28.1",
     "feedparser==6.0.14",
     "openpyxl==3.1.5",
-    "reportlab==5.2.0",
-    "python-bidi==0.7.0",
+    "reportlab==5.2.0; python_version >= '3.11'",
+    "reportlab==5.1.0; python_version < '3.11'",
+    "python-bidi==0.7.0; python_version >= '3.11'",
+    "python-bidi==0.6.12; python_version < '3.11'",
     "arabic-reshaper==3.1.0",
     "emoji==2.16.0",
-    "Pillow==13.0.0",
+    "Pillow==13.0.0; python_version >= '3.11'",
+    "Pillow==12.3.0; python_version < '3.11'",
     "python-dateutil==2.9.0.post0",
 ]
 
 [project.optional-dependencies]
-viewer = ["quart==0.23.1"]
+viewer = ["quart==0.23.1; python_version >= '3.13'"]  # quart 0.23 requires 3.13+
 nsfw = ["nudenet"]        # optional, not installed in the verified environment
 heic = ["pillow-heif"]    # optional, not installed in the verified environment
-dev = ["pyflakes==4.1.0", "pytest", "pytest-asyncio"]
+dev = ["pyflakes==4.1.0; python_version >= '3.11'", "pyflakes==4.0.3; python_version < '3.11'", "pytest", "pytest-asyncio"]
 
 [project.scripts]
 timerbot = "timerbot.app:main"
