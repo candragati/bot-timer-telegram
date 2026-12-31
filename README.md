@@ -39,7 +39,7 @@ whole group-management feature set. It now lives in [`v3/`](v3/README.md) as a
 git clone <repo> bot-timer-telegram
 cd bot-timer-telegram/v3
 python3 -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt          # includes python-telegram-bot[job-queue]>=22
+pip install -r requirements.txt          # pinned versions (python-telegram-bot 22.8, ...)
 cp .env.example .env                     # then set TOKEN (and BOT_CHAT_ID / BOT_ID)
 python3 timerbot31.py                    # or: python3 -m timerbot   (after `pip install -e .`)
 ```

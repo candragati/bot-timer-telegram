@@ -1,24 +1,31 @@
+# Exact versions verified together (Python 3.13, PTB 22.8) so another server
+# resolves the same dependency graph. Bump deliberately and re-run the tests.
 # Core bot
-python-telegram-bot[job-queue]>=22.0,<23
-python-dotenv
-aiosqlite
-httpx
+python-telegram-bot[job-queue]==22.8
+python-dotenv==1.2.5
+aiosqlite==0.22.1
+httpx==0.28.1
 
 # Commands
-feedparser
-openpyxl
-reportlab
-python-bidi
-arabic-reshaper
-emojipy
-emoji
-Pillow
-python-dateutil
+feedparser==6.0.14
+openpyxl==3.1.5
+reportlab==5.2.0
+python-bidi==0.7.0
+arabic-reshaper==3.1.0
+emoji==2.16.0
+Pillow==13.0.0
+python-dateutil==4.0.0
 
 # Optional dependencies (install via `pip install -e .[viewer]` / `.[nsfw]` / `.[heic]`)
 # - flask: standalone media viewer (scripts/flask_web.py)
-flask
+flask==3.1.3
 # - nudenet: NSFW image filter (/setting nsfw ON); loads an ONNX model
+#   not pinned: optional and not installed in the verified environment
 # nudenet
 # - pillow-heif: HEIC thumbnails in the legacy /cm downloader
+#   not pinned: optional and not installed in the verified environment
 # pillow-heif
+
+# Development tools
+pyflakes==4.1.0
+# pytest / pytest-asyncio: dev only, not installed in the verified environment
