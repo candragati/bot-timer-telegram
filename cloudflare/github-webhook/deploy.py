@@ -148,19 +148,6 @@ def deploy() -> dict:
 
 def show() -> None:
     token, account = _cloudflare_credentials()
-    # Cron trigger every minute (the minimum Cloudflare allows): poll the public
-    # Atom feed without needing a repo webhook.
-    try:
-        _request(
-            "PUT",
-            f"https://api.cloudflare.com/client/v4/accounts/{account}/workers/scripts/{WORKER_NAME}/schedules",
-            token,
-            json.dumps([{"cron": "* * * * *"}]).encode(),
-            {"Content-Type": "application/json"},
-        )
-    except Exception as exc:  # pragma: no cover - best effort
-        print(f"warning: could not set cron schedule: {exc}", file=sys.stderr)
-
     subdomain = _request(
         "GET",
         f"https://api.cloudflare.com/client/v4/accounts/{account}/workers/subdomain",
