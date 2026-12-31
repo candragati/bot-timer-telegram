@@ -1,0 +1,10 @@
+name = "github-webhook-notifier"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+# Secrets are never stored here. Set them with:
+#   npx wrangler secret put GITHUB_WEBHOOK_SECRET
+#   npx wrangler secret put TELEGRAM_BOT_TOKEN
+#   npx wrangler secret put TELEGRAM_CHAT_ID
+# or deploy everything at once with deploy.py (reads them from the environment).

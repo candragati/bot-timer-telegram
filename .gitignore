@@ -20,3 +20,4 @@ v3/sarbot*.tar.gz
 v3/memory
 **/__pycache__/
 *.pyc
+cloudflare/github-webhook/.webhook-secret

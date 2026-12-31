@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 
 from telegram import MessageEntity
-from telegram.ext import Application, CommandHandler, MessageHandler, filters
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
 from timerbot.config import Settings
 from timerbot.infrastructure.telegram.handlers import (
@@ -20,6 +20,7 @@ from timerbot.infrastructure.telegram.handlers import (
     asl,
     bantuan,
     berita,
+    example,
     kawal_corona,
     langdetect,
     legacy,
@@ -81,9 +82,16 @@ def register_handlers(application: Application, settings: Settings) -> None:
         ("lupaumur", asl.lupaUmur),
         ("setumur", asl.setUmur),
         ("spam", spam.spam),
+        ("ex_rich_text", example.rich_text),
+        ("ex_button", example.button),
+        ("ex_markup", example.markup),
+        ("ex_poll", example.poll),
+        ("ex_dice", example.dice),
+        ("ex_location", example.location),
     ]
     for command, callback in commands:
         application.add_handler(CommandHandler(command, callback))
+    application.add_handler(CallbackQueryHandler(example.button_callback, pattern=r"^ex:"))
 
     # --- Message handlers with the legacy group numbers ------------------
     application.add_handler(

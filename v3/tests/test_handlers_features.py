@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 from timerbot.infrastructure.telegram.handlers import (
     asl,
+    example,
     bantuan,
     berita,
     kawal_corona,
@@ -88,6 +89,59 @@ class BasicCommandTests(HandlerTestBase):
     async def test_set_umur(self) -> None:
         msg = await self.call(asl.setUmur, "/setumur 20", ["20"])
         self.assertTrue(msg.replies)
+
+
+class ExampleCommandTests(HandlerTestBase):
+    async def test_rich_text_uses_html(self) -> None:
+        msg = await self.call(example.rich_text)
+        self.assertTrue(msg.replies)
+        self.assertEqual(msg.reply_kwargs[0].get("parse_mode"), "HTML")
+
+    async def test_button_sends_inline_keyboard(self) -> None:
+        msg = await self.call(example.button)
+        keyboard = msg.reply_kwargs[0].get("reply_markup")
+        self.assertIsNotNone(keyboard)
+        callbacks = [b.callback_data for row in keyboard.inline_keyboard for b in row if b.callback_data]
+        self.assertIn("ex:ok", callbacks)
+        self.assertIn("ex:arg:42", callbacks)
+
+    async def test_markup_uses_markdown(self) -> None:
+        msg = await self.call(example.markup)
+        self.assertEqual(msg.reply_kwargs[0].get("parse_mode"), "Markdown")
+
+    async def test_poll_dice_location_go_through_bot(self) -> None:
+        for handler, expected in (
+            (example.poll, "send_poll"),
+            (example.dice, "send_dice"),
+            (example.location, "send_location"),
+        ):
+            before = len(self.h.bot.calls)
+            await self.call(handler)
+            names = [name for name, _a, _k in self.h.bot.calls[before:]]
+            self.assertEqual(names, [expected])
+
+    async def test_button_callback_answers_query(self) -> None:
+        answered: list = []
+
+        async def answer(text=None, **kwargs):
+            answered.append(text)
+
+        query = SimpleNamespace(data="ex:arg:42", answer=answer)
+        update = SimpleNamespace(callback_query=query, effective_message=None)
+        await example.button_callback(update, self.h.context())
+        self.assertEqual(answered, ["Callback arg: 42"])
+
+    async def test_button_callback_ignores_unrelated_data(self) -> None:
+        answered: list = []
+
+        async def answer(text=None, **kwargs):
+            answered.append(text)
+
+        update = SimpleNamespace(
+            callback_query=SimpleNamespace(data="other", answer=answer), effective_message=None
+        )
+        await example.button_callback(update, self.h.context())
+        self.assertEqual(answered, [None])
 
 
 class QotdTests(HandlerTestBase):
