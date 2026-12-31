@@ -139,5 +139,4 @@ def register_handlers(application: Application, settings: Settings) -> None:
         application.add_handler(CommandHandler("cyt", legacy.cyt))
         application.add_handler(CommandHandler("usmedia", legacy.usmedia))
         application.add_handler(CommandHandler("umedia", legacy.umedia))
-        if settings.mathpix_app_id and settings.mathpix_app_key and settings.wolfram_app_id:
-            application.add_handler(CommandHandler("itungin", legacy.itungin))
+        application.add_handler(CommandHandler("itungin", legacy.itungin))

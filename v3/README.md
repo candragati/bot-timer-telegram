@@ -33,7 +33,7 @@ remains as a compatibility shim and `v3/src/timerbot/config.py` is negated.
 
 ## Python version compatibility
 
-* **Tested:** CPython **3.10.22** (Windows target, marker-selected pins) and **3.13** (Linux x86_64) — the full 218-test offline suite passes on both. 3.11/3.12 use the same pins as 3.13; 3.14 and PyPy are untested.
+* **Tested:** CPython **3.10.22** (Windows target, marker-selected pins) and **3.13** (Linux x86_64) — the full 230-test offline suite passes on both. 3.11/3.12 use the same pins as 3.13; 3.14 and PyPy are untested.
 * `requirements.txt` / `pyproject.toml` use `python_version` markers: on **3.10** → `Pillow==12.3.0`, `python-bidi==0.6.12`, `reportlab==5.1.0`, `pyflakes==4.0.3`; on **3.11+** → `Pillow==13.0.0`, `python-bidi==0.7.0`, `reportlab==5.2.0`, `pyflakes==4.1.0` (reportlab 5.2.0 requires `pillow>=13`).
 * **`apscheduler==3.11.4` is pinned**: PTB allows 3.10.4, which raises `TypeError: Only timezones from the pytz library are supported` for `ZoneInfo`; `app.build_tzinfo()` falls back to `pytz.timezone()` when an older APScheduler is present.
 * **`tzdata==2026.6`** is pinned for `zoneinfo` on Windows; `python-dateutil==2.9.0.post0` keeps 3.10 usable.
@@ -135,7 +135,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               └── legacy.py          opt-in: /cm /cyt /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (218 tests)
+└── tests/                             offline unittest suite (230 tests)
 ```
 
 ### Layers and dependency rule
@@ -403,7 +403,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **218 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **230 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |

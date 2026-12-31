@@ -54,7 +54,7 @@ python3 timerbot31.py                    # or: python3 -m timerbot   (after `pip
 
 | CPython | Status | Selected pins |
 | --- | --- | --- |
-| **3.10** | **tested** | matrix via markers: `Pillow==12.3.0`, `python-bidi==0.6.12`, `reportlab==5.1.0`, `pyflakes==4.0.3` (full 218-test suite passes on 3.10.22) |
+| **3.10** | **tested** | matrix via markers: `Pillow==12.3.0`, `python-bidi==0.6.12`, `reportlab==5.1.0`, `pyflakes==4.0.3` (full 230-test suite passes on 3.10.22) |
 | 3.11 | supported | `Pillow==13.0.0`, `python-bidi==0.7.0`, `reportlab==5.2.0`, `pyflakes==4.1.0` |
 | 3.12 | supported | same as 3.11 |
 | **3.13** | **verified** | full suite (tests, pyflakes, compileall) on Linux x86_64 |
@@ -205,7 +205,7 @@ bot-timer-telegram/
     │           ├── jobs.py         timer-poll, corona-poll, daily-backup
     │           ├── compat.py       forward_origin helpers
     │           └── handlers/       thin presentation layer (17 modules)
-    └── tests/                      unittest suite (offline, 218 tests)
+    └── tests/                      unittest suite (offline, 230 tests)
 ```
 
 Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
@@ -216,7 +216,7 @@ runtime container and render the result.
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t . -v   # stdlib unittest (218 tests, offline)
+python -m unittest discover -s tests -t . -v   # stdlib unittest (230 tests, offline)
 python -m compileall -q src scripts            # syntax check
 python -m pyflakes src scripts tests           # lint
 # with dev extras (pip install -e ".[dev]"):
