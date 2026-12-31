@@ -2,6 +2,8 @@
 # resolves the same dependency graph. Bump deliberately and re-run the tests.
 # Core bot
 python-telegram-bot[job-queue]==22.8
+apscheduler==3.11.4  # >=3.11 accepts zoneinfo; 3.10.4 rejects it (PTB allows both)
+tzdata==2026.6       # IANA tz database for zoneinfo on Windows
 python-dotenv==1.2.5
 aiosqlite==0.22.1
 httpx==0.28.1
@@ -14,7 +16,7 @@ python-bidi==0.7.0
 arabic-reshaper==3.1.0
 emoji==2.16.0
 Pillow==13.0.0
-python-dateutil==4.0.0
+python-dateutil==2.9.0.post0  # 4.0.0 requires Python >=3.11; this keeps 3.10 working
 
 # Optional dependencies (install via `pip install -e .[viewer]` / `.[nsfw]` / `.[heic]`)
 # - quart: async ASGI media viewer (scripts/web_viewer.py)

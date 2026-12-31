@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib.metadata
 import json
 import logging
 from dataclasses import replace
@@ -22,6 +23,30 @@ from timerbot.logging_setup import setup_logging
 logger = logging.getLogger(__name__)
 
 DATABASE_KEY = "database"
+
+
+def build_tzinfo(name: str):
+    """Return a tzinfo for ``name`` usable by PTB's JobQueue.
+
+    APScheduler < 3.11 rejects ``zoneinfo.ZoneInfo`` ("Only timezones from the
+    pytz library are supported"), while >= 3.11 accepts both. Pinned
+    ``apscheduler==3.11.4`` is the primary path; if an older APScheduler is
+    present and ``pytz`` is installed we use ``pytz.timezone`` so the bot still
+    starts instead of crashing on startup.
+    """
+    try:
+        parts = importlib.metadata.version("apscheduler").split(".")
+        major, minor = int(parts[0]), int(parts[1])
+    except Exception:  # pragma: no cover - metadata missing
+        major, minor = (3, 11)
+    if (major, minor) < (3, 11):
+        try:
+            import pytz  # type: ignore
+
+            return pytz.timezone(name)
+        except Exception:
+            pass
+    return ZoneInfo(name)
 
 
 async def post_init(application: Application) -> None:
@@ -123,7 +148,7 @@ def build_application(
     builder = (
         ApplicationBuilder()
         .token(settings.token)
-        .defaults(Defaults(tzinfo=ZoneInfo(settings.timezone)))
+        .defaults(Defaults(tzinfo=build_tzinfo(settings.timezone)))
         .concurrent_updates(True)
         .post_init(post_init)
         .post_shutdown(post_shutdown)

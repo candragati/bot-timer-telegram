@@ -142,5 +142,44 @@ class SendRichUsesConfiguredEndpointTests(unittest.IsolatedAsyncioTestCase):
             await h.stop()
 
 
+class TimezoneCompatTests(unittest.TestCase):
+    def test_build_tzinfo_returns_zoneinfo_with_apscheduler_311(self) -> None:
+        from zoneinfo import ZoneInfo
+
+        from timerbot.app import build_tzinfo
+
+        tz = build_tzinfo("Asia/Jakarta")
+        self.assertIsInstance(tz, ZoneInfo)
+        self.assertEqual(str(tz), "Asia/Jakarta")
+
+    def test_build_tzinfo_old_apscheduler_without_pytz_still_returns_zoneinfo(self) -> None:
+        from zoneinfo import ZoneInfo
+
+        from timerbot.app import build_tzinfo
+
+        with patch("timerbot.app.importlib.metadata.version", return_value="3.10.4"):
+            tz = build_tzinfo("Asia/Jakarta")
+        self.assertIsInstance(tz, ZoneInfo)
+
+    def test_build_tzinfo_old_apscheduler_uses_pytz_when_available(self) -> None:
+        from timerbot.app import build_tzinfo
+
+        class FakePytz:
+            @staticmethod
+            def timezone(name):
+                return ("pytz", name)
+
+        import sys
+        import types
+
+        fake = types.ModuleType("pytz")
+        fake.timezone = FakePytz.timezone
+        with patch("timerbot.app.importlib.metadata.version", return_value="3.10.4"), patch.dict(
+            sys.modules, {"pytz": fake}
+        ):
+            tz = build_tzinfo("Asia/Jakarta")
+        self.assertEqual(tz, ("pytz", "Asia/Jakarta"))
+
+
 if __name__ == "__main__":
     unittest.main()

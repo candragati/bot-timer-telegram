@@ -44,11 +44,29 @@ cp .env.example .env                     # then set TOKEN (and BOT_CHAT_ID / BOT
 python3 timerbot31.py                    # or: python3 -m timerbot   (after `pip install -e .`)
 ```
 
-* Python **3.10+** is required.
+* Python **3.11+** is required for the pinned stack (3.10 runs with adjusted `Pillow`/`python-bidi` pins; see [Python version compatibility](#python-version-compatibility)).
 * The SQLite database (`v3/database` by default) is created and migrated
   automatically on first start; an existing legacy database keeps working.
 * `pip install -e .` in `v3/` makes `timerbot` importable; `python -m pytest` then
   runs the suite from `v3/`.
+
+## Python version compatibility
+
+| CPython | Status | Notes |
+| --- | --- | --- |
+| 3.10 | runtime-compatible only | PTB 22.8 and the bot code support 3.10, but the pinned stack needs older `Pillow` (13.0.0 needs 3.11) and `python-bidi` (0.7.0 needs 3.11); install those two at a 3.10-compatible version |
+| 3.11 | supported | minimum for the pinned `requirements.txt` / `pyproject.toml` (`Pillow==13.0.0`, `python-bidi==0.7.0`) |
+| 3.12 | supported | same pinned stack |
+| **3.13** | **verified** | full offline suite (tests, pyflakes, compileall) run here, Linux x86_64 |
+| 3.14 | untested | may work; report failures |
+| PyPy | untested | |
+
+Dependency notes:
+* `apscheduler==3.11.4` is pinned: PTB's `[job-queue]` extra allows `3.10.4`, which rejects `zoneinfo.ZoneInfo` with `TypeError: Only timezones from the pytz library are supported`. 3.11+ accepts `ZoneInfo`; `app.build_tzinfo()` additionally falls back to `pytz.timezone()` if an older APScheduler is already installed.
+* `tzdata==2026.6` is pinned so `ZoneInfo("Asia/Jakarta")` resolves on Windows (there is no system tz database there).
+* `python-dateutil==2.9.0.post0` (instead of 4.x) keeps 3.10 usable for that dependency.
+* The optional viewer (`pip install -e .[viewer]`) uses `quart==0.23.1`, which requires **Python 3.13+**.
+* `nudenet` and `pillow-heif` are optional and not pinned; their availability depends on your Python version/OS.
 
 ## Environment variables
 
@@ -185,7 +203,7 @@ bot-timer-telegram/
     │           ├── jobs.py         timer-poll, corona-poll, daily-backup
     │           ├── compat.py       forward_origin helpers
     │           └── handlers/       thin presentation layer (17 modules)
-    └── tests/                      unittest suite (offline, 207 tests)
+    └── tests/                      unittest suite (offline, 210 tests)
 ```
 
 Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
@@ -196,7 +214,7 @@ runtime container and render the result.
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t . -v   # stdlib unittest (207 tests, offline)
+python -m unittest discover -s tests -t . -v   # stdlib unittest (210 tests, offline)
 python -m compileall -q src scripts            # syntax check
 python -m pyflakes src scripts tests           # lint
 # with dev extras (pip install -e ".[dev]"):

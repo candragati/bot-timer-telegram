@@ -7,10 +7,12 @@ name = "timerbot"
 version = "4.0.0"
 description = "Async, layered Telegram group-assistant bot (timers, prayer times, quotes, media, moderation)"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     # Exact versions verified together (Python 3.13, PTB 22.8).
     "python-telegram-bot[job-queue]==22.8",
+    "apscheduler==3.11.4",
+    "tzdata==2026.6",
     "python-dotenv==1.2.5",
     "aiosqlite==0.22.1",
     "httpx==0.28.1",
@@ -21,7 +23,7 @@ dependencies = [
     "arabic-reshaper==3.1.0",
     "emoji==2.16.0",
     "Pillow==13.0.0",
-    "python-dateutil==4.0.0",
+    "python-dateutil==2.9.0.post0",
 ]
 
 [project.optional-dependencies]
