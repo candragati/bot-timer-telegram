@@ -118,13 +118,14 @@ def deploy() -> dict:
     if not result.get("success"):
         sys.exit(f"deploy failed: {result.get('errors')}")
 
-    # Cron trigger every 5 minutes: poll public repo events without a repo webhook.
+    # Cron trigger every minute (the minimum Cloudflare allows): poll the public
+    # Atom feed without needing a repo webhook.
     try:
         _request(
             "PUT",
             f"https://api.cloudflare.com/client/v4/accounts/{account}/workers/scripts/{WORKER_NAME}/schedules",
             token,
-            json.dumps([{"cron": "*/5 * * * *"}]).encode(),
+            json.dumps([{"cron": "* * * * *"}]).encode(),
             {"Content-Type": "application/json"},
         )
     except Exception as exc:  # pragma: no cover - best effort
@@ -147,13 +148,14 @@ def deploy() -> dict:
 
 def show() -> None:
     token, account = _cloudflare_credentials()
-    # Cron trigger every 5 minutes: poll public repo events without a repo webhook.
+    # Cron trigger every minute (the minimum Cloudflare allows): poll the public
+    # Atom feed without needing a repo webhook.
     try:
         _request(
             "PUT",
             f"https://api.cloudflare.com/client/v4/accounts/{account}/workers/scripts/{WORKER_NAME}/schedules",
             token,
-            json.dumps([{"cron": "*/5 * * * *"}]).encode(),
+            json.dumps([{"cron": "* * * * *"}]).encode(),
             {"Content-Type": "application/json"},
         )
     except Exception as exc:  # pragma: no cover - best effort
