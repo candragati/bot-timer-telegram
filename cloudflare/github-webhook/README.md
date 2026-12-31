@@ -41,3 +41,5 @@ Configure it in the repo: Settings → Webhooks → Add webhook, payload URL abo
 content type `application/json`, the same secret as `GITHUB_WEBHOOK_SECRET`.
 
 <!-- webhook test 20261231T122348Z -->
+
+<!-- webhook test 2 20261231T122620Z -->
