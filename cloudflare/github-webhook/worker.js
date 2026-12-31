@@ -118,25 +118,54 @@ async function sendTelegram(env, text) {
   }
 }
 
+async function recordWebhook(env, info) {
+  if (env.STATE) {
+    try {
+      await env.STATE.put('webhook:last', JSON.stringify(info));
+    } catch {
+      /* diagnostics only */
+    }
+  }
+}
+
 export async function handleRequest(request, env) {
   if (request.method !== 'POST') return new Response('method not allowed', { status: 405 });
 
   const missing = missingHeaders(request);
-  if (missing.length) return new Response(`missing headers: ${missing.join(', ')}`, { status: 400 });
+  const meta = {
+    time: new Date().toISOString(),
+    delivery: header(request, 'X-GitHub-Delivery'),
+    event: header(request, 'X-GitHub-Event'),
+    hook: header(request, 'X-GitHub-Hook-ID'),
+  };
+  if (missing.length) {
+    await recordWebhook(env, { ...meta, outcome: 'missing headers' });
+    return new Response(`missing headers: ${missing.join(', ')}`, { status: 400 });
+  }
 
   const userAgent = header(request, 'User-Agent') || '';
   if (!userAgent.startsWith('GitHub-Hookshot/')) return new Response('invalid user agent', { status: 400 });
 
-  if (!env.GITHUB_WEBHOOK_SECRET) return new Response('GITHUB_WEBHOOK_SECRET is not configured', { status: 400 });
+  if (!env.GITHUB_WEBHOOK_SECRET) {
+    await recordWebhook(env, { ...meta, outcome: 'secret not configured' });
+    return new Response('GITHUB_WEBHOOK_SECRET is not configured', { status: 400 });
+  }
 
   const body = await request.arrayBuffer();
   if (!(await verifySignature(env.GITHUB_WEBHOOK_SECRET, body, header(request, 'X-Hub-Signature-256')))) {
+    await recordWebhook(env, { ...meta, outcome: 'invalid signature' });
     return new Response('invalid signature', { status: 400 });
   }
 
   const event = header(request, 'X-GitHub-Event') || '';
-  if (event === 'ping') return new Response('pong', { status: 200 });
-  if (event !== 'push') return new Response(`ignored event: ${event}`, { status: 200 });
+  if (event === 'ping') {
+    await recordWebhook(env, { ...meta, outcome: 'ping' });
+    return new Response('pong', { status: 200 });
+  }
+  if (event !== 'push') {
+    await recordWebhook(env, { ...meta, outcome: 'ignored' });
+    return new Response(`ignored event: ${event}`, { status: 200 });
+  }
 
   let payload;
   try {
@@ -152,8 +181,24 @@ export async function handleRequest(request, env) {
   try {
     await sendTelegram(env, formatPushMessage(payload));
   } catch (error) {
+    await recordWebhook(env, { ...meta, outcome: `notify failed: ${error.message}` });
     return new Response(`notification failed: ${error.message}`, { status: 502 });
   }
+  const repoFull = (payload.repository && payload.repository.full_name) || '';
+  const branch = String(payload.ref || '').replace(/^refs\/heads\//, '');
+  const head = String(payload.after || '');
+  if (env.STATE && payload.deleted !== true && repoFull && branch && head) {
+    // Keep the poller in sync: the cron check must not notify this push again.
+    for (const key of [`last:${repoFull}:${branch}`, `last:${repoFull}:default`]) {
+      try {
+        const current = await env.STATE.get(key);
+        if (current !== null) await env.STATE.put(key, head);
+      } catch {
+        /* best effort */
+      }
+    }
+  }
+  await recordWebhook(env, { ...meta, outcome: 'notified', repo: repoFull, ref: payload.ref });
   return new Response('success', { status: 200 });
 }
 
@@ -240,6 +285,20 @@ export default {
         return new Response('forbidden', { status: 403 });
       }
       return new Response(await pollRepos(env), { status: 200 });
+    }
+    if (request.method === 'GET' && url.pathname === '/api/status') {
+      const secret = url.searchParams.get('secret') || '';
+      if (!env.GITHUB_WEBHOOK_SECRET || secret !== env.GITHUB_WEBHOOK_SECRET) {
+        return new Response('forbidden', { status: 403 });
+      }
+      const lastWebhook = env.STATE ? await env.STATE.get('webhook:last') : null;
+      const lastCommit = env.STATE
+        ? await env.STATE.get(`last:${env.GITHUB_REPOS}:${env.GITHUB_BRANCH || 'default'}`)
+        : null;
+      return new Response(JSON.stringify({ lastWebhook, lastCommit }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
     return handleRequest(request, env);
   },
