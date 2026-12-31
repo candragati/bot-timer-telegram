@@ -17,8 +17,9 @@ HELP_MARKDOWN = """**🤖 SrabatSrobot — daftar perintah**
 > Bantuan khusus: `/help_timer` · `/help_qotd` · `/help_jadwal_sholat`
 
 **⏱ Timer**
+
 | Perintah | Fungsi |
-| :--- | :--- |
+|:---|:---|
 | `/set <durasi> <pesan>` | Timer sekali jalan. Durasi: `10` (detik), `10s`/`10d`, `5m`, `2h`/`2j`, `01:02:03`, atau `YYYY-MM-DD HH:MM:SS` |
 | `/set sholat <kota>` | Jadwalkan pengingat sholat hari ini (imsak, terbit, dzuhur/jumat, ashar, maghrib, isya, tahajud) |
 | `/repeat <durasi> <pesan>` | Timer berulang, minimal 5 detik, maksimal 10 aktif per user per chat |
@@ -27,8 +28,9 @@ HELP_MARKDOWN = """**🤖 SrabatSrobot — daftar perintah**
 | `/hapus <id>` · `/hapus all` | Hapus satu timer milikmu, atau semua timer milikmu |
 
 **💬 Quote of the Day**
+
 | Perintah | Fungsi |
-| :--- | :--- |
+|:---|:---|
 | `/qotd` | Reply pesan → simpan quote |
 | `/qotd <id>` | Tampilkan quote berdasarkan id |
 | `/xqotd` | Export semua quote ke `.xlsx` (dikirim lewat PM) |
@@ -37,23 +39,26 @@ HELP_MARKDOWN = """**🤖 SrabatSrobot — daftar perintah**
 | `/dqotd <id>` | Hapus (sembunyikan) quote |
 
 **🖼 Media tersimpan**
+
 | Perintah | Fungsi |
-| :--- | :--- |
+|:---|:---|
 | `/smedia <keyword>` | Reply media → simpan di bawah keyword |
 | `/media <keyword>` | Kirim ulang media tersimpan |
 | `/rmedia` | Kirim media random |
 | `/xmedia` | Download semua preview ke folder static |
 
 **📝 Rekam chat**
+
 | Perintah | Fungsi |
-| :--- | :--- |
+|:---|:---|
 | `/baca` | Reply pesan awal → mulai merekam chat (maks 100 chat) |
 | `/tulis` | Selesai merekam → kirim PDF |
 | `/judul <teks>` | Set judul laporan rekaman |
 
 **👤 Profil, AFK & reputasi**
+
 | Perintah | Fungsi |
-| :--- | :--- |
+|:---|:---|
 | `/setbio <teks>` | Reply member → set bio-nya |
 | `/bio` | Reply member → lihat bio + reputasi |
 | `/setme <teks>` | Set info `/me` kamu sendiri |
@@ -63,16 +68,18 @@ HELP_MARKDOWN = """**🤖 SrabatSrobot — daftar perintah**
 | `/rb <alasan>` | Reply member → beri reputasi jelek |
 
 **🆕 New member (ASL)**
+
 | Perintah | Fungsi |
-| :--- | :--- |
+|:---|:---|
 | `/lupaumur` | Ingatkan umur yang pernah kamu klaim |
 | `/setumur <umur>` | Set umur kamu manual |
 
 Prompt ASL 10 menit (dengan ban timer) jalan otomatis saat member baru join bila `/setting asl` aktif.
 
 **⚙️ Setting grup (admin)**
+
 | Perintah | Fungsi |
-| :--- | :--- |
+|:---|:---|
 | `/setting asl ON/OFF/UMUR` | Aktifkan verifikasi ASL (`UMUR` = tidak pakai batas umur ketat) |
 | `/setting spam ON/OFF` | Filter spam otomatis |
 | `/setting nsfw ON/OFF` | Filter NSFW (butuh `nudenet`) |
@@ -80,8 +87,9 @@ Prompt ASL 10 menit (dengan ban timer) jalan otomatis saat member baru join bila
 | `/spam` | Reply pesan → cek & ban kalau spam |
 
 **ℹ️ Info**
+
 | Perintah | Fungsi |
-| :--- | :--- |
+|:---|:---|
 | `/start` | Sapaan pembuka |
 | `/berita [id/en] [topik]` | Headline Google News |
 | `/cor <provinsi>` | Statistik COVID |
@@ -91,16 +99,18 @@ Prompt ASL 10 menit (dengan ban timer) jalan otomatis saat member baru join bila
 | `/help` · `/help_timer` · `/help_qotd` · `/help_jadwal_sholat` | Bantuan |
 
 **🛡 Admin (sudo)**
+
 | Perintah | Fungsi |
-| :--- | :--- |
+|:---|:---|
 | `/log` · `/log -cut N` · `/log -trun [file]` | Kirim log / potong log / kosongkan file log |
 | `/eval <python>` | Evaluasi Python di proses bot |
 | `/bash <perintah>` | Jalankan shell command |
 | `/restart_pull` | Git pull branch aktif lalu restart |
 
 **🧪 Demo fitur Bot API 10.1**
+
 | Perintah | Fungsi |
-| :--- | :--- |
+|:---|:---|
 | `/ex_rich_text` | `sendRichMessage` (Markdown) |
 | `/ex_rich_html` | `sendRichMessage` (HTML) |
 | `/ex_html` | `parse_mode=HTML` klasik |
@@ -121,7 +131,7 @@ Prompt ASL 10 menit (dengan ban timer) jalan otomatis saat member baru join bila
 HELP_TIMER_MARKDOWN = """**⏱ Bantuan Timer**
 
 | Perintah | Contoh | Fungsi |
-| :--- | :--- | :--- |
+|:---|:---|:---|
 | `/set` | `/set 30s rebus telur` | Timer sekali jalan |
 | `/set` (tanggal) | `/set 2027-01-01 00:00:00 tahun baru` | Timer pada waktu tertentu |
 | `/set sholat` | `/set sholat bandung` | Jadwal sholat hari ini |
@@ -137,7 +147,7 @@ Timer milik orang lain tidak bisa dihapus; id ada di `/agenda`.
 HELP_QOTD_MARKDOWN = """**💬 Bantuan Quote of the Day**
 
 | Perintah | Fungsi |
-| :--- | :--- |
+|:---|:---|
 | `/qotd` | Reply pesan yang mau disimpan sebagai quote |
 | `/qotd <id>` | Tampilkan quote dengan id tersebut |
 | `/rqotd` | Quote random |
@@ -155,7 +165,7 @@ HELP_SHOLAT_MARKDOWN = """**🕌 Bantuan Jadwal Sholat**
 `/set sholat <kota>` — jadwalkan pengingat sholat hari ini untuk kotamu.
 
 | Perintah | Fungsi |
-| :--- | :--- |
+|:---|:---|
 | `/set sholat bandung` | Cari kota lalu jadwalkan semua waktu sholat yang tersisa hari ini |
 | `/set sholat` (tanpa kota) | Tampilkan bantuan ini |
 

@@ -28,7 +28,7 @@ from timerbot.infrastructure.telegram.rich import send_rich
 RICH_MARKDOWN = (
     "**Rich Markdown demo**\n\n"
     "| Fitur | Status |\n"
-    "| :--- | :--- |\n"
+    "|:---|:---|\n"
     "| Tabel | ✅ |\n"
     "| Math | $E = mc^2$ |\n\n"
     "<details><summary>Detail</summary>Isi tersembunyi di dalam tray</details>"

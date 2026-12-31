@@ -133,6 +133,36 @@ class BasicCommandTests(HandlerTestBase):
         missing = sorted(command for command in commands if f"/{command}" not in bantuan.HELP_MARKDOWN)
         self.assertEqual(missing, [])
 
+    def test_help_tables_are_well_formed(self) -> None:
+        for name, text in (
+            ("HELP_MARKDOWN", bantuan.HELP_MARKDOWN),
+            ("HELP_TIMER_MARKDOWN", bantuan.HELP_TIMER_MARKDOWN),
+            ("HELP_QOTD_MARKDOWN", bantuan.HELP_QOTD_MARKDOWN),
+            ("HELP_SHOLAT_MARKDOWN", bantuan.HELP_SHOLAT_MARKDOWN),
+        ):
+            lines = text.splitlines()
+            blocks: list[tuple[int, list[str]]] = []
+            start = None
+            current: list[str] = []
+            for index, line in enumerate(lines):
+                if line.startswith("|"):
+                    if start is None:
+                        start = index
+                    current.append(line)
+                elif current:
+                    blocks.append((start, current))
+                    start, current = None, []
+            if current:
+                blocks.append((start or 0, current))
+            self.assertTrue(blocks, name)
+            for start_index, block in blocks:
+                # rich Markdown needs a blank line before a table, rows adjacent
+                self.assertEqual(lines[start_index - 1].strip(), "", (name, block[0]))
+                self.assertRegex(block[1], r"^\|(:-+:?\|)+$", (name, block[1]))
+                columns = block[0].count("|")
+                for row in block[1:]:
+                    self.assertEqual(row.count("|"), columns, (name, row))
+
     async def test_bio_set_and_read(self) -> None:
         msg = await self.call(me.set_bio, "/setbio programmer", ["programmer"])
         self.assertTrue(msg.replies)
