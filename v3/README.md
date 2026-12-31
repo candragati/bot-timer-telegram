@@ -127,7 +127,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               └── legacy.py          opt-in: /cm /cyt /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (91 tests)
+└── tests/                             offline unittest suite (103 tests)
 ```
 
 ### Layers and dependency rule
@@ -226,6 +226,20 @@ Handlers obtain it with `get_runtime(context)` from `bot_data[RUNTIME_KEY]`.
   grep); no sync network or sleep calls remain in handlers.
 * **Shutdown:** `post_shutdown` awaits `runtime.aclose()` (integration clients +
   database).
+* **Timer poll:** deliveries in one tick run concurrently (`asyncio.gather`), so
+  one slow Telegram send cannot stretch the 1 s poll past its interval and make
+  APScheduler log `skipped: maximum number of running instances reached`; the job
+  allows `max_instances=3` and `claim()` keeps overlapping ticks duplicate-free.
+* **Corona poll:** off by default (`ENABLE_CORONA_JOB=true` to enable). The
+  upstream KawalCorona API no longer resolves, so a network error is logged as a
+  one-line warning per subscription instead of a traceback every 5 minutes.
+* **GitHub push webhook:** set `GITHUB_WEBHOOK_SECRET`, `GITHUB_WEBHOOK_PORT` and
+  (optionally) `GITHUB_NOTIFY_CHAT_ID`; the bot then serves
+  `POST /api/git_webhook` itself and posts every `push` as a Telegram HTML
+  message (`domain/github_webhook.py` verifies `X-Hub-Signature-256`, ignores
+  `ping`/other events, escapes commit text). `scripts/web_viewer.py` mounts the
+  same route when those env vars are set. Point the repo's GitHub webhook at
+  `http://<host>:<port>/api/git_webhook` (content type `application/json`).
 * **Race safety (SQLite):** a single connection guarded by an `asyncio.Lock`,
   WAL on file databases (`synchronous=NORMAL`, `foreign_keys=ON`,
   `busy_timeout=5000`). Sequences that must not interleave run inside
@@ -355,7 +369,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **91 tests, OK**, pyflakes clean, compileall clean.
+Result on this branch: **103 tests, OK**, pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |

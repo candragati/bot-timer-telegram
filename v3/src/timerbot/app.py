@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from zoneinfo import ZoneInfo
@@ -27,10 +28,46 @@ async def post_init(application: Application) -> None:
     await runtime.database.connect()
     logger.info("Bot started; database at %s", runtime.settings.db_path)
     await notify_restart(application)
+    await start_github_webhook(application)
+
+
+async def start_github_webhook(application: Application) -> None:
+    """Serve GitHub push webhooks on ``GITHUB_WEBHOOK_PORT`` (optional).
+
+    Notifications are sent with this bot's own token to
+    ``GITHUB_NOTIFY_CHAT_ID`` (or ``BOT_CHAT_ID``).
+    """
+    runtime: Runtime = application.bot_data[RUNTIME_KEY]
+    settings = runtime.settings
+    if not settings.github_webhook_secret or not settings.github_webhook_port:
+        return
+    chat_id = settings.github_notify_chat_id or settings.bot_chat_id
+    if chat_id is None:
+        logger.warning(
+            "GITHUB_WEBHOOK_PORT is set but GITHUB_NOTIFY_CHAT_ID/BOT_CHAT_ID is missing; "
+            "GitHub webhook disabled"
+        )
+        return
+
+    from timerbot.infrastructure.integrations.github_webhook import create_webhook_app
+
+    async def notify(text: str) -> None:
+        await application.bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML")
+
+    webhook_app = create_webhook_app(settings.github_webhook_secret, notify)
+    application.bot_data["github_webhook_task"] = asyncio.create_task(
+        webhook_app.run_task(host="0.0.0.0", port=settings.github_webhook_port)
+    )
+    logger.info("GitHub webhook listening on port %s", settings.github_webhook_port)
 
 
 async def post_shutdown(application: Application) -> None:
     """Close integration clients and the database connection cleanly."""
+    task = application.bot_data.pop("github_webhook_task", None)
+    if task is not None:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
     runtime: Runtime | None = application.bot_data.get(RUNTIME_KEY)
     if runtime is not None:
         await runtime.aclose()

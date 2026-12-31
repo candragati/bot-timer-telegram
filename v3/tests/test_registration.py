@@ -45,7 +45,8 @@ class ApplicationBuildTests(unittest.TestCase):
                 LEGACY_GROUPS,
             )
             job_names = {job.name for job in application.job_queue.jobs()}
-            self.assertEqual(job_names, {"timer-poll", "corona-poll", "daily-backup"})
+            # corona-poll is opt-in (ENABLE_CORONA_JOB): the upstream API is gone.
+            self.assertEqual(job_names, {"timer-poll", "daily-backup"})
 
     def test_runtime_is_wired_into_bot_data(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -66,8 +66,11 @@ See [`v3/.env.example`](v3/.env.example) for the annotated list.
 | `GIT_BRANCH` | `master` | Branch pulled by `/restart_pull` |
 | `RESTART_FILE` | `/tmp/bot_restart_info.json` | File `/restart_pull` writes before re-exec, read back on startup to report the restart |
 | `ENABLE_LEGACY_COMMANDS` | `false` | Register `/cm` `/cyt` `/usmedia` `/umedia` (and `/itungin` when API keys are set) |
-| `ENABLE_CORONA_JOB` | `true` | Run the corona subscription poller |
+| `ENABLE_CORONA_JOB` | `false` | Run the corona subscription poller (upstream KawalCorona API is dead; off by default) |
 | `ENABLE_BACKUP_JOB` | `true` | Daily 18:00 backup upload |
+| `GITHUB_WEBHOOK_SECRET` | none | HMAC secret for the GitHub push webhook (enables the receiver together with the port below) |
+| `GITHUB_WEBHOOK_PORT` | none | Port the bot listens on for `POST /api/git_webhook` |
+| `GITHUB_NOTIFY_CHAT_ID` | `BOT_CHAT_ID` | Chat that receives GitHub push notifications |
 | `ICETEA`, `API_SOCMED`, `QKEY`, `MATHPIX_APP_ID`, `MATHPIX_APP_KEY`, `WOLFRAM_APP_ID`, `MEDIA_TARGET_CHAT_ID` | none | Optional integrations |
 
 ## Command reference
@@ -181,7 +184,7 @@ bot-timer-telegram/
     │           ├── jobs.py         timer-poll, corona-poll, daily-backup
     │           ├── compat.py       forward_origin helpers
     │           └── handlers/       thin presentation layer (17 modules)
-    └── tests/                      unittest suite (offline, 91 tests)
+    └── tests/                      unittest suite (offline, 103 tests)
 ```
 
 Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
@@ -192,7 +195,7 @@ runtime container and render the result.
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t . -v   # stdlib unittest (91 tests, offline)
+python -m unittest discover -s tests -t . -v   # stdlib unittest (103 tests, offline)
 python -m compileall -q src scripts            # syntax check
 python -m pyflakes src scripts tests           # lint
 # with dev extras (pip install -e ".[dev]"):

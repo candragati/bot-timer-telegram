@@ -45,6 +45,17 @@ def create_app(db_path: str | Path | None = None, media_chat_id: str | None = No
     )
     chat_id = media_chat_id or os.environ.get("MEDIA_CHAT_ID") or DEFAULT_MEDIA_CHAT_ID
 
+    secret = os.environ.get("GITHUB_WEBHOOK_SECRET")
+    token = os.environ.get("TOKEN") or os.environ.get("BOT_TOKEN")
+    notify_chat = os.environ.get("GITHUB_NOTIFY_CHAT_ID") or os.environ.get("BOT_CHAT_ID")
+    if secret and token and notify_chat and str(notify_chat).lstrip("-").isdigit():
+        from timerbot.infrastructure.integrations.github_webhook import (
+            register_webhook_route,
+            telegram_notifier,
+        )
+
+        register_webhook_route(app, secret, telegram_notifier(token, int(notify_chat)))
+
     @app.route("/")
     async def media():  # pragma: no cover - template rendering not exercised in tests
         async with aiosqlite.connect(

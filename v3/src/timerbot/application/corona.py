@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
+
 from timerbot.domain.ports import (
     CoronaRepositoryPort,
     CoronaStatsProvider,
@@ -216,8 +218,16 @@ class CoronaStatsService:
                         waktu, target_chat, str(area), stats.positif, stats.sembuh,
                         stats.meninggal,
                     )
-            except Exception:
-                logger.exception("corona poll failed for chat %s area %s", chat_id, area)
+            except Exception as exc:
+                # The upstream KawalCorona API is dead: a DNS/connect failure is
+                # expected, so log it once per poll as a warning instead of a
+                # full traceback (which used to spam the log every 5 minutes).
+                if isinstance(exc, (httpx.HTTPError, OSError)):
+                    logger.warning(
+                        "corona poll skipped for chat %s area %s: %s", chat_id, area, exc
+                    )
+                else:
+                    logger.exception("corona poll failed for chat %s area %s", chat_id, area)
 
 
 def _selisih(new: int, old: int) -> str:
