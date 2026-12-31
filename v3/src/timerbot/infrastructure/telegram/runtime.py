@@ -23,6 +23,7 @@ from timerbot.application.timers import TimerDeliveryService, TimerService
 from timerbot.config import Settings
 from timerbot.infrastructure.database import Database
 from timerbot.infrastructure.integrations import icetea as icetea_integration
+from timerbot.infrastructure.integrations.legacy_http import LegacyHttpClient
 from timerbot.infrastructure.integrations.corona import CoronaService
 from timerbot.infrastructure.integrations.langdetect import LanguageDetector
 from timerbot.infrastructure.integrations.news import NewsClient
@@ -49,6 +50,7 @@ class Integrations:
     language: LanguageDetector
     news: NewsClient
     icetea: icetea_integration.IceTeaBridge
+    legacy: LegacyHttpClient
 
     async def aclose(self) -> None:
         """Release every HTTP client held by an integration."""
@@ -58,6 +60,7 @@ class Integrations:
             ("language", self.language),
             ("news", self.news),
             ("icetea", self.icetea),
+            ("legacy", self.legacy),
         ):
             try:
                 await client.aclose()
@@ -94,8 +97,6 @@ class Runtime:
     services: Services
     integrations: Integrations
     database: Database
-    messenger: MessengerPort
-    repositories: Repositories
 
     async def aclose(self) -> None:
         """Close integration clients and the database connection."""
@@ -120,6 +121,7 @@ def build_runtime(settings: Settings, database: Database, bot: Any | None = None
         language=LanguageDetector(),
         news=NewsClient(),
         icetea=icetea_integration.IceTeaBridge(settings.icetea_key),
+        legacy=LegacyHttpClient(),
     )
     settings_service = SettingsService(repositories.settings)
     timers = TimerService(repositories.timers)
@@ -149,8 +151,6 @@ def build_runtime(settings: Settings, database: Database, bot: Any | None = None
         services=services,
         integrations=integrations,
         database=database,
-        messenger=messenger,
-        repositories=repositories,
     )
 
 

@@ -11,6 +11,7 @@ from telegram.ext import ContextTypes
 
 from timerbot.domain.kamus import kamus
 from timerbot.domain.models import MediaDescriptor
+from timerbot.infrastructure.fileio import open_binary
 from timerbot.infrastructure.telegram.messenger import ADMIN_STATUSES
 from timerbot.infrastructure.telegram.runtime import get_runtime
 
@@ -94,7 +95,7 @@ async def send_saved_media(bot, chat_id: int, media_type: str, media_value: str,
         await bot.send_contact(chat_id, **kwargs)
         return
     if os.path.isfile(media_value):
-        with open(media_value, "rb") as handle:
+        async with open_binary(media_value) as handle:
             await getattr(bot, f"send_{media_type}")(chat_id, handle, **kwargs)
         return
     param_name = {

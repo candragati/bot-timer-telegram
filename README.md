@@ -64,6 +64,7 @@ See [`v3/.env.example`](v3/.env.example) for the annotated list.
 | `LOG_DIR` | `v3/logs` | Rotating log directory |
 | `TZ` | `Asia/Jakarta` | Timezone for daily jobs and messages |
 | `GIT_BRANCH` | `master` | Branch pulled by `/restart_pull` |
+| `RESTART_FILE` | `/tmp/bot_restart_info.json` | File `/restart_pull` writes before re-exec, read back on startup to report the restart |
 | `ENABLE_LEGACY_COMMANDS` | `false` | Register `/cm` `/cyt` `/usmedia` `/umedia` (and `/itungin` when API keys are set) |
 | `ENABLE_CORONA_JOB` | `true` | Run the corona subscription poller |
 | `ENABLE_BACKUP_JOB` | `true` | Daily 18:00 backup upload |

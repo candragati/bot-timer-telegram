@@ -71,7 +71,6 @@ class Settings:
     enable_legacy_commands: bool = False
     enable_corona_job: bool = True
     enable_backup_job: bool = True
-    telegram_api_base: str | None = None
 
     @property
     def log_file(self) -> Path:

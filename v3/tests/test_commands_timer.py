@@ -93,7 +93,8 @@ class TimerCommandTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def _pending(self, user_id: int = 42):
-        return await self.runtime.repositories.timers.pending_for_user(-100, user_id)
+        entries = await self.runtime.services.timers.agenda(-100, user_id)
+        return [entry.timer for entry in entries]
 
     async def test_set_schedules_timer(self) -> None:
         update = self._update("/set 5m halo semua")

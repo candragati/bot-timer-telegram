@@ -56,6 +56,21 @@ class TimerDeliveryTests(unittest.IsolatedAsyncioTestCase):
         payload.update(overrides)
         return await self.runtime.services.timers.schedule_at(**payload)
 
+    async def _add_pending_member(self, runtime=None) -> None:
+        db = (runtime or self.runtime).database
+        await db.execute(
+            "INSERT INTO new_members (chat_id, chat_type, user_id, user_name, age, done, waktu) "
+            "VALUES (?,?,?,?,?,0,?)",
+            (-100, "supergroup", 42, "budi", 0, "2026-12-31"),
+        )
+
+    async def _member_history(self, runtime=None) -> list[tuple]:
+        db = (runtime or self.runtime).database
+        return await db.fetch_all(
+            "SELECT age, waktu FROM new_members WHERE CAST(user_id AS TEXT) = ? AND done = 1",
+            ("42",),
+        )
+
     async def test_plain_message_is_sent_and_marked_done(self) -> None:
         await self._schedule()
         row = (await self.runtime.services.timers.due(self.now))[0]
@@ -100,9 +115,7 @@ class TimerDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Jakarta", text)
 
     async def test_ban_timer_bans_user(self) -> None:
-        await self.runtime.repositories.members.add_pending(
-            -100, "supergroup", 42, "budi", "2026-12-31"
-        )
+        await self._add_pending_member()
         row = self._row(pesan="banned 42")
         await self.runtime.services.delivery.deliver(row, self.now)
         self.assertEqual(self.bot.banned, [(-100, 42)])
@@ -116,12 +129,10 @@ class TimerDeliveryTests(unittest.IsolatedAsyncioTestCase):
 
         failing = FailingBot()
         runtime = build_runtime(Settings(token="123:TEST", db_path=":memory:"), self.db, bot=failing)
-        await runtime.repositories.members.add_pending(
-            -100, "supergroup", 42, "budi", "2026-12-31"
-        )
+        await self._add_pending_member(runtime)
         row = self._row(pesan="banned 42")
         await runtime.services.delivery.deliver(row, self.now)
-        record = await runtime.repositories.members.history(42)
+        record = await self._member_history(runtime)
         self.assertTrue(record)
         self.assertEqual(int(record[0][0]), 0)
 

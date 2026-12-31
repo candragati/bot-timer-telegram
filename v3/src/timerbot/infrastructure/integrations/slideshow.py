@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 from dataclasses import dataclass
@@ -39,7 +40,7 @@ async def download_media(
             extension = "." + (content_type.split("/")[-1] if "/" in content_type else "tmp")
             filename = f"media_{os.urandom(4).hex()}{extension}"
             filepath = Path(temp_dir) / filename
-            filepath.write_bytes(response.content)
+            await asyncio.to_thread(filepath.write_bytes, response.content)
         finally:
             if own_client:
                 await client.aclose()
@@ -106,9 +107,15 @@ async def _probe_duration(path: str) -> float:
     return float(stdout.decode().strip())
 
 
-async def _download_all(temp_dir: Path, urls: Iterable[str]) -> list[Path]:
+async def _download_all(
+    temp_dir: Path, urls: Iterable[str], client: httpx.AsyncClient | None = None
+) -> list[Path]:
     files: list[Path] = []
-    async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+    async with contextlib.AsyncExitStack() as stack:
+        if client is None:
+            client = await stack.enter_async_context(
+                httpx.AsyncClient(timeout=60.0, follow_redirects=True)
+            )
         for url in urls:
             result = await download_media(temp_dir, url, client)
             if not result.success or result.path is None:
@@ -125,15 +132,17 @@ async def create_slideshow(
     *,
     duration_per_image: int = 3,
     threads: int = 32,
+    client: httpx.AsyncClient | None = None,
 ) -> Path:
     """Combine still images and an audio track into a 720x1280 MP4.
 
     Ported from ``bot_timer.create_slideshow_ffmpeg``; the scale/pad filter and
-    duration arithmetic are unchanged.
+    duration arithmetic are unchanged. ``client`` may supply a shared
+    ``httpx.AsyncClient``; otherwise one is created for this call.
     """
     temp_dir = Path(temp_dir)
-    image_paths = await _download_all(temp_dir, image_urls)
-    audio_download = await download_media(temp_dir, audio_url)
+    image_paths = await _download_all(temp_dir, image_urls, client)
+    audio_download = await download_media(temp_dir, audio_url, client)
     if not audio_download.success or audio_download.path is None:
         raise SlideshowError(audio_download.error or "audio download failed")
     audio_path = str(audio_download.path)
@@ -179,7 +188,7 @@ async def create_slideshow(
                 lines.append(f"duration {duration_per_image}\n")
                 total_duration_concat += duration_per_image
         lines.append(f"file '{image_paths[-1].resolve()}'\n")
-        concat_file.write_text("".join(lines), encoding="utf-8")
+        await asyncio.to_thread(concat_file.write_text, "".join(lines), encoding="utf-8")
 
         await _run_checked(
             [

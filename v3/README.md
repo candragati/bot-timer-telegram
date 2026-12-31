@@ -91,6 +91,7 @@ v3/
 │   │   └── admin.py                   /log /bash /eval helpers (no Telegram)
 │   └── infrastructure/
 │       ├── database.py                aiosqlite Database, schema DDL, column migrations
+│       ├── fileio.py                  open_binary() helper: file open/close in a thread
 │       ├── repositories/              SQLite implementations of the repository ports
 │       │   ├── timers.py              daftar_timer (incl. repeat + ownership-safe delete)
 │       │   ├── settings.py            setting + blacklist
@@ -110,6 +111,7 @@ v3/
 │       │   ├── social.py              social-link parsing helpers
 │       │   ├── slideshow.py           httpx media download + ffmpeg slideshow
 │       │   ├── backup.py              sqlite backup + tar.gz archive (in a thread)
+│       │   ├── legacy_http.py         reused httpx client for opt-in legacy commands
 │       │   └── icetea.py              IceTea bridge notification for ASL
 │       └── telegram/                  Telegram adapter
 │           ├── runtime.py             typed DI container: Integrations / Services / Runtime
@@ -199,16 +201,19 @@ Handlers obtain it with `get_runtime(context)` from `bot_data[RUNTIME_KEY]`.
   (inside `asyncio.to_thread`) and the standalone Flask script.
 * **HTTP:** every integration owns a lazily-created, reused `httpx.AsyncClient`
   (`SholatService`, `CoronaService`, `LanguageDetector`, `NewsClient`,
-  `IceTeaBridge`) and an `aclose()`; `Runtime.aclose()` closes them on
-  `post_shutdown`. Legacy `/cm` `/cyt` `/itungin` paths use short-lived
-  `async with httpx.AsyncClient(...)` blocks inside the opt-in legacy handler.
+  `IceTeaBridge`, `LegacyHttpClient`) and an `aclose()`; `Runtime.aclose()`
+  closes them on `post_shutdown`. The opt-in legacy commands (`/cm` `/cyt`
+  `/itungin`) share the `LegacyHttpClient` client instead of creating one per
+  request.
 * **CPU / blocking work in `asyncio.to_thread`:** ReportLab PDF rendering
   (`PdfService` fetches rows async, renders in a thread), Pillow chart rendering
   (`CoronaService.render_chart_async`), NudeDetector inference
   (`NsfwService.analyse`), `feedparser.parse`, SQLite backup + tar creation,
   openpyxl workbook build (`QuoteService.export_xlsx`), log file reads/writes and
-  AST safety checks in admin handlers, and `/eval` code execution
-  (`capture_output` runs in a thread; see the caveat below).
+  AST safety checks in admin handlers, `/eval` code execution
+  (`capture_output` runs in a thread; see the caveat below), and every outbound
+  file upload (`infrastructure/fileio.open_binary()` opens/closes the file in a
+  thread).
 * **Subprocesses:** `asyncio.create_subprocess_exec/shell` for git, shell
   commands and ffmpeg; `scripts/backup.py` and `scripts/kandang_sarbot.py` use
   asyncio subprocesses too.

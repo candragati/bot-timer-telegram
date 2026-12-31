@@ -11,6 +11,7 @@ from telegram import Message, Update
 from telegram.ext import ContextTypes
 
 from timerbot.domain.models import RecordingEntry
+from timerbot.infrastructure.fileio import open_binary
 from timerbot.infrastructure.telegram.compat import forwarded_metadata
 from timerbot.infrastructure.telegram.runtime import Runtime, get_runtime
 
@@ -98,7 +99,7 @@ async def tulis(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await message.reply_text("Jangan suruh saya naik-turun gitu mas...")
             return
         pdf_path = result.pdf_path
-        with pdf_path.open("rb") as handle:
+        async with open_binary(pdf_path) as handle:
             await context.bot.send_document(chat.id, handle, filename=pdf_path.name)
     except Exception as exc:
         await message.reply_text("Bingung...\n%s" % exc)

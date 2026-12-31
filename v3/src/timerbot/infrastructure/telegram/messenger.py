@@ -7,6 +7,8 @@ from typing import Any
 
 from telegram import ChatPermissions
 
+from timerbot.infrastructure.fileio import open_binary
+
 ADMIN_STATUSES = frozenset(
     {"administrator", "creator", "ChatMemberStatus.ADMINISTRATOR", "ChatMemberStatus.OWNER"}
 )
@@ -50,7 +52,7 @@ class TelegramMessenger:
         self, chat_id: int, photo_path: Path, *, caption: str = "",
         parse_mode: str | None = None,
     ) -> None:
-        with Path(photo_path).open("rb") as handle:
+        async with open_binary(photo_path) as handle:
             await self._bot.send_photo(
                 chat_id, photo=handle, caption=caption, parse_mode=parse_mode
             )

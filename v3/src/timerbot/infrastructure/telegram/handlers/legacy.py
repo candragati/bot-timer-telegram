@@ -79,7 +79,10 @@ def _to_input_media(items: list[dict]) -> list:
     return medias
 
 
-async def _resend_downloaded(bot, chat_id: int, items: list[dict], reply_to: int | None) -> bool:
+async def _resend_downloaded(
+    bot, chat_id: int, items: list[dict], reply_to: int | None,
+    client: httpx.AsyncClient | None = None,
+) -> bool:
     """Fallback when Telegram cannot fetch remote URLs: upload downloaded files."""
     with tempfile.TemporaryDirectory() as temp_dir:
         temp_path = Path(temp_dir)
@@ -87,10 +90,10 @@ async def _resend_downloaded(bot, chat_id: int, items: list[dict], reply_to: int
         medias: list = []
         try:
             for item in items:
-                result = await download_media(temp_path, item["url"])
+                result = await download_media(temp_path, item["url"], client)
                 if not result.success or result.path is None:
                     continue
-                handle = result.path.open("rb")
+                handle = await asyncio.to_thread(result.path.open, "rb")
                 handles.append(handle)
                 if item["kind"] == "photo":
                     medias.append(
@@ -99,9 +102,9 @@ async def _resend_downloaded(bot, chat_id: int, items: list[dict], reply_to: int
                 else:
                     kwargs = {}
                     if item.get("thumb"):
-                        thumb_result = await download_media(temp_path, item["thumb"])
+                        thumb_result = await download_media(temp_path, item["thumb"], client)
                         if thumb_result.success and thumb_result.path is not None:
-                            thumb_handle = thumb_result.path.open("rb")
+                            thumb_handle = await asyncio.to_thread(thumb_result.path.open, "rb")
                             handles.append(thumb_handle)
                             kwargs["thumbnail"] = thumb_handle
                     medias.append(
@@ -118,7 +121,7 @@ async def _resend_downloaded(bot, chat_id: int, items: list[dict], reply_to: int
             return True
         finally:
             for handle in handles:
-                handle.close()
+                await asyncio.to_thread(handle.close)
 
 
 async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -146,11 +149,8 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     link = f"{base.rstrip('/')}/{sosmed}?url={url}"
     try:
-        async with httpx.AsyncClient(
-            timeout=30.0, headers={"User-Agent": "Mozilla"}, follow_redirects=True
-        ) as client:
-            response = await client.get(link)
-            payload = response.json()
+        response = await runtime.integrations.legacy.client.get(link, timeout=30.0)
+        payload = response.json()
     except Exception as exc:
         logger.error("API request failed: %s", exc)
         return
@@ -172,7 +172,9 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         await _send_media_chunks(context.bot, chat.id, medias, message.message_id)
     except BadRequest:
-        if not await _resend_downloaded(context.bot, chat.id, items, message.message_id):
+        if not await _resend_downloaded(
+            context.bot, chat.id, items, message.message_id, runtime.integrations.legacy.client
+        ):
             return
     except Exception as exc:
         logger.exception("Failed to send media")
@@ -184,13 +186,17 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             with tempfile.TemporaryDirectory() as temp_dir:
                 output = Path(temp_dir) / f"tiktok_merged_{message.message_id}.mp4"
                 await create_slideshow(
-                    Path(temp_dir), [item["url"] for item in items], payload["music"][0], output
+                    Path(temp_dir), [item["url"] for item in items], payload["music"][0], output,
+                    client=runtime.integrations.legacy.client,
                 )
-                with output.open("rb") as handle:
+                handle = await asyncio.to_thread(output.open, "rb")
+                try:
                     await context.bot.send_video(
                         chat_id=chat.id, video=handle, caption=strip_query(url),
                         reply_to_message_id=message.message_id,
                     )
+                finally:
+                    await asyncio.to_thread(handle.close)
         except Exception:
             logger.exception("tiktok slideshow failed")
     if len((message.text or "").split()) < 2:
@@ -217,8 +223,7 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"https://qiospay.site/download/ytdl?apikey={settings.youtube_api_key}&url={url}"
     )
     try:
-        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-            hasil = (await client.get(api_url)).json()
+        hasil = (await runtime.integrations.legacy.client.get(api_url)).json()
         result = hasil.get("result")
         if not result:
             await message.reply_text("tidak ditemukan")
@@ -289,30 +294,30 @@ async def itungin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         file = await context.bot.get_file(reply.photo[-1].file_id)
         content = bytes(await file.download_as_bytearray())
         data_url = "data:image/jpeg;base64," + base64.b64encode(content).decode()
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            ocr = await client.post(
-                "https://api.mathpix.com/v3/text",
-                headers={
-                    "app_id": settings.mathpix_app_id,
-                    "app_key": settings.mathpix_app_key,
-                    "Content-Type": "application/json",
-                },
-                json={"src": data_url, "formats": ["text", "latex_styled"]},
-            )
-            ocr_payload = ocr.json()
-            expression = ocr_payload.get("latex_styled") or ocr_payload.get("text")
-            if not expression:
-                await message.reply_text("males ah... rumus tidak kebaca")
-                return
-            await message.reply_text(expression)
-            answer = await client.get(
-                "https://api.wolframalpha.com/v1/result",
-                params={"appid": settings.wolfram_app_id, "i": expression},
-            )
-            if answer.status_code == 200:
-                await message.reply_text(answer.text)
-            else:
-                await message.reply_text("males ah...%s" % answer.status_code)
+        client = runtime.integrations.legacy.client
+        ocr = await client.post(
+            "https://api.mathpix.com/v3/text",
+            headers={
+                "app_id": settings.mathpix_app_id,
+                "app_key": settings.mathpix_app_key,
+                "Content-Type": "application/json",
+            },
+            json={"src": data_url, "formats": ["text", "latex_styled"]},
+        )
+        ocr_payload = ocr.json()
+        expression = ocr_payload.get("latex_styled") or ocr_payload.get("text")
+        if not expression:
+            await message.reply_text("males ah... rumus tidak kebaca")
+            return
+        await message.reply_text(expression)
+        answer = await client.get(
+            "https://api.wolframalpha.com/v1/result",
+            params={"appid": settings.wolfram_app_id, "i": expression},
+        )
+        if answer.status_code == 200:
+            await message.reply_text(answer.text)
+        else:
+            await message.reply_text("males ah...%s" % answer.status_code)
     except Exception as exc:
         await message.reply_text("males ah...%s" % exc)
 

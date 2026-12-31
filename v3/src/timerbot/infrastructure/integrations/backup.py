@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from timerbot.config import Settings
+from timerbot.infrastructure.fileio import open_binary
 
 if TYPE_CHECKING:  # pragma: no cover
     from telegram.ext import ExtBot
@@ -57,7 +58,7 @@ async def send_backup(bot: "ExtBot", settings: Settings) -> Path | None:
     if settings.bot_chat_id is None:
         logger.warning("BOT_CHAT_ID is not set; backup archive kept at %s", archive)
         return archive
-    with archive.open("rb") as handle:
+    async with open_binary(archive) as handle:
         await bot.send_document(settings.bot_chat_id, handle, filename=archive.name)
     logger.info("Backup archive sent: %s", archive.name)
     return archive
