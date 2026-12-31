@@ -144,7 +144,10 @@ export async function handleRequest(request, env) {
   }
 
   const userAgent = header(request, 'User-Agent') || '';
-  if (!userAgent.startsWith('GitHub-Hookshot/')) return new Response('invalid user agent', { status: 400 });
+  if (!userAgent.startsWith('GitHub-Hookshot/')) {
+    await recordWebhook(env, { ...meta, outcome: `invalid user agent: ${userAgent.slice(0, 60)}` });
+    return new Response('invalid user agent', { status: 400 });
+  }
 
   if (!env.GITHUB_WEBHOOK_SECRET) {
     await recordWebhook(env, { ...meta, outcome: 'secret not configured' });

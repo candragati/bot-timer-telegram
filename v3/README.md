@@ -127,7 +127,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               └── legacy.py          opt-in: /cm /cyt /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (201 tests)
+└── tests/                             offline unittest suite (207 tests)
 ```
 
 ### Layers and dependency rule
@@ -361,7 +361,7 @@ These are bugs in master that would crash or misbehave; feature intent is kept:
 * **Entry points:** `python3 timerbot31.py`, `python -m timerbot` (after
   `pip install -e .`), or the console script `timerbot`.
 * **Supervision:** `python3 scripts/backup.py` restarts the bot on exit;
-  `python3 scripts/kandang_sarbot.py` pulls `GIT_BRANCH`, runs the bot, restarts
+  `python3 scripts/kandang_sarbot.py` pulls the current branch (or `GIT_BRANCH`), runs the bot, restarts
   with cooldown after repeated crashes, alerts `BOT_CHAT_ID`, and uploads the
   source+database archive daily at 18:00.
 * **Media viewer:** `python3 scripts/web_viewer.py` (async Quart/ASGI) serves
@@ -384,7 +384,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **201 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **207 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -406,9 +406,11 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   Application build, handler/command parity, DB/repository/migration tests,
   fake-bot delivery, handler flows, PDF, Quart). A real `TOKEN` is needed for
   end-to-end polling.
-* `/restart_pull` still assumes the production layout (`GIT_BRANCH` override
-  available, `:!config.py` exclude, `os.execl`); it was not re-tested against a
-  live remote.
+* `/restart_pull` resolves the branch automatically: `GIT_BRANCH` when it
+  exists on the remote, otherwise the checked-out branch; files deleted
+  upstream are skipped instead of failing the syntax check. It still keeps the
+  production layout (`:!config.py` exclude, `os.execl`) and was exercised only
+  against mocked git output.
 * `nudenet` is optional: if not installed, the NSFW filter logs a single warning
   and skips detection. It loads an ONNX model (~100 MB) on first use.
 * Legacy KawalCorona API (`api.kawalcorona.com`) is dead upstream; the `/cor`,

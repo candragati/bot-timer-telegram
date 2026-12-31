@@ -63,7 +63,7 @@ See [`v3/.env.example`](v3/.env.example) for the annotated list.
 | `DB_PATH` | `v3/database` | SQLite database file |
 | `LOG_DIR` | `v3/logs` | Rotating log directory |
 | `TZ` | `Asia/Jakarta` | Timezone for daily jobs and messages |
-| `GIT_BRANCH` | `master` | Branch pulled by `/restart_pull` |
+| `GIT_BRANCH` | current branch | Branch pulled by `/restart_pull` |
 | `RESTART_FILE` | `/tmp/bot_restart_info.json` | File `/restart_pull` writes before re-exec, read back on startup to report the restart |
 | `BOT_API_URL` | none | Optional custom Bot API endpoint (e.g. `http://127.0.0.1:8082/`); empty, `none` or unreachable at startup falls back to `https://api.telegram.org` |
 | `ENABLE_LEGACY_COMMANDS` | `false` | Register `/cm` `/cyt` `/usmedia` `/umedia` (and `/itungin` when API keys are set) |
@@ -185,7 +185,7 @@ bot-timer-telegram/
     │           ├── jobs.py         timer-poll, corona-poll, daily-backup
     │           ├── compat.py       forward_origin helpers
     │           └── handlers/       thin presentation layer (17 modules)
-    └── tests/                      unittest suite (offline, 201 tests)
+    └── tests/                      unittest suite (offline, 207 tests)
 ```
 
 Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
@@ -196,7 +196,7 @@ runtime container and render the result.
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t . -v   # stdlib unittest (201 tests, offline)
+python -m unittest discover -s tests -t . -v   # stdlib unittest (207 tests, offline)
 python -m compileall -q src scripts            # syntax check
 python -m pyflakes src scripts tests           # lint
 # with dev extras (pip install -e ".[dev]"):

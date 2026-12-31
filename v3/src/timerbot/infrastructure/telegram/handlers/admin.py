@@ -262,6 +262,30 @@ async def _git(*args: str, cwd: Path) -> tuple[int, str]:
     return process.returncode or 0, stdout.decode(errors="replace")
 
 
+async def resolve_pull_branch(settings, cwd: Path) -> str:
+    """Pick the branch to pull.
+
+    ``GIT_BRANCH`` wins when it exists on the remote; otherwise the branch
+    currently checked out is used (a working tree on ``refactor/...`` must not
+    be compared against ``origin/master``: new files then look "missing").
+    ``master`` is the last-resort fallback.
+    """
+    configured = (getattr(settings, "git_branch", None) or "").strip()
+    code, out = await _git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD", cwd=cwd)
+    default_branch = "master"
+    if code == 0 and out.strip():
+        default_branch = out.strip().rsplit("/", 1)[-1]
+    if configured:
+        code, _ = await _git("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{configured}", cwd=cwd)
+        if code == 0:
+            return configured
+    code, out = await _git("rev-parse", "--abbrev-ref", "HEAD", cwd=cwd)
+    current = out.strip()
+    if code == 0 and current and current != "HEAD":
+        return current
+    return default_branch
+
+
 @sudo_only("? Anda tidak memiliki akses untuk menggunakan perintah ini.")
 async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/restart_pull`` — git pull the configured branch, sanity-check .py files, re-exec."""
@@ -270,12 +294,12 @@ async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if message is None:
         return
     status = await message.reply_text("?? Memeriksa pembaruan dari GitHub...")
-    branch = settings.git_branch
     try:
         code, output = await _git("fetch", cwd=settings.base_dir)
         if code != 0:
             await _edit(status, f"? Gagal fetch dari remote:\n```\n{output}```", parse_mode="Markdown")
             return
+        branch = await resolve_pull_branch(settings, settings.base_dir)
         _, diff_output = await _git(
             "diff", "--name-only", f"HEAD..origin/{branch}", "--", ":!config.py",
             cwd=settings.base_dir,
@@ -290,12 +314,9 @@ async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 continue
             code, remote_content = await _git("show", f"origin/{branch}:{changed}", cwd=settings.base_dir)
             if code != 0:
-                await _edit(
-                    status,
-                    f"? Error saat memeriksa file `{changed}`:\n```\n{remote_content}```",
-                    parse_mode="Markdown",
-                )
-                return
+                # Deleted on the remote branch: nothing left to check.
+                logger.info("skipping %s (not in origin/%s)", changed, branch)
+                continue
             is_safe, error_msg = await asyncio.to_thread(
                 check_code_safety, remote_content, changed
             )

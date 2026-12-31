@@ -60,7 +60,7 @@ class Settings:
     gambar_dir: Path = BASE_DIR / "gambar"
     static_dir: Path = BASE_DIR / "static"
     timezone: str = "Asia/Jakarta"
-    git_branch: str = "master"
+    git_branch: str = ""  # empty = current checked-out branch
     restart_file: Path = Path("/tmp/bot_restart_info.json")
     api_socmed_base: str | None = None
     youtube_api_key: str | None = None
@@ -120,7 +120,7 @@ def load_settings(
         gambar_dir=BASE_DIR / "gambar",
         static_dir=BASE_DIR / "static",
         timezone=source.get("TZ") or "Asia/Jakarta",
-        git_branch=source.get("GIT_BRANCH") or "master",
+        git_branch=(source.get("GIT_BRANCH") or "").strip(),
         restart_file=Path(source.get("RESTART_FILE") or "/tmp/bot_restart_info.json"),
         api_socmed_base=source.get("API_SOCMED") or None,
         youtube_api_key=source.get("QKEY") or None,
