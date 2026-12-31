@@ -70,10 +70,11 @@ def _bindings(state_kv_id: str) -> list[dict]:
         "TELEGRAM_BOT_TOKEN": os.environ.get("TELEGRAM_BOT_TOKEN", ""),
         "TELEGRAM_CHAT_ID": os.environ.get("TELEGRAM_CHAT_ID", ""),
         "GITHUB_REPOS": os.environ.get("GITHUB_REPOS", "candragati/bot-timer-telegram"),
+        "GITHUB_BRANCH": os.environ.get("GITHUB_BRANCH", ""),
     }
     bindings = []
     for name, value in values.items():
-        kind = "secret_text" if (value and name != "GITHUB_REPOS") else "plain_text"
+        kind = "secret_text" if (value and not name.startswith("GITHUB_")) else "plain_text"
         bindings.append({"type": kind, "name": name, "text": value})
     bindings.append({"type": "kv_namespace", "name": "STATE", "namespace_id": state_kv_id})
     return bindings
