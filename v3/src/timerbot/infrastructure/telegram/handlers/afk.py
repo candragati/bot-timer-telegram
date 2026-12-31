@@ -8,6 +8,7 @@ from telegram import MessageEntity, Update
 from telegram.ext import ContextTypes
 from telegram.helpers import escape_markdown
 
+from timerbot.infrastructure.telegram.decorators import requires_message
 from timerbot.infrastructure.telegram.runtime import get_runtime
 
 logger = logging.getLogger(__name__)
@@ -31,14 +32,13 @@ STICKERS = [
 ]
 
 
+@requires_message
 async def set_afk(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/afk <alasan>`` — mark the caller AFK in this group."""
-    runtime = get_runtime(context)
     message = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
-    if message is None or chat is None or user is None:
-        return
+    runtime = get_runtime(context)
     if chat.type == "private":
         await message.reply_text("hanya bisa di gunakan pada grup.")
         return

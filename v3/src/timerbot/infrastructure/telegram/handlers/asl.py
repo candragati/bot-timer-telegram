@@ -11,6 +11,7 @@ import logging
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from timerbot.infrastructure.telegram.decorators import requires_message
 from timerbot.infrastructure.telegram.runtime import get_runtime
 
 logger = logging.getLogger(__name__)
@@ -44,12 +45,13 @@ async def _welcome_verified(update: Update, context: ContextTypes.DEFAULT_TYPE, 
     )
 
 
+@requires_message
 async def asl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Status handler: greet new members and start the 10-minute ASL timer."""
-    runtime = get_runtime(context)
     message = update.effective_message
     chat = update.effective_chat
-    if message is None or chat is None or not message.new_chat_members:
+    runtime = get_runtime(context)
+    if not message.new_chat_members:
         return
     to_delete: list[int] = [message.message_id]
 
@@ -69,14 +71,13 @@ async def asl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         asyncio.create_task(_auto_delete(context.bot, chat.id, to_delete))
 
 
+@requires_message
 async def check_age(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Group 5 text handler — parse the ASL answer of a pending new member."""
-    runtime = get_runtime(context)
     message = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
-    if message is None or chat is None or user is None:
-        return
+    runtime = get_runtime(context)
     chat_id = chat.id
     user_id = str(user.id)
     to_delete: list[int] = []
@@ -98,24 +99,22 @@ async def check_age(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             asyncio.create_task(_auto_delete(context.bot, chat_id, to_delete))
 
 
+@requires_message
 async def lupaUmur(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/lupaUmur`` — remind the caller of the age they previously claimed."""
-    runtime = get_runtime(context)
     message = update.effective_message
     user = update.effective_user
-    if message is None or user is None:
-        return
+    runtime = get_runtime(context)
     await message.reply_text(await runtime.services.membership.forget_age(user.id))
 
 
+@requires_message
 async def setUmur(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/setUmur <umur>`` — manually set the caller's recorded age."""
-    runtime = get_runtime(context)
     message = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
-    if message is None or chat is None or user is None:
-        return
+    runtime = get_runtime(context)
     parts = (message.text or "").split(None, 1)
     if len(parts) != 2:
         await message.reply_text("ketik /setUmur <umur anda sekarang>")

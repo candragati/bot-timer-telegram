@@ -35,14 +35,10 @@ from timerbot.application.admin import (
 )
 from timerbot.domain.escaping import escape_markdown_v2
 from timerbot.domain.safety import check_code_safety
+from timerbot.infrastructure.telegram.decorators import sudo_only
 from timerbot.infrastructure.telegram.runtime import get_runtime
 
 logger = logging.getLogger(__name__)
-
-
-def _is_sudo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    user = update.effective_user
-    return user is not None and user.id in get_runtime(context).settings.sudo_ids
 
 
 async def _reply(update: Update, text: str, **kwargs: Any) -> Message | None:
@@ -71,11 +67,9 @@ def _read_bytes(path: Path) -> bytes:
 
 
 # --------------------------------------------------------------------- /log
+@sudo_only("?? You don't have permission to access logs.")
 async def get_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/log`` — download logs, last N lines (``-cut N``), or truncate (``-trun``)."""
-    if not _is_sudo(update, context):
-        await _reply(update, "?? You don't have permission to access logs.")
-        return
     args = list(context.args or [])
     if not args:
         await _reply(
@@ -151,12 +145,10 @@ async def get_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 # --------------------------------------------------------------------- /bash
+@sudo_only("?? You don't have permission to use this command.", parse_mode="Markdown")
 async def handle_bash(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/bash command`` — execute a shell command as a superuser."""
     try:
-        if not _is_sudo(update, context):
-            await _reply(update, "?? You don't have permission to use this command.", parse_mode="Markdown")
-            return
         args = list(context.args or [])
         if not args:
             await _reply(
@@ -198,6 +190,7 @@ async def handle_bash(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 
 # --------------------------------------------------------------------- /eval
+@sudo_only("?? You don't have permission to use this command.", parse_mode="Markdown")
 async def handle_eval(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/eval python_code`` — evaluate Python in the bot process (superuser).
 
@@ -207,9 +200,6 @@ async def handle_eval(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     may land in the captured buffer.
     """
     try:
-        if not _is_sudo(update, context):
-            await _reply(update, "?? You don't have permission to use this command.", parse_mode="Markdown")
-            return
         message = update.effective_message
         args = list(context.args or [])
         if not args or message is None:
@@ -272,11 +262,9 @@ async def _git(*args: str, cwd: Path) -> tuple[int, str]:
     return process.returncode or 0, stdout.decode(errors="replace")
 
 
+@sudo_only("? Anda tidak memiliki akses untuk menggunakan perintah ini.")
 async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/restart_pull`` — git pull the configured branch, sanity-check .py files, re-exec."""
-    if not _is_sudo(update, context):
-        await _reply(update, "? Anda tidak memiliki akses untuk menggunakan perintah ini.")
-        return
     settings = get_runtime(context).settings
     message = update.effective_message
     if message is None:

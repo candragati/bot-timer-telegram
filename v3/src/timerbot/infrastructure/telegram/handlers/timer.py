@@ -30,6 +30,10 @@ from timerbot.domain.timeparse import (
     parse_interval,
     parse_schedule,
 )
+from timerbot.infrastructure.telegram.decorators import (
+    requires_message,
+    safe_handler,
+)
 from timerbot.infrastructure.telegram.runtime import get_runtime
 from timerbot.infrastructure.telegram.handlers.bantuan import help_jadwal_sholat
 
@@ -49,13 +53,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await message.reply_text(kamus("cmd_start"))
 
 
+@safe_handler
+@requires_message
 async def set_timer(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/set <durasi|HH:MM:SS|YYYY-MM-DD HH:MM:SS> <pesan>`` or ``/set sholat <kota>``."""
     message = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
-    if message is None or chat is None or user is None:
-        return
     args = list(context.args or [])
     if not args:
         await message.reply_text(kamus("cmd_error"))
@@ -91,17 +95,15 @@ async def set_timer(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await message.reply_text(kamus("jadwal_set") % (format_timestamp(now), timer.waktu))
     except InvalidDelayError:
         await message.reply_text(kamus("jadwal_lewat"))
-    except Exception as exc:
-        await message.reply_text("%s\n%s" % (kamus("mogok"), exc))
 
 
+@safe_handler
+@requires_message
 async def repeat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/repeat <durasi|HH:MM:SS> <pesan>`` — recurring timer until ``/hapus <id>``."""
     message = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
-    if message is None or chat is None or user is None:
-        return
     args = list(context.args or [])
     if len(args) < 2:
         await message.reply_text(kamus("repeat_kosong"))
@@ -131,10 +133,10 @@ async def repeat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await message.reply_text(kamus("repeat_kosong"))
     except RepeatLimitError as exc:
         await message.reply_text(kamus("repeat_limit") % exc.limit)
-    except Exception as exc:
-        await message.reply_text("%s\n%s" % (kamus("mogok"), exc))
 
 
+@safe_handler
+@requires_message
 async def hitung(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/hitung <detik> <pesan>`` — schedule a timer given raw seconds.
 
@@ -145,8 +147,6 @@ async def hitung(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
-    if message is None or chat is None or user is None:
-        return
     args = list(context.args or [])
     if not args:
         await message.reply_text(kamus("cmd_error"))
@@ -171,8 +171,6 @@ async def hitung(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await message.reply_text(kamus("jadwal_set") % (format_timestamp(now), timer.waktu))
     except InvalidDelayError:
         await message.reply_text(kamus("jadwal_lewat"))
-    except Exception as exc:
-        await message.reply_text("%s\n%s" % (kamus("mogok"), exc))
 
 
 def _agenda_line(entry: AgendaEntry) -> str:
@@ -189,33 +187,30 @@ def _agenda_line(entry: AgendaEntry) -> str:
     return " ".join(part for part in [f"#{timer.id}", timer.waktu, body, *extras] if part)
 
 
+@safe_handler
+@requires_message
 async def agenda(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/agenda`` — list the caller's pending timers with ids in this chat."""
-    runtime = get_runtime(context)
     message = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
-    if message is None or chat is None or user is None:
+    runtime = get_runtime(context)
+    entries = await runtime.services.timers.agenda(chat.id, user.id)
+    if not entries:
+        await message.reply_text(kamus("jadwal_kosong"))
         return
-    try:
-        entries = await runtime.services.timers.agenda(chat.id, user.id)
-        if not entries:
-            await message.reply_text(kamus("jadwal_kosong"))
-            return
-        body = "".join(f"{_agenda_line(entry)} \n" for entry in entries)
-        await message.reply_text(kamus("jadwal_list") % body)
-    except Exception as exc:
-        await message.reply_text("%s\n%s" % (kamus("mogok"), exc))
+    body = "".join(f"{_agenda_line(entry)} \n" for entry in entries)
+    await message.reply_text(kamus("jadwal_list") % body)
 
 
+@safe_handler
+@requires_message
 async def hapus(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/hapus <id>`` or ``/hapus all [ya]`` — cancel the caller's own timers."""
-    runtime = get_runtime(context)
     message = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
-    if message is None or chat is None or user is None:
-        return
+    runtime = get_runtime(context)
     args = list(context.args or [])
     if not args:
         await message.reply_text(kamus("hapus_usage"))

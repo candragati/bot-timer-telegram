@@ -13,6 +13,7 @@ from telegram.ext import ContextTypes
 from timerbot.domain.models import RecordingEntry
 from timerbot.infrastructure.fileio import open_binary
 from timerbot.infrastructure.telegram.compat import forwarded_metadata
+from timerbot.infrastructure.telegram.decorators import requires_message
 from timerbot.infrastructure.telegram.runtime import Runtime, get_runtime
 
 logger = logging.getLogger(__name__)
@@ -55,13 +56,12 @@ async def _save_media(context: ContextTypes.DEFAULT_TYPE, runtime: Runtime, file
         logger.debug("media download failed for %s", file_id)
 
 
+@requires_message
 async def baca(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/baca`` — start recording the chat from this (or the replied) message."""
-    runtime = get_runtime(context)
     message = update.effective_message
     chat = update.effective_chat
-    if message is None or chat is None:
-        return
+    runtime = get_runtime(context)
     chat_title = f"PM{chat.id}" if chat.type == "private" else str(chat.title or "")
     baca_id = message.reply_to_message.message_id if message.reply_to_message else message.message_id
     try:
@@ -105,14 +105,13 @@ async def tulis(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await message.reply_text("Bingung...\n%s" % exc)
 
 
+@requires_message
 async def isi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Group 3 message handler — append messages to the active recording."""
-    runtime = get_runtime(context)
     message = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
-    if message is None or chat is None or user is None:
-        return
+    runtime = get_runtime(context)
     session = await runtime.services.recordings.active(chat.id)
     if session is None:
         return

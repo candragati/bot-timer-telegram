@@ -7,29 +7,20 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from timerbot.domain.errors import ValidationError
-from timerbot.infrastructure.telegram.messenger import ADMIN_STATUSES
+from timerbot.infrastructure.telegram.decorators import admin_only, requires_message
 from timerbot.infrastructure.telegram.runtime import get_runtime
 
 logger = logging.getLogger(__name__)
 
 
+@admin_only
+@requires_message
 async def setting(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/setting <en|asl|spam|nsfw> <value>`` — admins only."""
     runtime = get_runtime(context)
     message = update.effective_message
     chat = update.effective_chat
-    user = update.effective_user
-    if message is None or chat is None or user is None:
-        return
     args = list(context.args or [])
-    try:
-        member = await chat.get_member(user.id)
-        status = str(member.status)
-    except Exception:
-        status = ""
-    if status not in ADMIN_STATUSES:
-        await message.reply_text("user biasa kayak kamu gak bisa suruh-suruh aku")
-        return
     if not args:
         await message.reply_text("setting apa pak?")
         return
