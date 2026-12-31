@@ -118,14 +118,16 @@ def deploy() -> dict:
     if not result.get("success"):
         sys.exit(f"deploy failed: {result.get('errors')}")
 
-    # Cron trigger every minute (the minimum Cloudflare allows): poll the public
-    # Atom feed without needing a repo webhook.
+    # Cron polling is only a fallback for when no GitHub webhook can be
+    # configured. It is opt-in: set GITHUB_POLL_CRON (e.g. "* * * * *") to
+    # enable it; without it no schedule is installed (webhook-only mode).
+    cron = os.environ.get("GITHUB_POLL_CRON", "").strip()
     try:
         _request(
             "PUT",
             f"https://api.cloudflare.com/client/v4/accounts/{account}/workers/scripts/{WORKER_NAME}/schedules",
             token,
-            json.dumps([{"cron": "* * * * *"}]).encode(),
+            json.dumps([{"cron": cron}] if cron else []).encode(),
             {"Content-Type": "application/json"},
         )
     except Exception as exc:  # pragma: no cover - best effort

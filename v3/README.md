@@ -242,7 +242,9 @@ Handlers obtain it with `get_runtime(context)` from `bot_data[RUNTIME_KEY]`.
   `/ex_location` in `handlers/example.py`; use them to check what the current
   Bot API/client renders. PTB 22.8 speaks Bot API 10.0, so `sendRichMessage`
   (10.1) is not available through the library yet.
-* **GitHub push webhook:** set `GITHUB_WEBHOOK_SECRET`, `GITHUB_WEBHOOK_PORT` and
+* **GitHub push notifications:** `cloudflare/github-webhook` is the deployed
+  receiver (webhook primary; the cron poller is opt-in via `GITHUB_POLL_CRON`).
+  Locally, set `GITHUB_WEBHOOK_SECRET`, `GITHUB_WEBHOOK_PORT` and
   (optionally) `GITHUB_NOTIFY_CHAT_ID`; the bot then serves
   `POST /api/git_webhook` itself and posts every `push` as a Telegram HTML
   message (`domain/github_webhook.py` verifies `X-Hub-Signature-256`, ignores

@@ -43,3 +43,13 @@ content type `application/json`, the same secret as `GITHUB_WEBHOOK_SECRET`.
 <!-- webhook test 20261231T122348Z -->
 
 <!-- webhook test 2 20261231T122620Z -->
+
+## Cron fallback (optional)
+
+The GitHub webhook is the primary path. If a repo webhook cannot be configured,
+set `GITHUB_POLL_CRON` (e.g. `* * * * *`, Cloudflare's minimum granularity is
+one minute) when running `deploy.py`: the Worker then also polls the public
+Atom commit feed (`GITHUB_REPOS`, `GITHUB_BRANCH`) every minute and notifies new
+commits. Without `GITHUB_POLL_CRON` no schedule is installed (webhook-only).
+`GET /api/poll?secret=...` runs one poll manually and
+`GET /api/status?secret=...` shows the last webhook delivery and polled head.
