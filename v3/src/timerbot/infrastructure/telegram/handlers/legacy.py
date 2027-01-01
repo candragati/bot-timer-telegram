@@ -556,6 +556,10 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
 
     await _ensure_runtime(context, status)
     stored_cookies = await _stored_cookies(get_runtime(context))
+    logger.info(
+        "/cyt runtime=%s cookies=%s yt_dlp=%s",
+        youtube.js_runtime(), bool(stored_cookies), youtube.available(),
+    )
     with tempfile.TemporaryDirectory() as temp_dir:
         out_dir = Path(temp_dir)
         temp_cookies: Path | None = None
