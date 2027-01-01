@@ -9,7 +9,7 @@ from timerbot.app import build_application
 from timerbot.config import Settings
 
 LEGACY_COMMANDS = {
-    "log", "eval", "bash", "restart_pull", "start", "afk", "setbio", "bio", "setme", "me",
+    "log", "eval", "bash", "restart_pull", "restart", "start", "afk", "setbio", "bio", "setme", "me",
     "qotd", "dqotd", "xqotd", "rqotd", "sqotd", "setting", "berita", "baca", "tulis", "judul",
     "help", "help_qotd", "help_timer", "help_jadwal_sholat", "agenda", "media", "smedia",
     "xmedia", "rmedia", "set", "hitung", "rg", "rb", "cor", "corstat", "lupaumur", "setumur",
@@ -24,7 +24,7 @@ EXAMPLE_COMMANDS = {
 }
 ALL_COMMANDS = LEGACY_COMMANDS | NEW_COMMANDS | EXAMPLE_COMMANDS
 #: group 0 also holds the /ex_* callback-query handler.
-LEGACY_GROUPS = {0: 50, 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 7: 1, 8: 1}
+LEGACY_GROUPS = {0: 51, 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 7: 1, 8: 1}
 
 
 class ApplicationBuildTests(unittest.TestCase):

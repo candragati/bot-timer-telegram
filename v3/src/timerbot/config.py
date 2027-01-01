@@ -79,6 +79,8 @@ class Settings:
     enable_corona_job: bool = False
     enable_backup_job: bool = True
     timer_done_retention_days: int = 7
+    pm2_process_name: str | None = None
+    pm2_bin: str = "pm2"
     bot_api_url: str | None = None
     github_webhook_secret: str | None = None
     github_webhook_port: int | None = None
@@ -141,6 +143,8 @@ def load_settings(
         enable_corona_job=_as_bool(source.get("ENABLE_CORONA_JOB"), False),
         enable_backup_job=_as_bool(source.get("ENABLE_BACKUP_JOB"), True),
         timer_done_retention_days=_parse_retention(source.get("TIMER_DONE_RETENTION_DAYS")),
+        pm2_process_name=(source.get("PM2_PROCESS_NAME") or "").strip() or None,
+        pm2_bin=(source.get("PM2_BIN") or "").strip() or "pm2",
         bot_api_url=(source.get("BOT_API_URL") or "").strip() or None,
         github_webhook_secret=source.get("GITHUB_WEBHOOK_SECRET") or None,
         github_webhook_port=_as_int(source.get("GITHUB_WEBHOOK_PORT")),

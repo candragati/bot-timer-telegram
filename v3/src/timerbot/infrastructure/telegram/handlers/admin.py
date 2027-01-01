@@ -295,12 +295,80 @@ async def current_branch(cwd: Path) -> str:
     return "unknown"
 
 
+#: Seconds to wait for ``pm2 restart`` output (the call may kill this process
+#: first when the bot itself is the PM2 app being restarted).
+PM2_TIMEOUT = 10.0
+
+
+async def pm2_restart(settings: Any) -> tuple[bool, str]:
+    """Restart ``PM2_PROCESS_NAME`` through the PM2 CLI.
+
+    Returns ``(ok, output)``. ``ok`` is ``False`` when ``PM2_PROCESS_NAME`` is
+    unset or the CLI cannot be started; a timeout is reported as ``ok`` because
+    a successful ``pm2 restart`` often kills the caller before its output ends.
+    """
+    name = getattr(settings, "pm2_process_name", None)
+    if not name:
+        return False, "PM2_PROCESS_NAME belum diset"
+    binary = getattr(settings, "pm2_bin", None) or "pm2"
+    try:
+        process = await asyncio.create_subprocess_exec(
+            binary, "restart", name,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+        )
+    except FileNotFoundError:
+        return False, f"`{binary}` tidak ditemukan"
+    try:
+        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=PM2_TIMEOUT)
+    except (TimeoutError, asyncio.TimeoutError):
+        return True, "pm2 restart masih berjalan (proses ini ikut direstart)"
+    return (process.returncode or 0) == 0, stdout.decode(errors="replace").strip()
+
+
 def _branch_line(active: str, target: str | None = None) -> str:
     """``/restart_pull`` status footer: always show the active branch."""
     line = f"Branch aktif: `{active}`"
     if target and target != active:
         line += f" → target: `{target}`"
     return line
+
+
+@sudo_only("❌ Anda tidak memiliki akses untuk menggunakan perintah ini.")
+async def restart(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """``/restart`` — restart the bot through PM2 (or re-exec when PM2 is unset)."""
+    settings = get_runtime(context).settings
+    message = update.effective_message
+    if message is None:
+        return
+    active = await current_branch(settings.base_dir)
+    status = await message.reply_text(
+        f"🔄 Memulai ulang proses...\n{_branch_line(active)}", parse_mode="Markdown"
+    )
+    if settings.pm2_process_name:
+        ok, output = await pm2_restart(settings)
+        tail = f"\n```\n{output}\n```" if output else ""
+        if ok:
+            await _edit(
+                status,
+                f"✅ pm2 restart `{settings.pm2_process_name}` dikirim.\n"
+                f"{_branch_line(active)}{tail}",
+                parse_mode="Markdown",
+            )
+            return
+        await _edit(
+            status,
+            f"❌ Gagal restart via pm2:\n{_branch_line(active)}{tail}",
+            parse_mode="Markdown",
+        )
+        return
+    await _edit(
+        status,
+        f"⚠️ PM2_PROCESS_NAME belum diset; fallback re-exec proses sendiri.\n"
+        f"{_branch_line(active)}",
+        parse_mode="Markdown",
+    )
+    os.execl(sys.executable, sys.executable, *sys.argv)
 
 
 @sudo_only("❌ Anda tidak memiliki akses untuk menggunakan perintah ini.")
@@ -416,6 +484,23 @@ async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await asyncio.to_thread(
             settings.restart_file.write_text, payload, encoding="utf-8"
         )
+        if settings.pm2_process_name:
+            await _edit(
+                status,
+                prev_msg + f"\n🔄 Meminta pm2 restart `{settings.pm2_process_name}`...",
+                parse_mode="Markdown",
+            )
+            ok, pm2_output = await pm2_restart(settings)
+            if not ok:
+                await _edit(
+                    status,
+                    prev_msg
+                    + f"\n❌ pm2 restart gagal:\n```\n{pm2_output}\n```\n"
+                    + "Fallback re-exec proses...",
+                    parse_mode="Markdown",
+                )
+                os.execl(sys.executable, sys.executable, *sys.argv)
+            return
         await _edit(status, prev_msg + "\n🔄 Memulai ulang bot...", parse_mode="Markdown")
         os.execl(sys.executable, sys.executable, *sys.argv)
     except Exception as exc:  # pragma: no cover - process-level failure

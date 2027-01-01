@@ -31,7 +31,7 @@ whole group-management feature set. It now lives in [`v3/`](v3/README.md) as a
 | New-member ASL | 10-minute ASL prompt with ban timer, age history validation, `/lupaUmur`, `/setUmur` |
 | Moderation | Spam heuristics with auto-ban, NSFW filter (optional `nudenet`), English-day enforcement with warnings and 24 h mute |
 | Group settings | `/setting en|asl|spam|nsfw <value>` (admins only) |
-| Misc | `/berita` Google News RSS, `/cor` / `/corstat` COVID stats + charts and subscriptions, `/help*`, admin `/log` `/bash` `/eval` `/restart_pull` |
+| Misc | `/berita` Google News RSS, `/cor` `/corstat` COVID stats + charts and subscriptions, `/help*`, admin `/log` `/bash` `/eval` `/restart` `/restart_pull` |
 
 ## Quick start
 
@@ -78,7 +78,7 @@ See [`v3/.env.example`](v3/.env.example) for the annotated list.
 | `TOKEN` | — (**required**) | Telegram bot token (`BOT_TOKEN` also accepted) |
 | `BOT_ID` | none | The bot's own user id (ignored when it joins a group) |
 | `BOT_CHAT_ID` | none | Chat receiving backups and operational alerts |
-| `SUDO_IDS` | legacy 3 admin ids | Comma-separated Telegram ids allowed to use `/eval` `/bash` `/log` `/restart_pull` |
+| `SUDO_IDS` | legacy 3 admin ids | Comma-separated Telegram ids allowed to use `/eval` `/bash` `/log` `/restart` `/restart_pull` |
 | `DB_PATH` | `v3/database` | SQLite database file |
 | `LOG_DIR` | `v3/logs` | Rotating log directory |
 | `TZ` | `Asia/Jakarta` | Timezone for daily jobs and messages |
@@ -89,6 +89,8 @@ See [`v3/.env.example`](v3/.env.example) for the annotated list.
 | `ENABLE_LEGACY_COMMANDS` | `false` | Register `/cm` `/cyt` `/usmedia` `/umedia` (and `/itungin` when API keys are set) |
 | `ENABLE_CORONA_JOB` | `false` | Run the corona subscription poller (upstream KawalCorona API is dead; off by default) |
 | `ENABLE_BACKUP_JOB` | `true` | Daily 18:00 backup upload |
+| `PM2_PROCESS_NAME` | none | When set, `/restart` and `/restart_pull` call `pm2 restart <name>` instead of `os.execl` |
+| `PM2_BIN` | `pm2` | PM2 executable path (set an absolute path when PATH is minimal) |
 | `TIMER_DONE_RETENTION_DAYS` | `7` | Daily 03:00 sweep deletes `daftar_timer` rows with `done = 1` older than N days; `0` disables it |
 | `GITHUB_WEBHOOK_SECRET` | none | HMAC secret for the GitHub push webhook (enables the receiver together with the port below) |
 | `GITHUB_WEBHOOK_PORT` | none | Port the bot listens on for `POST /api/git_webhook` |
@@ -97,8 +99,9 @@ See [`v3/.env.example`](v3/.env.example) for the annotated list.
 
 ## Command reference
 
-40 commands are registered by default: the 38 legacy-parity commands plus `/repeat` and `/hapus`
-(group 0 holds 41 handlers because the new-members message handler lives there too).
+41 commands are registered by default: the 38 legacy-parity commands plus `/repeat`, `/hapus`
+and `/restart`. With the 8 `/ex_*` demos that is 49 command handlers; group 0 holds 51
+handlers in total (plus the callback-query router and the new-members message handler).
 
 ### Timers
 
@@ -148,7 +151,7 @@ timers. `/agenda` shows ids so members can copy the id they want to remove.
 | Settings | `/setting en <Sen..Sun\|clear>`, `/setting asl\|spam\|nsfw ON\|OFF[\|UMUR]` |
 | ASL | `/lupaUmur`, `/setUmur <umur>` |
 | Misc | `/berita [id\|en] [kata kunci]`, `/cor <provinsi\|sub\|unsub>`, `/corstat <provinsi>`, `/spam` (reply) |
-| Admin (SUDO) | `/log`, `/log -cut N`, `/log -trun [name]`, `/bash <cmd>`, `/eval <python>`, `/restart_pull` |
+| Admin (SUDO) | `/log`, `/log -cut N`, `/log -trun [name]`, `/bash <cmd>`, `/eval <python>`, `/restart`, `/restart_pull` |
 | Legacy (opt-in) | `/cm`, `/cyt`, `/usmedia`, `/umedia`, `/itungin` |
 
 Automatic behaviour (message handler groups, unchanged from master):
@@ -206,7 +209,7 @@ bot-timer-telegram/
     │           ├── jobs.py         timer-poll, timer-purge, corona-poll, daily-backup
     │           ├── compat.py       forward_origin helpers
     │           └── handlers/       thin presentation layer (17 modules)
-    └── tests/                      unittest suite (offline, 243 tests)
+    └── tests/                      unittest suite (offline, 261 tests)
 ```
 
 Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
@@ -217,7 +220,7 @@ runtime container and render the result.
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t . -v   # stdlib unittest (243 tests, offline)
+python -m unittest discover -s tests -t . -v   # stdlib unittest (261 tests, offline)
 python -m compileall -q src scripts            # syntax check
 python -m pyflakes src scripts tests           # lint
 # with dev extras (pip install -e ".[dev]"):

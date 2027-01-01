@@ -46,6 +46,7 @@ def register_handlers(application: Application, settings: Settings) -> None:
         ("eval", admin.handle_eval),
         ("bash", admin.handle_bash),
         ("restart_pull", admin.restart_pull),
+        ("restart", admin.restart),
         ("start", timer.start),
         ("afk", afk.set_afk),
         ("setbio", me.set_bio),

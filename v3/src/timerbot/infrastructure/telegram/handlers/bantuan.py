@@ -105,7 +105,8 @@ Prompt ASL 10 menit (dengan ban timer) jalan otomatis saat member baru join bila
 | `/log` · `/log -cut N` · `/log -trun [file]` | Kirim log / potong log / kosongkan file log |
 | `/eval <python>` | Evaluasi Python di proses bot |
 | `/bash <perintah>` | Jalankan shell command |
-| `/restart_pull` | Git pull branch aktif lalu restart |
+| `/restart_pull` | Git pull branch aktif lalu restart (PM2 kalau `PM2_PROCESS_NAME` diset) |
+| `/restart` | Restart proses lewat PM2 (`pm2 restart <PM2_PROCESS_NAME>`); tanpa itu re-exec sendiri |
 
 **🧪 Demo fitur Bot API 10.1**
 

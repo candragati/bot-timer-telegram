@@ -128,14 +128,14 @@ v3/
 │           ├── jobs.py                timer-poll (1 s), timer-purge (03:00), corona-poll (5 min), daily-backup (18:00)
 │           ├── compat.py              forward_origin helpers (replace Message.forward_from)
 │           └── handlers/              thin presentation layer (17 modules)
-│               ├── __init__.py        register_handlers() — 40 commands + message groups 1-8
+│               ├── __init__.py        register_handlers() — 41 commands + message groups 1-8
 │               ├── timer.py           /start /set /repeat /hitung /agenda /hapus + prayer
 │               ├── admin.py           /log /eval /bash /restart_pull
 │               ├── qotd.py, media.py, rekam.py, afk.py, me.py, reputasi.py, setting.py
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               └── legacy.py          opt-in: /cm /cyt /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (243 tests)
+└── tests/                             offline unittest suite (261 tests)
 ```
 
 ### Layers and dependency rule
@@ -390,12 +390,16 @@ These are bugs in master that would crash or misbehave; feature intent is kept:
   `templates/participants.html` (`MEDIA_CHAT_ID` selects the chat, `DB_PATH` the
   database, optional `NGROK_AUTH_TOKEN` exposes it through ngrok when `pyngrok`
   is installed; `PORT` defaults to 5000). `scripts/flask_web.py` is a compat alias.
-* **Restart from chat:** `/restart_pull` (SUDO) shows the active branch in every
-  status edit (`Branch aktif: <branch>`, plus `→ target: <branch>` when the
-  resolved pull target differs), fetches, AST-checks changed `.py`
-  files with `domain.safety.check_code_safety`, pulls, writes
-  `/tmp/bot_restart_info.json` and `os.execl`s the process; `post_init` reports
-  the result to the originating chat.
+* **Restart from chat:** `/restart` (SUDO) restarts the bot: when
+  `PM2_PROCESS_NAME` is set it runs `pm2 restart <name>` (so the PM2 supervisor
+  owns the new process), otherwise it re-execs itself with `os.execl`.
+  `/restart_pull` (SUDO) shows the active branch in every status edit
+  (`Branch aktif: <branch>`, plus `→ target: <branch>` when the resolved pull
+  target differs), fetches, AST-checks changed `.py` files with
+  `domain.safety.check_code_safety`, pulls, writes
+  `/tmp/bot_restart_info.json`, then hands off to `pm2 restart` (or `os.execl`
+  when PM2 is unset); `post_init` reports the result to the originating chat.
+  A failing `pm2 restart` falls back to `os.execl` so the new code still starts.
 * **Backups:** `daily-backup` job (18:00 `TZ`) copies the DB and tars `*.py` +
   database, then sends it to `BOT_CHAT_ID`.
 
@@ -408,7 +412,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **243 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **261 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -419,7 +423,7 @@ Coverage includes:
 | `test_timers.py` | `TimerService`: schedule, repeat guards (min interval, empty message, per-user limit), ownership-enforced cancel, cancel-all, agenda overdue logic, complete/reschedule |
 | `test_timer_delivery.py` | fake-bot delivery: plain message, repeating reschedule + second fire + `/hapus` stop, sholat template, ban, failed ban |
 | `test_commands_timer.py` | handler-level `/set`, `/repeat`, `/agenda`, `/hapus`, `/hapus all` flows through services to replies |
-| `test_registration.py` | offline `build_application`: 40 commands (38 legacy parity + `/repeat` + `/hapus`), handler groups 0–8, job names, runtime wiring, opt-in legacy commands |
+| `test_registration.py` | offline `build_application`: 41 commands (38 legacy parity + `/repeat` + `/hapus` + `/restart`), handler groups 0–8, job names, runtime wiring, opt-in legacy commands |
 
 Also verified manually: ReportLab PDF build, Quart `GET /` with the template,
 script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
