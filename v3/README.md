@@ -181,7 +181,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (501 tests)
+└── tests/                             offline unittest suite (509 tests)
 ```
 
 ### Layers and dependency rule
@@ -420,6 +420,11 @@ These are bugs in master that would crash or misbehave; feature intent is kept:
     `/log -show` renders a rich table of
     the log files with readable sizes; `/log -purge` truncates the active log
     (unlinking it would orphan the open file descriptor).
+    Every `/log` output (text and document) is IP-redacted: `redact_ips` masks
+    IPv4 quads to `168.-.-.-` (first octet kept) and IPv6 to `2001::-:-`; the
+    same filter runs at write time via `RedactingFormatter`, so old lines on
+    disk are masked too. `/log` edits the `wait...` placeholder in place
+    instead of sending a second bubble.
     Logging now keeps **one file**: `CappedFileHandler` appends to `srabat.log`
     and, once it reaches `LOG_MAX_BYTES` (10 MB), drops the **oldest half** of
     the content from the middle line boundary and keeps the newest lines;
@@ -472,7 +477,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **501 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **509 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |

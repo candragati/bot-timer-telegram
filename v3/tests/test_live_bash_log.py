@@ -355,8 +355,16 @@ def _replies_after(message) -> list[tuple[object, str]]:
         item = stack.pop(0)
         for text in getattr(item, "replies", []):
             seen.append((item, text))
+        # /log now edits the "wait..." placeholder into the result.
+        for text in getattr(item, "edits", []):
+            seen.append((item, text))
         stack.extend(getattr(item, "replies_to", []))
     return seen
+
+
+def _all_log_text(message) -> str:
+    """Text the /log command produced: replies + in-place edits of wait..."""
+    return "\n".join(text for _msg, text in _replies_after(message))
 
 
 class LogSingleFileTests(unittest.IsolatedAsyncioTestCase):
@@ -576,6 +584,57 @@ class LogSingleFileTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(admin._named_log_arg(["-cut", "5", "srabat"]), "srabat")
         self.assertEqual(admin._named_log_arg(["srabat"]), "srabat")
 
+    async def test_log_result_edits_the_wait_message_in_place(self) -> None:
+        (self.log_dir / "srabat.log").write_text("alpha\nbeta\n", encoding="utf-8")
+        update, context = self.h.invoke("/log -cut 5", ["-cut", "5"])
+        message = update.effective_message
+        await admin.get_log(update, context)
+        self.assertEqual(message.replies, ["wait..."])  # no second bubble
+        wait = message.replies_to[0]
+        self.assertTrue(wait.edits)
+        self.assertIn("beta", wait.edits[-1])
+        self.assertFalse(wait.deleted)
+
+    async def test_log_no_match_edits_the_wait_message(self) -> None:
+        (self.log_dir / "srabat.log").write_text("alpha\n", encoding="utf-8")
+        update, context = self.h.invoke(
+            "/log -cut 5 | grep zzz", ["-cut", "5", "|", "grep", "zzz"]
+        )
+        message = update.effective_message
+        await admin.get_log(update, context)
+        self.assertEqual(message.replies, ["wait..."])
+        wait = message.replies_to[0]
+        self.assertIn("Tidak ada baris cocok", wait.edits[-1])
+
+    async def test_log_output_redacts_ip_addresses(self) -> None:
+        (self.log_dir / "srabat.log").write_text(
+            "bot api http://168.107.88.149:8082/bot ready from 10.20.30.40\n",
+            encoding="utf-8",
+        )
+        update, context = self.h.invoke("/log -cut 5", ["-cut", "5"])
+        await admin.get_log(update, context)
+        joined = _all_log_text(update.effective_message)
+        self.assertIn("http://168.-.-.-:8082/bot", joined)
+        self.assertIn("10.-.-.-", joined)
+        self.assertNotIn("168.107.88.149", joined)
+        self.assertNotIn("10.20.30.40", joined)
+
+    async def test_log_document_output_is_also_redacted(self) -> None:
+        (self.log_dir / "srabat.log").write_text("host 203.0.113.9\n", encoding="utf-8")
+        payloads: list[bytes] = []
+        update, context = self.h.invoke("/log srabat.log", ["srabat.log"])
+        message = update.effective_message
+
+        async def fake_reply_document(document=None, **kwargs):
+            payloads.append(document.read() if hasattr(document, "read") else b"")
+            return "doc"
+
+        message.reply_document = fake_reply_document
+        await admin.get_log(update, context)
+        self.assertEqual(len(payloads), 1)
+        self.assertNotIn(b"203.0.113.9", payloads[0])
+        self.assertIn(b"203.-.-.-", payloads[0])
+
     async def test_log_cut_with_grep_pipeline_filters_lines(self) -> None:
         (self.log_dir / "srabat.log").write_text(
             "\n".join(
@@ -589,7 +648,7 @@ class LogSingleFileTests(unittest.IsolatedAsyncioTestCase):
             ["-cut", "20", "|", "grep", '"upload', 'limit"'],
         )
         await admin.get_log(update, context)
-        joined = "\n".join(update.effective_message.replies)
+        joined = _all_log_text(update.effective_message)
         self.assertIn("upload limit=1900000000", joined)
         self.assertNotIn("noise", joined)
 
@@ -599,7 +658,7 @@ class LogSingleFileTests(unittest.IsolatedAsyncioTestCase):
             "/log -cut 5 | grep zzz", ["-cut", "5", "|", "grep", "zzz"]
         )
         await admin.get_log(update, context)
-        joined = "\n".join(update.effective_message.replies)
+        joined = _all_log_text(update.effective_message)
         self.assertIn("Tidak ada baris cocok", joined)
 
     async def test_log_pipeline_does_not_look_for_a_file_called_grep(self) -> None:
@@ -608,7 +667,7 @@ class LogSingleFileTests(unittest.IsolatedAsyncioTestCase):
             "/log -cut 5 | grep beta", ["-cut", "5", "|", "grep", "beta"]
         )
         await admin.get_log(update, context)
-        joined = "\n".join(update.effective_message.replies)
+        joined = _all_log_text(update.effective_message)
         self.assertNotIn("Log file not found", joined)
         self.assertIn("beta", joined)
 

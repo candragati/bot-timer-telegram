@@ -39,12 +39,38 @@ from timerbot.application.admin import (
 )
 from timerbot import __version__
 from timerbot.domain.escaping import escape_markdown_v2
+from timerbot.domain.redaction import redact_ips
 from timerbot.domain.safety import check_code_safety
 from timerbot.infrastructure.telegram.decorators import sudo_only
 from timerbot.infrastructure.telegram.live import LiveRichMessage, code_block
 from timerbot.infrastructure.telegram.runtime import get_runtime
 
 logger = logging.getLogger(__name__)
+
+
+async def _replace_wait(wait_msg: Message | None, update: Update, text: str,
+                        **kwargs: Any) -> None:
+    """Turn the ``wait...`` placeholder into the result (edit, not a new message).
+
+    ``/log`` used to send a fresh reply and delete the placeholder, which left
+    two bubbles in chat: "wait..." and then the result. Editing in place keeps
+    one message; the placeholder is only deleted when the edit is impossible
+    (e.g. a document has to be sent).
+    """
+    if wait_msg is not None:
+        try:
+            await wait_msg.edit_text(text, **kwargs)
+            return
+        except (BadRequest, TimedOut, NetworkError):
+            pass
+        except RetryAfter as exc:
+            await asyncio.sleep(float(getattr(exc, "retry_after", 1) or 1) + 0.5)
+            with contextlib.suppress(Exception):
+                await wait_msg.edit_text(text, **kwargs)
+                return
+        with contextlib.suppress(Exception):
+            await wait_msg.delete()
+    await _reply(update, text, **kwargs)
 
 
 async def _reply(update: Update, text: str, **kwargs: Any) -> Message | None:
@@ -179,22 +205,25 @@ async def get_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         selected = [path for path in candidates if path == main_log] or candidates[:1]
     try:
         if not selected:
-            await _reply(update, "Log file not found")
+            await _replace_wait(wait_msg, update, "Log file not found")
             return
         file_path = selected[0]
         if "-cut" in head_text or pipeline:
             lines = (await asyncio.to_thread(_read_text, file_path)).splitlines()
-            last_lines = "\n".join(lines[-cut:])
+            last_lines = redact_ips("\n".join(lines[-cut:]))
             if pipeline:
                 ok, filtered = await asyncio.to_thread(
                     apply_log_pipeline, last_lines, pipeline
                 )
                 if not ok:
-                    await _reply(update, f"Filter gagal: {filtered}")
+                    await _replace_wait(wait_msg, update, f"Filter gagal: {filtered}")
                     return
                 last_lines = filtered
                 if not last_lines.strip():
-                    await _reply(update, f"Tidak ada baris cocok ({' | '.join(pipeline)}).")
+                    await _replace_wait(
+                        wait_msg, update,
+                        f"Tidak ada baris cocok ({' | '.join(pipeline)}).",
+                    )
                     return
             if len(last_lines) > TEXT_LIMIT:
                 await message.reply_document(
@@ -202,18 +231,21 @@ async def get_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     filename=f"{file_path.name}_last_{cut}_lines.txt",
                     caption=f"Last {cut} lines of {file_path.name}",
                 )
+                with contextlib.suppress(Exception):
+                    await wait_msg.delete()
             else:
-                await message.reply_text(last_lines, parse_mode=None)
+                await _replace_wait(wait_msg, update, last_lines, parse_mode=None)
         else:
             content = await asyncio.to_thread(_read_bytes, file_path)
+            masked = redact_ips(content.decode("utf-8", errors="replace")).encode()
             await message.reply_document(
-                document=io.BytesIO(content), filename=file_path.name,
+                document=io.BytesIO(masked), filename=file_path.name,
                 caption=f"Full log file: {file_path.name}",
             )
+            with contextlib.suppress(Exception):
+                await wait_msg.delete()
     except Exception as exc:
-        await _reply(update, f"Failed to send log file: {exc}")
-    with contextlib.suppress(Exception):
-        await wait_msg.delete()
+        await _replace_wait(wait_msg, update, f"Failed to send log file: {exc}")
 
 
 def _named_log_arg(args: list[str]) -> str:

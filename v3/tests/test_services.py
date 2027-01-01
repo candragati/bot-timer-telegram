@@ -131,6 +131,20 @@ class LoggingTests(unittest.TestCase):
             self.assertNotIn("line 000", body)
             self.assertLess(len(body.splitlines()), 50)
 
+    def test_redacting_formatter_masks_ips_at_write_time(self) -> None:
+        import logging as _logging
+
+        from timerbot.logging_setup import RedactingFormatter
+
+        formatter = RedactingFormatter("%(message)s")
+        record = _logging.LogRecord(
+            "x", _logging.INFO, __file__, 1,
+            "bot api %s ready", ("http://168.107.88.149:8082/bot",), None,
+        )
+        line = formatter.format(record)
+        self.assertIn("http://168.-.-.-:8082/bot", line)
+        self.assertNotIn("168.107.88.149", line)
+
     def test_rotated_backups_are_removed_on_setup(self) -> None:
         from timerbot.logging_setup import _remove_rotated_backups
 

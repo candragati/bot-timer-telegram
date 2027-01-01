@@ -15,9 +15,17 @@ from logging import FileHandler
 from pathlib import Path
 
 from .config import Settings
+from .domain.redaction import redact_ips
 
 LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+
+class RedactingFormatter(logging.Formatter):
+    """Format a record, then mask every IP address in the rendered line."""
+
+    def format(self, record: logging.LogRecord) -> str:  # noqa: A003
+        return redact_ips(super().format(record))
 
 #: Size at which the oldest half of the log is dropped (newest lines kept).
 LOG_MAX_BYTES = 10 * 1024 * 1024
@@ -100,7 +108,7 @@ def _remove_rotated_backups(log_file: Path) -> None:
 def setup_logging(settings: Settings, level: int = logging.INFO) -> logging.Logger:
     """Configure the root logger; safe to call more than once."""
     settings.log_dir.mkdir(parents=True, exist_ok=True)
-    formatter = logging.Formatter(LOG_FORMAT, datefmt=DATE_FORMAT)
+    formatter = RedactingFormatter(LOG_FORMAT, datefmt=DATE_FORMAT)
 
     root = logging.getLogger()
     root.setLevel(level)
