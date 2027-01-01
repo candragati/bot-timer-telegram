@@ -79,6 +79,9 @@ class LegacyCommandTests(unittest.IsolatedAsyncioTestCase):
         await legacy.cm(update, context)
         self.assertEqual(client.calls[0][1], "http://api.test/api/ig?url=https%3A%2F%2Fwww.instagram.com%2Fp%2Fabc%2F")
         self.assertTrue(any(name == "send_media_group" for name, _a, _k in self.h.bot.calls))
+        # processing placeholder is sent first and deleted after the media went out
+        self.assertEqual(update.effective_message.replies[0], "⏳ processing...")
+        self.assertTrue(update.effective_message.replies_to[0].deleted)
 
     async def test_cm_sends_api_token_header(self) -> None:
         client = FakeLegacyClient(
@@ -101,7 +104,15 @@ class LegacyCommandTests(unittest.IsolatedAsyncioTestCase):
         self.with_client(client, api_socmed_base="http://api.test")
         update, context = self.invoke("/cm https://vt.tiktok.com/x/", ["https://vt.tiktok.com/x/"])
         await legacy.cm(update, context)
-        self.assertEqual(update.effective_message.replies, ["gagal total"])
+        self.assertEqual(update.effective_message.replies, ["⏳ processing..."])
+        self.assertEqual(update.effective_message.replies_to[0].edits, ["gagal total"])
+
+    async def test_cm_edits_placeholder_when_no_media(self) -> None:
+        client = FakeLegacyClient(get=FakeResponse({"success": True, "caption": "cap", "media": []}))
+        self.with_client(client, api_socmed_base="http://api.test")
+        update, context = self.invoke("/cm https://vt.tiktok.com/x/", ["https://vt.tiktok.com/x/"])
+        await legacy.cm(update, context)
+        self.assertEqual(update.effective_message.replies_to[0].edits, ["cap"])
 
     # --- /cyt ---------------------------------------------------------------
     async def test_cyt_success_sends_video(self) -> None:

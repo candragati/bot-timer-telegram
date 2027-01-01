@@ -40,6 +40,7 @@ from .media import describe_media, send_saved_media
 logger = logging.getLogger(__name__)
 
 MEDIA_CHUNK_SIZE = 10
+MEDIA_SEND_WORKERS = 16
 
 
 def _first_url(message) -> str | None:
@@ -53,18 +54,23 @@ def _first_url(message) -> str | None:
 
 
 async def _send_media_chunks(bot, chat_id: int, medias: list, reply_to: int | None) -> None:
-    total = len(medias)
-    for index in range(0, total, MEDIA_CHUNK_SIZE):
-        chunk = medias[index:index + MEDIA_CHUNK_SIZE]
-        try:
-            await bot.send_media_group(chat_id, media=chunk, reply_to_message_id=reply_to)
-        except RetryAfter as exc:
-            await asyncio.sleep(float(exc.retry_after))
-            await bot.send_media_group(chat_id, media=chunk, reply_to_message_id=reply_to)
-        except TimedOut:
-            await bot.send_media_group(chat_id, media=chunk, reply_to_message_id=reply_to)
-        if total > MEDIA_CHUNK_SIZE and index + MEDIA_CHUNK_SIZE < total:
-            await asyncio.sleep(5)
+    """Send every media-group chunk concurrently (bounded by MEDIA_SEND_WORKERS)."""
+    chunks = [medias[i:i + MEDIA_CHUNK_SIZE] for i in range(0, len(medias), MEDIA_CHUNK_SIZE)]
+    if not chunks:
+        return
+    sem = asyncio.Semaphore(MEDIA_SEND_WORKERS)
+
+    async def _send(chunk: list) -> None:
+        async with sem:
+            try:
+                await bot.send_media_group(chat_id, media=chunk, reply_to_message_id=reply_to)
+            except RetryAfter as exc:
+                await asyncio.sleep(float(exc.retry_after))
+                await bot.send_media_group(chat_id, media=chunk, reply_to_message_id=reply_to)
+            except TimedOut:
+                await bot.send_media_group(chat_id, media=chunk, reply_to_message_id=reply_to)
+
+    await asyncio.gather(*(_send(chunk) for chunk in chunks))
 
 
 def _to_input_media(items: list[dict]) -> list:
@@ -86,17 +92,35 @@ async def _resend_downloaded(
     bot, chat_id: int, items: list[dict], reply_to: int | None,
     client: httpx.AsyncClient | None = None,
 ) -> bool:
-    """Fallback when Telegram cannot fetch remote URLs: upload downloaded files."""
+    """Fallback when Telegram cannot fetch remote URLs: upload downloaded files.
+
+    Files (and video thumbnails) are fetched concurrently (MEDIA_SEND_WORKERS).
+    """
     with tempfile.TemporaryDirectory() as temp_dir:
         temp_path = Path(temp_dir)
+        sem = asyncio.Semaphore(MEDIA_SEND_WORKERS)
+
+        async def _fetch(item: dict):
+            async with sem:
+                result = await download_media(temp_path, item["url"], client)
+                if not result.success or result.path is None:
+                    return None
+                thumb_path = None
+                if item["kind"] != "photo" and item.get("thumb"):
+                    thumb_result = await download_media(temp_path, item["thumb"], client)
+                    if thumb_result.success and thumb_result.path is not None:
+                        thumb_path = thumb_result.path
+                return result.path, thumb_path
+
+        fetched = await asyncio.gather(*(_fetch(item) for item in items))
         handles: list = []
         medias: list = []
         try:
-            for item in items:
-                result = await download_media(temp_path, item["url"], client)
-                if not result.success or result.path is None:
+            for item, pair in zip(items, fetched):
+                if pair is None:
                     continue
-                handle = await asyncio.to_thread(result.path.open, "rb")
+                path, thumb_path = pair
+                handle = await asyncio.to_thread(path.open, "rb")
                 handles.append(handle)
                 if item["kind"] == "photo":
                     medias.append(
@@ -104,12 +128,10 @@ async def _resend_downloaded(
                     )
                 else:
                     kwargs = {}
-                    if item.get("thumb"):
-                        thumb_result = await download_media(temp_path, item["thumb"], client)
-                        if thumb_result.success and thumb_result.path is not None:
-                            thumb_handle = await asyncio.to_thread(thumb_result.path.open, "rb")
-                            handles.append(thumb_handle)
-                            kwargs["thumbnail"] = thumb_handle
+                    if thumb_path is not None:
+                        thumb_handle = await asyncio.to_thread(thumb_path.open, "rb")
+                        handles.append(thumb_handle)
+                        kwargs["thumbnail"] = thumb_handle
                     medias.append(
                         InputMediaVideo(media=handle, caption=item["caption"],
                                         parse_mode="Markdown", **kwargs)
@@ -125,6 +147,26 @@ async def _resend_downloaded(
         finally:
             for handle in handles:
                 await asyncio.to_thread(handle.close)
+
+
+async def _edit_status(status_msg, text: str) -> None:
+    """Edit the processing placeholder in place (falls back to nothing on failure)."""
+    if status_msg is None:
+        return
+    try:
+        await status_msg.edit_text(text)
+    except Exception:
+        pass
+
+
+async def _delete_status(status_msg) -> None:
+    """Remove the processing placeholder once the media is out."""
+    if status_msg is None:
+        return
+    try:
+        await status_msg.delete()
+    except Exception:
+        pass
 
 
 async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -152,6 +194,8 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             parse_mode="Markdown",
         )
         return
+    status_msg = await message.reply_text("⏳ processing...")
+
     link = f"{base.rstrip('/')}/{sosmed}?url={quote(url, safe='')}"
     headers = {}
     if settings.api_socmed_token:
@@ -161,11 +205,12 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         payload = response.json()
     except Exception as exc:
         logger.error("API request failed: %s", exc)
+        await _edit_status(status_msg, f"❌ API request failed: {exc}")
         return
     if not payload.get("success"):
         error_msg = payload.get("msg") or "gagal"
         logger.error("API request failed with message: %s", error_msg)
-        await message.reply_text(error_msg)
+        await _edit_status(status_msg, error_msg)
         return
 
     caption_text = payload.get("caption") or payload.get("title") or ""
@@ -173,8 +218,7 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     items = parse_media_items(sosmed, payload, caption)
     if not items:
         fallback = payload.get("caption") or payload.get("text")
-        if fallback:
-            await message.reply_text(fallback)
+        await _edit_status(status_msg, fallback or "media tidak ditemukan")
         return
     medias = _to_input_media(items)
     try:
@@ -183,11 +227,13 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _resend_downloaded(
             context.bot, chat.id, items, message.message_id, runtime.integrations.legacy.client
         ):
+            await _edit_status(status_msg, "❌ gagal mengirim media")
             return
     except Exception as exc:
         logger.exception("Failed to send media")
-        await message.reply_text(f"Failed to send media: {exc}")
+        await _edit_status(status_msg, f"Failed to send media: {exc}")
         return
+    await _delete_status(status_msg)
 
     if sosmed == "api/tiktok" and not payload.get("video") and payload.get("music"):
         try:
