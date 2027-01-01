@@ -286,6 +286,23 @@ async def resolve_pull_branch(settings, cwd: Path) -> str:
     return "master"
 
 
+async def current_branch(cwd: Path) -> str:
+    """Return the branch currently checked out (``HEAD`` when detached)."""
+    code, out = await _git("rev-parse", "--abbrev-ref", "HEAD", cwd=cwd)
+    name = out.strip()
+    if code == 0 and name:
+        return name
+    return "unknown"
+
+
+def _branch_line(active: str, target: str | None = None) -> str:
+    """``/restart_pull`` status footer: always show the active branch."""
+    line = f"Branch aktif: `{active}`"
+    if target and target != active:
+        line += f" → target: `{target}`"
+    return line
+
+
 @sudo_only("❌ Anda tidak memiliki akses untuk menggunakan perintah ini.")
 async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/restart_pull`` — git pull the configured branch, sanity-check .py files, re-exec."""
@@ -295,20 +312,43 @@ async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
     status = await message.reply_text("🔎 Memeriksa pembaruan dari GitHub...")
     try:
+        active = await current_branch(settings.base_dir)
+        await _edit(
+            status,
+            f"🔎 Memeriksa pembaruan dari GitHub...\n{_branch_line(active)}",
+            parse_mode="Markdown",
+        )
         code, output = await _git("fetch", cwd=settings.base_dir)
         if code != 0:
-            await _edit(status, f"❌ Gagal fetch dari remote:\n```\n{output}```", parse_mode="Markdown")
+            await _edit(
+                status,
+                f"❌ Gagal fetch dari remote:\n{_branch_line(active)}\n```\n{output}```",
+                parse_mode="Markdown",
+            )
             return
         branch = await resolve_pull_branch(settings, settings.base_dir)
+        await _edit(
+            status,
+            f"🔎 Memeriksa pembaruan dari GitHub...\n{_branch_line(active, branch)}",
+            parse_mode="Markdown",
+        )
         _, diff_output = await _git(
             "diff", "--name-only", f"HEAD...origin/{branch}", "--", ":!config.py",
             cwd=settings.base_dir,
         )
         changed_files = [line for line in diff_output.strip().split("\n") if line]
         if not changed_files:
-            await _edit(status, "✅ Tidak ada pembaruan yang tersedia.")
+            await _edit(
+                status,
+                f"✅ Tidak ada pembaruan yang tersedia.\n{_branch_line(active, branch)}",
+                parse_mode="Markdown",
+            )
             return
-        await _edit(status, "🔍 Memeriksa file yang diperbarui...")
+        await _edit(
+            status,
+            f"🔍 Memeriksa file yang diperbarui...\n{_branch_line(active, branch)}",
+            parse_mode="Markdown",
+        )
         for changed in changed_files:
             if not changed.endswith(".py"):
                 continue
@@ -321,33 +361,57 @@ async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 check_code_safety, remote_content, changed
             )
             if not is_safe:
-                await _edit(status, f"❌ Error terdeteksi di `{changed}`:\n{error_msg}", parse_mode="Markdown")
+                await _edit(
+                    status,
+                    f"❌ Error terdeteksi di `{changed}`:\n{error_msg}\n{_branch_line(active, branch)}",
+                    parse_mode="Markdown",
+                )
                 return
-        await _edit(status, "✅ Pemeriksaan sintaks berhasil.\n🔄 Mengambil pembaruan...")
+        await _edit(
+            status,
+            f"✅ Pemeriksaan sintaks berhasil.\n🔄 Mengambil pembaruan...\n{_branch_line(active, branch)}",
+            parse_mode="Markdown",
+        )
         _, status_out = await _git("status", "--porcelain", cwd=settings.base_dir)
         stashed = bool(status_out.strip())
         if stashed:
-            await _edit(status, "📝 Ditemukan perubahan lokal, mencoba auto-stash...")
+            await _edit(
+                status,
+                f"📝 Ditemukan perubahan lokal, mencoba auto-stash...\n{_branch_line(active, branch)}",
+                parse_mode="Markdown",
+            )
             code, stash_out = await _git(
                 "stash", "save", f"Auto stash before pull at {datetime.datetime.now()}",
                 cwd=settings.base_dir,
             )
             if code != 0:
-                await _edit(status, f"❌ Gagal melakukan auto-stash:\n```\n{stash_out}```", parse_mode="Markdown")
+                await _edit(
+                    status,
+                    f"❌ Gagal melakukan auto-stash:\n{_branch_line(active, branch)}\n```\n{stash_out}```",
+                    parse_mode="Markdown",
+                )
                 return
         code, pull_output = await _git("pull", "origin", branch, cwd=settings.base_dir)
         if code != 0:
-            await _edit(status, f"❌ Gagal melakukan git pull:\n```\n{pull_output}```", parse_mode="Markdown")
+            await _edit(
+                status,
+                f"❌ Gagal melakukan git pull:\n{_branch_line(active, branch)}\n```\n{pull_output}```",
+                parse_mode="Markdown",
+            )
             return
         if stashed:
             code, _ = await _git("stash", "pop", cwd=settings.base_dir)
             if code != 0:
                 await _edit(
                     status,
-                    "⚠️ Berhasil pull tapi gagal mengembalikan perubahan lokal. Silakan cek git stash list.",
+                    "⚠️ Berhasil pull tapi gagal mengembalikan perubahan lokal. Silakan cek git stash list.\n"
+                    + _branch_line(active, branch),
                 )
                 return
-        prev_msg = f"✅ Pembaruan berhasil!\nBranch: `{branch}`\n📝 Git pull output:\n```\n{pull_output}\n```"
+        prev_msg = (
+            f"✅ Pembaruan berhasil!\n{_branch_line(active, branch)}\n"
+            f"📝 Git pull output:\n```\n{pull_output}\n```"
+        )
         payload = json.dumps({"cid": message.chat.id, "message_id": message.message_id, "msg": prev_msg})
         await asyncio.to_thread(
             settings.restart_file.write_text, payload, encoding="utf-8"

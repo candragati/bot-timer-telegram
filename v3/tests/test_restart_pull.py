@@ -162,5 +162,71 @@ class RestartPullFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Error terdeteksi", text)
 
 
+class BranchDisplayTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.h = await BotHarness().start()
+        self.h.user = FakeUser(self.h.sudo_id, "owner")
+
+    async def asyncTearDown(self) -> None:
+        await self.h.stop()
+
+    async def test_final_message_shows_active_branch(self) -> None:
+        async def fake_git(*args, cwd):
+            if args[:3] == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return 0, "refactor/solid-async-ptb\n"
+            if args[0] == "fetch":
+                return 0, ""
+            if args[0] == "diff":
+                return 0, "v3/app.py\n"
+            if args[0] == "show":
+                return 0, "print('ok')\n"
+            if args[0] == "status":
+                return 0, ""
+            if args[0] == "pull":
+                return 0, "Fast-forward\n"
+            return 0, ""
+
+        update, context = self.h.invoke("/restart_pull")
+        with patch.object(admin, "_git", side_effect=fake_git), patch.object(
+            admin.os, "execl"
+        ):
+            await admin.restart_pull(update, context)
+        status_msg = update.effective_message.replies_to[0]
+        text = "\n".join(status_msg.edits)
+        self.assertIn("Branch aktif: `refactor/solid-async-ptb`", text)
+
+    async def test_no_update_message_shows_active_branch(self) -> None:
+        async def fake_git(*args, cwd):
+            if args[:3] == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return 0, "master\n"
+            return 0, ""
+
+        update, context = self.h.invoke("/restart_pull")
+        with patch.object(admin, "_git", side_effect=fake_git), patch.object(
+            admin.os, "execl"
+        ):
+            await admin.restart_pull(update, context)
+        status_msg = update.effective_message.replies_to[0]
+        text = "\n".join(status_msg.edits)
+        self.assertIn("Branch aktif: `master`", text)
+
+    async def test_branch_line_shows_target_only_when_different(self) -> None:
+        self.assertEqual(admin._branch_line("master"), "Branch aktif: `master`")
+        self.assertEqual(
+            admin._branch_line("refactor/solid-async-ptb", "master"),
+            "Branch aktif: `refactor/solid-async-ptb` → target: `master`",
+        )
+        self.assertEqual(
+            admin._branch_line("master", "master"), "Branch aktif: `master`"
+        )
+
+    async def test_current_branch_falls_back_to_unknown(self) -> None:
+        async def fake_git(*args, cwd):
+            return 128, ""
+
+        with patch.object(admin, "_git", side_effect=fake_git):
+            self.assertEqual(await admin.current_branch(Path("/tmp/t")), "unknown")
+
+
 if __name__ == "__main__":
     unittest.main()

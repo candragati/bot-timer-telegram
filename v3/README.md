@@ -390,7 +390,9 @@ These are bugs in master that would crash or misbehave; feature intent is kept:
   `templates/participants.html` (`MEDIA_CHAT_ID` selects the chat, `DB_PATH` the
   database, optional `NGROK_AUTH_TOKEN` exposes it through ngrok when `pyngrok`
   is installed; `PORT` defaults to 5000). `scripts/flask_web.py` is a compat alias.
-* **Restart from chat:** `/restart_pull` (SUDO) fetches, AST-checks changed `.py`
+* **Restart from chat:** `/restart_pull` (SUDO) shows the active branch in every
+  status edit (`Branch aktif: \`<branch>\``, plus `→ target: \`<branch>\`` when the
+  resolved pull target differs), fetches, AST-checks changed `.py`
   files with `domain.safety.check_code_safety`, pulls, writes
   `/tmp/bot_restart_info.json` and `os.execl`s the process; `post_init` reports
   the result to the originating chat.
