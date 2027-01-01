@@ -26,7 +26,7 @@ from timerbot.infrastructure.telegram.runtime import get_runtime
 logger = logging.getLogger(__name__)
 
 Handler = Callable[..., Awaitable[Any]]
-DENIED_SUDO = "?? You don't have permission to use this command."
+DENIED_SUDO = "⚠️ You don't have permission to use this command."
 DENIED_ADMIN = "user biasa kayak kamu gak bisa suruh-suruh aku"
 
 

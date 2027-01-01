@@ -20,6 +20,35 @@ def _settings(tmp: str, git_branch: str = "") -> Settings:
 
 
 class ResolvePullBranchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_checked_out_branch_beats_configured_git_branch(self) -> None:
+        """GIT_BRANCH=master must not make a refactor checkout diff against master."""
+
+        async def fake_git(*args, cwd):
+            if args[:2] == ("rev-parse", "--abbrev-ref"):
+                return 0, "refactor/solid-async-ptb\n"
+            return 0, "refs/remotes/origin/master\n"
+
+        with patch.object(admin, "_git", side_effect=fake_git):
+            branch = await admin.resolve_pull_branch(
+                _settings("/tmp/t", git_branch="master"), Path("/tmp/t")
+            )
+        self.assertEqual(branch, "refactor/solid-async-ptb")
+
+    async def test_configured_branch_used_when_head_is_detached(self) -> None:
+        """Detached HEAD (CI checkout) falls back to GIT_BRANCH."""
+        async def fake_git(*args, cwd):
+            if args[:2] == ("rev-parse", "--abbrev-ref"):
+                return 0, "HEAD\n"
+            if args == ("rev-parse", "--verify", "--quiet", "refs/remotes/origin/master"):
+                return 0, ""
+            return 0, "refs/remotes/origin/master\n"
+
+        with patch.object(admin, "_git", side_effect=fake_git):
+            branch = await admin.resolve_pull_branch(
+                _settings("/tmp/t", git_branch="master"), Path("/tmp/t")
+            )
+        self.assertEqual(branch, "master")
+
     async def test_configured_branch_used_when_it_exists_on_remote(self) -> None:
         async def fake_git(*args, cwd):
             if args == ("rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"):

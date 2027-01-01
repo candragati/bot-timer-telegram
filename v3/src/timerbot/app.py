@@ -112,7 +112,7 @@ async def notify_restart(application: Application) -> None:
         data = json.loads(raw)
         chat_id = data.get("cid")
         if chat_id:
-            text = f"{data['msg']}\n? Bot berhasil direstart!"
+            text = f"{data['msg']}\n✅ Bot berhasil direstart!"
             try:
                 await application.bot.edit_message_text(
                     chat_id=chat_id, message_id=data["message_id"], text=text,

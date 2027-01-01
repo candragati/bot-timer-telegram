@@ -67,7 +67,7 @@ def _read_bytes(path: Path) -> bytes:
 
 
 # --------------------------------------------------------------------- /log
-@sudo_only("?? You don't have permission to access logs.")
+@sudo_only("⚠️ You don't have permission to access logs.")
 async def get_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/log`` — download logs, last N lines (``-cut N``), or truncate (``-trun``)."""
     args = list(context.args or [])
@@ -145,7 +145,7 @@ async def get_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 # --------------------------------------------------------------------- /bash
-@sudo_only("?? You don't have permission to use this command.", parse_mode="Markdown")
+@sudo_only("⚠️ You don't have permission to use this command.", parse_mode="Markdown")
 async def handle_bash(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/bash command`` — execute a shell command as a superuser."""
     try:
@@ -190,7 +190,7 @@ async def handle_bash(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 
 # --------------------------------------------------------------------- /eval
-@sudo_only("?? You don't have permission to use this command.", parse_mode="Markdown")
+@sudo_only("⚠️ You don't have permission to use this command.", parse_mode="Markdown")
 async def handle_eval(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/eval python_code`` — evaluate Python in the bot process (superuser).
 
@@ -212,7 +212,7 @@ async def handle_eval(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             return
         code = (message.text or "").split(None, 1)[1]
         if any(pattern in code.lower() for pattern in DANGEROUS_EVAL_PATTERNS):
-            await _reply(update, "?? Operation not permitted for security reasons.", parse_mode="Markdown")
+            await _reply(update, "⚠️ Operation not permitted for security reasons.", parse_mode="Markdown")
             return
         msg = await message.reply_text("**Evaluating...**", parse_mode="Markdown")
         namespace = build_eval_namespace(update=update, context=context, message=message)
@@ -263,52 +263,52 @@ async def _git(*args: str, cwd: Path) -> tuple[int, str]:
 
 
 async def resolve_pull_branch(settings, cwd: Path) -> str:
-    """Pick the branch to pull.
+    """Pick the branch to pull: the checked-out branch wins.
 
-    ``GIT_BRANCH`` wins when it exists on the remote; otherwise the branch
-    currently checked out is used (a working tree on ``refactor/...`` must not
-    be compared against ``origin/master``: new files then look "missing").
-    ``master`` is the last-resort fallback.
+    A working tree on ``refactor/...`` must never be compared against
+    ``origin/master``: every legacy file (``v3/backup.py``, ``v3/modul/*.py``)
+    then looks like an incoming change and trips the safety check.
+    ``GIT_BRANCH`` is only consulted when HEAD is detached (or unreadable), and
+    the remote default branch is the last resort.
     """
-    configured = (getattr(settings, "git_branch", None) or "").strip()
-    code, out = await _git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD", cwd=cwd)
-    default_branch = "master"
-    if code == 0 and out.strip():
-        default_branch = out.strip().rsplit("/", 1)[-1]
-    if configured:
-        code, _ = await _git("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{configured}", cwd=cwd)
-        if code == 0:
-            return configured
     code, out = await _git("rev-parse", "--abbrev-ref", "HEAD", cwd=cwd)
     current = out.strip()
     if code == 0 and current and current != "HEAD":
         return current
-    return default_branch
+    configured = (getattr(settings, "git_branch", None) or "").strip()
+    if configured:
+        code, _ = await _git("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{configured}", cwd=cwd)
+        if code == 0:
+            return configured
+    code, out = await _git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD", cwd=cwd)
+    if code == 0 and out.strip():
+        return out.strip().rsplit("/", 1)[-1]
+    return "master"
 
 
-@sudo_only("? Anda tidak memiliki akses untuk menggunakan perintah ini.")
+@sudo_only("❌ Anda tidak memiliki akses untuk menggunakan perintah ini.")
 async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/restart_pull`` — git pull the configured branch, sanity-check .py files, re-exec."""
     settings = get_runtime(context).settings
     message = update.effective_message
     if message is None:
         return
-    status = await message.reply_text("?? Memeriksa pembaruan dari GitHub...")
+    status = await message.reply_text("🔎 Memeriksa pembaruan dari GitHub...")
     try:
         code, output = await _git("fetch", cwd=settings.base_dir)
         if code != 0:
-            await _edit(status, f"? Gagal fetch dari remote:\n```\n{output}```", parse_mode="Markdown")
+            await _edit(status, f"❌ Gagal fetch dari remote:\n```\n{output}```", parse_mode="Markdown")
             return
         branch = await resolve_pull_branch(settings, settings.base_dir)
         _, diff_output = await _git(
-            "diff", "--name-only", f"HEAD..origin/{branch}", "--", ":!config.py",
+            "diff", "--name-only", f"HEAD...origin/{branch}", "--", ":!config.py",
             cwd=settings.base_dir,
         )
         changed_files = [line for line in diff_output.strip().split("\n") if line]
         if not changed_files:
-            await _edit(status, "? Tidak ada pembaruan yang tersedia.")
+            await _edit(status, "✅ Tidak ada pembaruan yang tersedia.")
             return
-        await _edit(status, "?? Memeriksa file yang diperbarui...")
+        await _edit(status, "🔍 Memeriksa file yang diperbarui...")
         for changed in changed_files:
             if not changed.endswith(".py"):
                 continue
@@ -321,57 +321,57 @@ async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 check_code_safety, remote_content, changed
             )
             if not is_safe:
-                await _edit(status, f"? Error terdeteksi di `{changed}`:\n{error_msg}", parse_mode="Markdown")
+                await _edit(status, f"❌ Error terdeteksi di `{changed}`:\n{error_msg}", parse_mode="Markdown")
                 return
-        await _edit(status, "? Pemeriksaan sintaks berhasil.\n?? Mengambil pembaruan...")
+        await _edit(status, "✅ Pemeriksaan sintaks berhasil.\n🔄 Mengambil pembaruan...")
         _, status_out = await _git("status", "--porcelain", cwd=settings.base_dir)
         stashed = bool(status_out.strip())
         if stashed:
-            await _edit(status, "?? Ditemukan perubahan lokal, mencoba auto-stash...")
+            await _edit(status, "📝 Ditemukan perubahan lokal, mencoba auto-stash...")
             code, stash_out = await _git(
                 "stash", "save", f"Auto stash before pull at {datetime.datetime.now()}",
                 cwd=settings.base_dir,
             )
             if code != 0:
-                await _edit(status, f"? Gagal melakukan auto-stash:\n```\n{stash_out}```", parse_mode="Markdown")
+                await _edit(status, f"❌ Gagal melakukan auto-stash:\n```\n{stash_out}```", parse_mode="Markdown")
                 return
         code, pull_output = await _git("pull", "origin", branch, cwd=settings.base_dir)
         if code != 0:
-            await _edit(status, f"? Gagal melakukan git pull:\n```\n{pull_output}```", parse_mode="Markdown")
+            await _edit(status, f"❌ Gagal melakukan git pull:\n```\n{pull_output}```", parse_mode="Markdown")
             return
         if stashed:
             code, _ = await _git("stash", "pop", cwd=settings.base_dir)
             if code != 0:
                 await _edit(
                     status,
-                    "?? Berhasil pull tapi gagal mengembalikan perubahan lokal. Silakan cek git stash list.",
+                    "⚠️ Berhasil pull tapi gagal mengembalikan perubahan lokal. Silakan cek git stash list.",
                 )
                 return
-        prev_msg = f"? Pembaruan berhasil!\nBranch: `{branch}`\n?? Git pull output:\n```\n{pull_output}\n```"
+        prev_msg = f"✅ Pembaruan berhasil!\nBranch: `{branch}`\n📝 Git pull output:\n```\n{pull_output}\n```"
         payload = json.dumps({"cid": message.chat.id, "message_id": message.message_id, "msg": prev_msg})
         await asyncio.to_thread(
             settings.restart_file.write_text, payload, encoding="utf-8"
         )
-        await _edit(status, prev_msg + "\n?? Memulai ulang bot...", parse_mode="Markdown")
+        await _edit(status, prev_msg + "\n🔄 Memulai ulang bot...", parse_mode="Markdown")
         os.execl(sys.executable, sys.executable, *sys.argv)
     except Exception as exc:  # pragma: no cover - process-level failure
         await asyncio.to_thread(settings.restart_file.unlink, missing_ok=True)
         error_traceback = traceback.format_exc()
         error_message = (
-            f"? Terjadi kesalahan saat pembaruan/restart:\n"
+            f"❌ Terjadi kesalahan saat pembaruan/restart:\n"
             f"Error type: `{type(exc).__name__}`\nError message: `{exc}`\nTraceback:\n```\n{error_traceback}```"
         )
         try:
             if len(error_message) > TEXT_LIMIT:
                 timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
                 short = (
-                    f"? Terjadi kesalahan saat pembaruan/restart:\n"
+                    f"❌ Terjadi kesalahan saat pembaruan/restart:\n"
                     f"Error type: `{type(exc).__name__}`\nError message: `{exc}`"
                 )
                 await message.reply_text(short, parse_mode="Markdown")
                 await message.reply_document(
                     document=io.BytesIO(error_message.encode()),
-                    filename=f"error_{timestamp}.txt", caption="?? Log detail error",
+                    filename=f"error_{timestamp}.txt", caption="📁 Log detail error",
                 )
             else:
                 await message.reply_text(error_message, parse_mode="Markdown")

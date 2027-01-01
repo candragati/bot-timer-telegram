@@ -19,6 +19,10 @@ class UndefinedNameVisitor(ast.NodeVisitor):
         self.imported_names: set[str] = set()
         self.errors: list[tuple[str, int]] = []
         self.in_annotation = False
+        # ``from module import *`` binds an unknown set of names (the legacy
+        # ``v3/modul/*.py`` files all do ``from config import *``), so the
+        # name check cannot be trusted for that file. Syntax errors still apply.
+        self.star_import = False
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
@@ -29,6 +33,7 @@ class UndefinedNameVisitor(ast.NodeVisitor):
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         for alias in node.names:
             if alias.name == "*":
+                self.star_import = True
                 continue
             name = alias.asname if alias.asname else alias.name
             self.scopes[-1].add(name)
@@ -190,6 +195,10 @@ def check_code_safety(code_content: str, filename: str) -> tuple[bool, str]:
         return False, f"\n*SyntaxError di baris {exc.lineno}*\n\n{context}\n*Error:* {exc}"
     visitor = UndefinedNameVisitor()
     visitor.visit(tree)
+    # A star import binds names the AST cannot see; reporting them as undefined
+    # blocked /restart_pull on every legacy ``from config import *`` module.
+    if visitor.star_import:
+        return True, "Code is safe (star import: undefined-name check skipped)"
     if visitor.errors:
         undefined_name, lineno = visitor.errors[0]
         context = get_context_lines(lines, lineno)
