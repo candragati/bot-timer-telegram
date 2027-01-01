@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import unittest
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+
+from timerbot.infrastructure.integrations import youtube
 
 from timerbot.infrastructure.telegram.handlers import legacy, media
 from tests.support import BotHarness, FakeMessage, FakeUser
@@ -264,6 +267,189 @@ class LegacyRegistrationTests(unittest.TestCase):
                 for command in handler.commands
             }
             self.assertTrue({"cm", "cyt", "usmedia", "umedia", "itungin"} <= commands)
+            # the /cyt card buttons are handled by a CallbackQueryHandler
+            callbacks = [
+                handler
+                for handlers in application.handlers.values()
+                for handler in handlers
+                if getattr(handler, "pattern", None) is not None
+                and getattr(handler.pattern, "pattern", "") == r"^yt\|"
+            ]
+            self.assertEqual(len(callbacks), 1)
+
+
+class YoutubeCardTests(unittest.TestCase):
+    """Caption/keyboard helpers mirroring the reference card layout."""
+
+    def test_caption_has_every_reference_line(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        caption = youtube.build_caption(
+            title="Girls with cats vs Boys with cats 😸 #cats #cutecat",
+            channel="FunnyCatTv 10",
+            upload_date="2025-01-24",
+            duration=23,
+            view_count=37_700_000,
+            filesize=365_568,
+            height=480,
+        )
+        self.assertIn("Girls with cats vs Boys", caption)
+        self.assertIn("📺 Channel: FunnyCatTv 10", caption)
+        self.assertIn("📅 Uploaded: Jan 24, 2025", caption)
+        self.assertIn("⏱ Duration: 0:23", caption)
+        self.assertIn("👁 Views: 37.7M", caption)
+        self.assertIn("📺 Format: Video 480p", caption)
+        self.assertIn("📦 Size: 357 KB", caption)
+
+    def test_audio_caption_states_format(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        caption = youtube.build_caption(
+            title="Song", audio_only=True, audio_format="mp3", filesize=365_568
+        )
+        self.assertIn("🎵 Format: Audio only (MP3)", caption)
+        self.assertNotIn("Resolution", caption)
+
+    def test_title_with_underscore_is_markdown_escaped(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        caption = youtube.build_caption(title="my_video_title", channel="c")
+        self.assertIn(r"my\_video\_title", caption)
+
+    def test_keyboard_has_audio_resolutions_and_link(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        markup = youtube.build_keyboard("dQw4w9WgXcQ", "https://youtu.be/dQw4w9WgXcQ", 582005141)
+        rows = markup["inline_keyboard"]
+        flat = [b for row in rows for b in row]
+        labels = [b["text"] for b in flat]
+        for label in ("🎵 MP3", "🎵 AAC", "🎵 FLAC", "🎵 WAV", "🎵 OPUS", "🎵 OGG"):
+            self.assertIn(label, labels)
+        for label in ("📺 144p", "📺 360p", "📺 480p", "📺 720p", "📺 1080p"):
+            self.assertIn(label, labels)
+        link = flat[-1]
+        self.assertEqual(link, {"text": "▶️ Watch on YouTube", "url": "https://youtu.be/dQw4w9WgXcQ"})
+        audio_button = next(b for b in flat if b["text"] == "🎵 MP3")
+        self.assertEqual(audio_button["callback_data"], "yt|audio|dQw4w9WgXcQ|mp3|582005141")
+        video_button = next(b for b in flat if b["text"] == "📺 720p")
+        self.assertEqual(video_button["callback_data"], "yt|video|dQw4w9WgXcQ|720|582005141")
+        # 64-byte callback_data limit
+        self.assertTrue(all(len(b.get("callback_data", "").encode()) <= 64 for b in flat))
+
+    def test_keyboard_without_user_id_still_valid(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        markup = youtube.build_keyboard("abc", "https://youtu.be/abc")
+        flat = [b for row in markup["inline_keyboard"] for b in row]
+        button = next(b for b in flat if b["text"] == "🎵 MP3")
+        self.assertEqual(button["callback_data"], "yt|audio|abc|mp3")
+
+    def test_parse_callback(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        self.assertEqual(
+            youtube.parse_callback("yt|audio|dQw4w9WgXcQ|mp3|42"),
+            ("audio", "dQw4w9WgXcQ", "mp3", "42"),
+        )
+        self.assertEqual(
+            youtube.parse_callback("yt|video|dQw4w9WgXcQ|480"),
+            ("video", "dQw4w9WgXcQ", "480", ""),
+        )
+        self.assertIsNone(youtube.parse_callback("ex:arg:42"))
+        self.assertIsNone(youtube.parse_callback("yt|other|abc|mp3"))
+        self.assertIsNone(youtube.parse_callback("yt|audio||mp3"))
+
+    def test_formatters(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        self.assertEqual(youtube.format_duration(23), "0:23")
+        self.assertEqual(youtube.format_duration(3723), "1:02:03")
+        self.assertEqual(youtube.format_duration(None), "N/A")
+        self.assertEqual(youtube.format_views(37_700_000), "37.7M")
+        self.assertEqual(youtube.format_views(1_500), "1.5K")
+        self.assertEqual(youtube.format_views(None), "N/A")
+        self.assertEqual(youtube.format_upload_date("2025-01-24"), "Jan 24, 2025")
+        self.assertEqual(youtube.format_upload_date(""), "N/A")
+        self.assertEqual(youtube.format_size(365_568), "357 KB")
+        self.assertEqual(youtube.format_size(None), "N/A")
+
+
+class YtCallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.h = await BotHarness().start()
+
+    async def asyncTearDown(self) -> None:
+        await self.h.stop()
+
+    async def test_callback_downloads_audio_and_sends_audio_message(self) -> None:
+        from tempfile import TemporaryDirectory
+
+        answered: list = []
+
+        async def answer(text=None, **kwargs):
+            answered.append(text)
+
+        with TemporaryDirectory() as tmp:
+            audio_file = Path(tmp) / "song.mp3"
+            audio_file.write_bytes(b"mp3" * 16)
+            download = youtube.Download(
+                path=audio_file, title="Song", duration=60, video_id="abc12345678",
+                audio_only=True, audio_format="mp3", filesize=1024,
+                webpage_url="https://www.youtube.com/watch?v=abc12345678",
+            )
+            query = SimpleNamespace(
+                data="yt|audio|abc12345678|mp3|42",
+                answer=answer,
+                message=SimpleNamespace(message_id=9, chat=SimpleNamespace(id=-100)),
+            )
+            update = SimpleNamespace(callback_query=query, effective_message=None)
+            before = len(self.h.bot.calls)
+            with patch.object(youtube, "available", return_value=True), patch.object(
+                youtube, "download_sync", return_value=download
+            ) as dl, patch.object(youtube, "thumbnail_sync", return_value=None):
+                await legacy.yt_callback(update, self.h.context())
+        self.assertEqual(answered[0], "Mengunduh MP3...")
+        self.assertEqual(dl.call_args.kwargs["audio_only"], True)
+        self.assertEqual(dl.call_args.kwargs["audio_format"], "mp3")
+        names = [name for name, _a, _k in self.h.bot.calls[before:]]
+        self.assertIn("send_audio", names)
+        self.assertNotIn("send_video", names)
+        audio_call = next(k for n, _a, k in self.h.bot.calls[before:] if n == "send_audio")
+        self.assertIn("Audio only (MP3)", audio_call["caption"])
+        self.assertEqual(audio_call["title"], "Song")
+        self.assertIn("reply_markup", audio_call)
+
+    async def test_callback_downloads_requested_resolution(self) -> None:
+        from types import SimpleNamespace
+        from tempfile import TemporaryDirectory
+
+        async def answer(text=None, **kwargs):
+            pass
+
+        with TemporaryDirectory() as tmp:
+            video_file = Path(tmp) / "v.mp4"
+            video_file.write_bytes(b"v" * 16)
+            download = youtube.Download(
+                path=video_file, title="V", duration=30, resolution="1280x720",
+                video_id="abc12345678", filesize=2048,
+                webpage_url="https://www.youtube.com/watch?v=abc12345678",
+            )
+            query = SimpleNamespace(
+                data="yt|video|abc12345678|720",
+                answer=answer,
+                message=SimpleNamespace(message_id=9, chat=SimpleNamespace(id=-100)),
+            )
+            update = SimpleNamespace(callback_query=query, effective_message=None)
+            before = len(self.h.bot.calls)
+            with patch.object(youtube, "available", return_value=True), patch.object(
+                youtube, "download_sync", return_value=download
+            ) as dl, patch.object(youtube, "thumbnail_sync", return_value=None):
+                await legacy.yt_callback(update, self.h.context())
+        self.assertEqual(dl.call_args.kwargs["max_height"], 720)
+        names = [name for name, _a, _k in self.h.bot.calls[before:]]
+        self.assertIn("send_video", names)
+        video_call = next(k for n, _a, k in self.h.bot.calls[before:] if n == "send_video")
+        self.assertIn("Video 720p", video_call["caption"])
 
 
 if __name__ == "__main__":

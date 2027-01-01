@@ -129,6 +129,8 @@ class CytHandlerTests(unittest.IsolatedAsyncioTestCase):
             "/cyt https://youtu.be/x", ["https://youtu.be/x"]
         )
         with patch.object(youtube, "available", return_value=True), patch.object(
+            youtube, "probe_sync", return_value=youtube.VideoInfo()
+        ), patch.object(
             youtube, "download_sync", return_value=youtube.Download(path=None, error="video unavailable")
         ):
             await legacy.cyt(update, context)
@@ -140,13 +142,18 @@ class CytHandlerTests(unittest.IsolatedAsyncioTestCase):
             video = Path(tmp) / "v.mp4"
             video.write_bytes(b"x" * 64)
             download = youtube.Download(
-                path=video, title="Judul Video", duration=125, resolution="854x480"
+                path=video, title="Judul Video", duration=125, resolution="854x480",
+                video_id="dQw4w9WgXcQ", channel="FunnyCatTv 10",
+                upload_date="2025-01-24", view_count=37_700_000, filesize=365_568,
+                webpage_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             )
             update, context = self.h.invoke(
-                "/cyt https://youtu.be/x", ["https://youtu.be/x"]
+                "/cyt https://youtu.be/dQw4w9WgXcQ", ["https://youtu.be/dQw4w9WgXcQ"]
             )
             with patch.object(youtube, "available", return_value=True), patch.object(
                 youtube, "download_sync", return_value=download
+            ), patch.object(youtube, "probe_sync", return_value=youtube.VideoInfo()), patch.object(
+                youtube, "thumbnail_sync", return_value=None
             ):
                 await legacy.cyt(update, context)
         calls = [c for c in self.h.bot.calls if c[0] == "send_video"]
@@ -154,7 +161,29 @@ class CytHandlerTests(unittest.IsolatedAsyncioTestCase):
         kwargs = calls[0][2]
         self.assertIn("Judul Video", kwargs["caption"])
         self.assertIn("2:05", kwargs["caption"])
+        self.assertIn("FunnyCatTv 10", kwargs["caption"])
+        self.assertIn("Jan 24, 2025", kwargs["caption"])
+        self.assertIn("37.7M", kwargs["caption"])
+        self.assertIn("357 KB", kwargs["caption"])
+        self.assertIn("480p", kwargs["caption"])
         self.assertTrue(kwargs["supports_streaming"])
+        # inline keyboard: audio formats + resolutions + watch link
+        markup = kwargs["reply_markup"]
+        if isinstance(markup, str):
+            import json as _json
+
+            markup = _json.loads(markup)
+        labels = [
+            button["text"]
+            for row in markup["inline_keyboard"]
+            for button in row
+        ]
+        self.assertIn("🎵 MP3", labels)
+        self.assertIn("🎵 FLAC", labels)
+        self.assertIn("📺 1080p", labels)
+        self.assertIn("▶️ Watch on YouTube", labels)
+        callback = markup["inline_keyboard"][0][0]["callback_data"]
+        self.assertTrue(callback.startswith("yt|audio|dQw4w9WgXcQ|mp3"))
 
 
 @unittest.skipUnless(os.environ.get("TIMERBOT_LIVE_YT") == "1", "live YouTube probe disabled")

@@ -135,8 +135,8 @@ v3/
 │               ├── qotd.py, media.py, rekam.py, afk.py, me.py, reputasi.py, setting.py
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
-│               └── legacy.py          opt-in: /cm /cyt (yt-dlp) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (309 tests)
+│               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
+└── tests/                             offline unittest suite (320 tests)
 ```
 
 ### Layers and dependency rule
@@ -415,7 +415,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **309 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **320 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -453,7 +453,10 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   less tested than the always-on commands; their parsing helpers are covered by
   unit tests. `/cyt` no longer depends on the dead qiospay API: it downloads
   with `yt-dlp` (optional `pip install yt-dlp`; `QKEY` is used only when set)
-  and sends the merged video with its title + duration.
+  and sends a metadata card: video/audio with a caption (title, channel,
+  uploaded, duration, views, format, size), a JPEG thumbnail, and an inline
+  keyboard (MP3/AAC/FLAC/WAV/OPUS/OGG, 144p-1080p, Watch on YouTube). The
+  buttons call back into `yt|kind|video_id|value` (`yt_callback`).
 * `scripts/web_viewer.py` reads channel id `-1001162202776` by default
   (`MEDIA_CHAT_ID` env overrides) and uses `templates/` relative to the project
   root.

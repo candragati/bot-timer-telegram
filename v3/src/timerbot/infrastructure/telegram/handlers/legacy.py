@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import re
 import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
@@ -207,7 +208,13 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """``/cyt`` — download a YouTube video (qiospay API, yt-dlp fallback)."""
+    """``/cyt`` — download a YouTube video and show the metadata card.
+
+    The card matches the reference layout: video with a metadata caption
+    (title, channel, uploaded, duration, views, format, size), thumbnail, and
+    an inline keyboard offering audio formats (MP3/AAC/FLAC/WAV/OPUS/OGG),
+    video resolutions (144p-1080p) and a "Watch on YouTube" link.
+    """
     runtime = get_runtime(context)
     settings = runtime.settings
     message = update.effective_message
@@ -242,10 +249,11 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, url: str) -> None:
-    """Download a YouTube video with yt-dlp and send it as a video."""
+    """Download a YouTube video with yt-dlp, send it with the metadata card."""
     from timerbot.infrastructure.integrations import youtube
 
     message = update.effective_message
+    user = update.effective_user
     if message is None:
         return
     if not youtube.available():
@@ -255,29 +263,169 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
         return
     status = await message.reply_text("⏳ Mengunduh video...")
     with tempfile.TemporaryDirectory() as temp_dir:
+        out_dir = Path(temp_dir)
+        info = await asyncio.to_thread(youtube.probe_sync, url)
         download = await asyncio.to_thread(
-            youtube.download_sync, url, out_dir=Path(temp_dir)
+            youtube.download_sync, url, out_dir=out_dir
         )
         if not download.ok or download.path is None:
             await status.edit_text(f"❌ Gagal mengunduh: {download.error or 'unknown'}")
             return
-        caption = download.title or strip_query(url)
-        if download.duration:
-            minutes, seconds = divmod(int(download.duration), 60)
-            caption = f"{caption}\n⏱ {minutes}:{seconds:02d}"
-        handle = await asyncio.to_thread(download.path.open, "rb")
-        try:
-            await context.bot.send_video(
-                chat_id=message.chat.id,
-                video=handle,
-                caption=caption,
-                reply_to_message_id=message.message_id,
-                supports_streaming=True,
+        video_id = download.video_id or info.video_id
+        watch = download.webpage_url or info.webpage_url or url
+        thumbnail = None
+        if video_id:
+            thumbnail = await asyncio.to_thread(
+                youtube.thumbnail_sync, url, out_dir, video_id=video_id
             )
-        finally:
-            await asyncio.to_thread(handle.close)
+        height = _resolution_height(download.resolution)
+        caption = youtube.build_caption(
+            title=download.title or info.title or strip_query(url),
+            channel=download.channel or info.channel,
+            upload_date=download.upload_date or info.upload_date,
+            duration=download.duration or info.duration,
+            view_count=download.view_count if download.view_count is not None else info.view_count,
+            filesize=download.filesize,
+            height=height,
+        )
+        markup = youtube.build_keyboard(video_id, watch, user.id if user else None) if video_id else None
+        await _send_youtube_media(
+            context, message, download.path, caption, markup, thumbnail, duration=download.duration
+        )
     try:
         await status.delete()
+    except Exception:
+        pass
+
+
+def _resolution_height(resolution: str) -> int | None:
+    """``854x480`` -> ``480``; ``None`` when the string has no height."""
+    match = re.search(r"(\d{3,4})p?\b", str(resolution or ""))
+    if not match:
+        return None
+    try:
+        return int(match.group(1))
+    except ValueError:
+        return None
+
+
+async def _send_youtube_media(
+    context: ContextTypes.DEFAULT_TYPE,
+    message,
+    path: Path,
+    caption: str,
+    markup: dict | None,
+    thumbnail: Path | None,
+    *,
+    duration: int | None = None,
+    audio: bool = False,
+    title: str = "",
+    performer: str = "",
+) -> None:
+    """Upload the downloaded file with the card (video or audio variant)."""
+    import json as _json
+
+    from telegram import InputFile
+
+    handle = await asyncio.to_thread(path.open, "rb")
+    thumb_handle = await asyncio.to_thread(thumbnail.open, "rb") if thumbnail else None
+    try:
+        kwargs = {
+            "chat_id": message.chat.id,
+            "caption": caption,
+            "parse_mode": "Markdown",
+            "reply_to_message_id": message.message_id,
+        }
+        if duration:
+            kwargs["duration"] = int(duration)
+        if markup:
+            kwargs["reply_markup"] = _json.dumps(markup)
+        if thumb_handle is not None:
+            kwargs["thumbnail"] = InputFile(thumb_handle, filename=thumbnail.name)
+        if audio:
+            kwargs["audio"] = InputFile(handle, filename=path.name)
+            kwargs["title"] = title or path.stem
+            if performer:
+                kwargs["performer"] = performer
+            await context.bot.send_audio(**kwargs)
+        else:
+            kwargs["video"] = InputFile(handle, filename=path.name)
+            kwargs["supports_streaming"] = True
+            await context.bot.send_video(**kwargs)
+    finally:
+        await asyncio.to_thread(handle.close)
+        if thumb_handle is not None:
+            await asyncio.to_thread(thumb_handle.close)
+
+
+async def yt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle the ``yt|...`` inline buttons: fetch the chosen audio/video format."""
+    from timerbot.infrastructure.integrations import youtube
+
+    query = update.callback_query
+    if query is None:
+        return
+    parsed = youtube.parse_callback(query.data or "")
+    if parsed is None:
+        await query.answer()
+        return
+    kind, video_id, value, _uid = parsed
+    url = youtube.watch_url(video_id)
+    label = value.upper() if kind == "audio" else f"{value}p"
+    await query.answer(f"Mengunduh {label}...")
+    message = query.message
+    if message is None:
+        return
+    if not youtube.available():
+        await query.answer("yt-dlp belum terpasang", show_alert=True)
+        return
+    status = await context.bot.send_message(
+        chat_id=message.chat.id, text=f"⏳ Mengunduh {label}...",
+        reply_to_message_id=getattr(message, "message_id", None),
+    )
+    with tempfile.TemporaryDirectory() as temp_dir:
+        out_dir = Path(temp_dir)
+        if kind == "audio":
+            download = await asyncio.to_thread(
+                youtube.download_sync, url, out_dir=out_dir,
+                audio_only=True, audio_format=value,
+            )
+        else:
+            try:
+                height = int(value)
+            except ValueError:
+                height = youtube.DEFAULT_MAX_HEIGHT
+            download = await asyncio.to_thread(
+                youtube.download_sync, url, out_dir=out_dir, max_height=height
+            )
+        if not download.ok or download.path is None:
+            await context.bot.edit_message_text(
+                chat_id=status.chat.id, message_id=status.message_id,
+                text=f"❌ Gagal mengunduh {label}: {download.error or 'unknown'}",
+            )
+            return
+        thumbnail = await asyncio.to_thread(
+            youtube.thumbnail_sync, url, out_dir, video_id=video_id
+        )
+        caption = youtube.build_caption(
+            title=download.title,
+            channel=download.channel,
+            upload_date=download.upload_date,
+            duration=download.duration,
+            view_count=download.view_count,
+            filesize=download.filesize,
+            audio_only=kind == "audio",
+            audio_format=value,
+            height=None if kind == "audio" else int(value),
+        )
+        markup = youtube.build_keyboard(video_id, download.webpage_url or url, None)
+        await _send_youtube_media(
+            context, message, download.path, caption, markup, thumbnail,
+            duration=download.duration, audio=kind == "audio",
+            title=download.title, performer=download.channel,
+        )
+    try:
+        await context.bot.delete_message(chat_id=status.chat.id, message_id=status.message_id)
     except Exception:
         pass
 

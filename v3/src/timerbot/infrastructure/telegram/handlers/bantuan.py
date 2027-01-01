@@ -127,7 +127,7 @@ Prompt ASL 10 menit (dengan ban timer) jalan otomatis saat member baru join bila
 | Perintah | Fungsi |
 |:---|:---|
 | `/cm` | Download media dari link sosial media di pesan |
-| `/cyt` | Download video YouTube (yt-dlp; fallback API qiospay kalau `QKEY` diset) |
+| `/cyt` | Download video YouTube (yt-dlp) — kartu metadata + tombol audio/resolusi |
 | `/usmedia <keyword>` | Reply media → update file id tersimpan di keyword itu |
 | `/umedia` | Kirim ulang media arsip tanpa `image_size` |
 | `/itungin` | Reply foto rumus → OCR lalu selesaikan (butuh key Mathpix + Wolfram) |

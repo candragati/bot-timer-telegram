@@ -143,3 +143,6 @@ def register_handlers(application: Application, settings: Settings) -> None:
         application.add_handler(CommandHandler("usmedia", legacy.usmedia))
         application.add_handler(CommandHandler("umedia", legacy.umedia))
         application.add_handler(CommandHandler("itungin", legacy.itungin))
+        application.add_handler(
+            CallbackQueryHandler(legacy.yt_callback, pattern=r"^yt\|")
+        )

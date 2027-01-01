@@ -1,16 +1,25 @@
-"""yt-dlp backed YouTube download for the legacy ``/cyt`` command.
+"""yt-dlp backed YouTube tooling for the legacy ``/cyt`` command.
 
-The legacy path calls the dead ``qiospay.site`` API (NXDOMAIN since 2025), so
-``/cyt`` now downloads with yt-dlp when the API is unavailable. yt-dlp is an
-optional dependency (``pip install yt-dlp``); without it the handler reports a
-clear message instead of silently doing nothing.
+The legacy path called the dead ``qiospay.site`` API (NXDOMAIN since 2025), so
+``/cyt`` now downloads with yt-dlp. yt-dlp is an optional dependency
+(``pip install yt-dlp``); without it the handler reports a clear message.
 
-All blocking work (extraction + download) runs in a worker thread; callers pass
-``asyncio.to_thread``. Progress is not streamed, only the final file path.
+Public helpers (all synchronous, callers use ``asyncio.to_thread``):
+
+``probe_sync``      metadata only (title, channel, upload date, views, ...)
+``download_sync``   download video (capped height) or audio (codec), returns
+                    :class:`Download` carrying both the file and metadata
+``thumbnail_sync``  fetch the thumbnail as JPEG (for the Telegram preview)
+``build_caption``   caption text for the media message
+``build_keyboard``  inline keyboard (audio formats + resolutions + link)
+``parse_callback``  decode ``yt|kind|id|value[|uid]``
 """
 from __future__ import annotations
 
 import logging
+import os
+import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,22 +27,63 @@ logger = logging.getLogger(__name__)
 
 #: Telegram's bot upload ceiling is 50 MB (2 GB with a local Bot API server).
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
-DEFAULT_MAX_HEIGHT = 480
+OFFICIAL_UPLOAD_LIMIT = 50 * 1024 * 1024
+DEFAULT_MAX_HEIGHT = 720
+
+#: Audio formats offered as buttons -> yt-dlp FFmpegExtractAudio codec.
+AUDIO_FORMATS: dict[str, str] = {
+    "mp3": "mp3",
+    "aac": "aac",
+    "flac": "flac",
+    "wav": "wav",
+    "opus": "opus",
+    "ogg": "vorbis",
+}
+#: Video heights offered as buttons.
+VIDEO_HEIGHTS = (144, 360, 480, 720, 1080)
 
 
 @dataclass(frozen=True)
 class Download:
-    """Result of a yt-dlp download."""
+    """Result of a yt-dlp download (file + metadata)."""
 
     path: Path | None
     title: str = ""
     duration: int | None = None
     resolution: str = ""
     error: str | None = None
+    video_id: str = ""
+    channel: str = ""
+    upload_date: str = ""
+    view_count: int | None = None
+    filesize: int = 0
+    audio_only: bool = False
+    audio_format: str = ""
+    webpage_url: str = ""
 
     @property
     def ok(self) -> bool:
         return self.path is not None and self.error is None
+
+
+@dataclass(frozen=True)
+class VideoInfo:
+    """Metadata extracted without downloading the media."""
+
+    video_id: str = ""
+    title: str = ""
+    duration: int | None = None
+    channel: str = ""
+    upload_date: str = ""
+    view_count: int | None = None
+    description: str = ""
+    thumbnail_url: str = ""
+    webpage_url: str = ""
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None and bool(self.title)
 
 
 def available() -> bool:
@@ -44,6 +94,14 @@ def available() -> bool:
         return importlib.util.find_spec("yt_dlp") is not None
     except Exception:
         return False
+
+
+def ffmpeg_location() -> str | None:
+    """Path to ffmpeg for yt-dlp post-processing (``None`` when missing)."""
+    configured = os.environ.get("FFMPEG_LOCATION") or os.environ.get("YTDLP_FFMPEG")
+    if configured and Path(configured).exists():
+        return configured
+    return shutil.which("ffmpeg")
 
 
 def _format_for(max_height: int) -> str:
@@ -59,6 +117,72 @@ def _format_for(max_height: int) -> str:
     )
 
 
+def _base_options(out_dir: Path | None = None) -> dict:
+    options: dict = {
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "noplaylist": True,
+        "socket_timeout": 30,
+        "retries": 3,
+        "cachedir": False,
+    }
+    location = ffmpeg_location()
+    if location:
+        options["ffmpeg_location"] = str(location)
+    if out_dir is not None:
+        options["outtmpl"] = str(Path(out_dir) / "%(title).120s [%(id)s].%(ext)s")
+        options["restrictfilenames"] = True
+        options["windowsfilenames"] = True
+    return options
+
+
+def _metadata(info: dict) -> dict:
+    """Pull the card fields out of a yt-dlp info dict."""
+    upload_date = str(info.get("upload_date") or "")
+    if upload_date.isdigit() and len(upload_date) == 8:
+        upload_date = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:8]}"
+    view_count = info.get("view_count")
+    return {
+        "video_id": str(info.get("id") or ""),
+        "title": str(info.get("title") or ""),
+        "duration": info.get("duration"),
+        "channel": str(info.get("uploader") or info.get("channel") or ""),
+        "upload_date": upload_date,
+        "view_count": int(view_count) if isinstance(view_count, (int, float)) else None,
+        "description": str(info.get("description") or ""),
+        "thumbnail_url": str(info.get("thumbnail") or ""),
+        "webpage_url": str(info.get("webpage_url") or info.get("original_url") or ""),
+    }
+
+
+def probe_sync(url: str, *, cookies: str | None = None) -> VideoInfo:
+    """Fetch metadata without downloading; never raises."""
+    try:
+        from yt_dlp import YoutubeDL
+        from yt_dlp.utils import DownloadError
+    except Exception as exc:  # pragma: no cover - optional dependency
+        return VideoInfo(error=f"yt-dlp tidak terpasang: {exc}")
+    options = _base_options()
+    options["skip_download"] = True
+    if cookies:
+        options["cookiefile"] = cookies
+    try:
+        with YoutubeDL(options) as ydl:
+            info = ydl.extract_info(url, download=False)
+            if not info:
+                return VideoInfo(error="tidak ada hasil dari yt-dlp")
+            if info.get("entries"):
+                info = next((entry for entry in info["entries"] if entry), None)
+                if not info:
+                    return VideoInfo(error="playlist tanpa entri")
+            return VideoInfo(**_metadata(info))
+    except DownloadError as exc:
+        return VideoInfo(error=str(exc))
+    except Exception as exc:  # pragma: no cover - network/format failures
+        return VideoInfo(error=str(exc))
+
+
 def download_sync(
     url: str,
     *,
@@ -66,6 +190,8 @@ def download_sync(
     max_height: int = DEFAULT_MAX_HEIGHT,
     max_filesize: int = MAX_UPLOAD_BYTES,
     cookies: str | None = None,
+    audio_only: bool = False,
+    audio_format: str = "mp3",
 ) -> Download:
     """Download ``url`` with yt-dlp; returns a :class:`Download` (never raises)."""
     try:
@@ -76,21 +202,21 @@ def download_sync(
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    options = {
-        "format": _format_for(max_height),
-        "outtmpl": str(out_dir / "%(title).120s [%(id)s].%(ext)s"),
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-        "noprogress": True,
-        "merge_output_format": "mp4",
-        "max_filesize": max_filesize,
-        "socket_timeout": 30,
-        "retries": 3,
-        "restrictfilenames": True,
-        "windowsfilenames": True,
-        "cachedir": False,
-    }
+    options = _base_options(out_dir)
+    options["max_filesize"] = max_filesize
+    codec = AUDIO_FORMATS.get(audio_format, audio_format)
+    if audio_only:
+        options["format"] = "bestaudio/best"
+        options["postprocessors"] = [
+            {
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": codec,
+                "preferredquality": "192",
+            }
+        ]
+    else:
+        options["format"] = _format_for(max_height)
+        options["merge_output_format"] = "mp4"
     if cookies:
         options["cookiefile"] = cookies
     try:
@@ -109,6 +235,12 @@ def download_sync(
             if not downloaded:
                 downloaded = ydl.prepare_filename(info)
             path = Path(downloaded)
+            if not path.exists() and audio_only:
+                # Audio post-processing rewrites the extension (e.g. .webm -> .mp3)
+                extension = "ogg" if codec == "vorbis" else ("m4a" if codec == "aac" else codec)
+                alternate = path.with_suffix("." + extension)
+                if alternate.exists():
+                    path = alternate
             if not path.exists():
                 return Download(
                     path=None,
@@ -123,11 +255,20 @@ def download_sync(
                     title=str(info.get("title") or ""),
                     error=f"ukuran file melebihi batas ({size} byte)",
                 )
+            meta = _metadata(info)
             return Download(
                 path=path,
-                title=str(info.get("title") or ""),
-                duration=info.get("duration"),
+                title=meta["title"],
+                duration=meta["duration"],
                 resolution=str(info.get("resolution") or ""),
+                video_id=meta["video_id"],
+                channel=meta["channel"],
+                upload_date=meta["upload_date"],
+                view_count=meta["view_count"],
+                filesize=size,
+                audio_only=audio_only,
+                audio_format=audio_format if audio_only else "",
+                webpage_url=meta["webpage_url"] or url,
             )
     except DownloadError as exc:
         message = str(exc)
@@ -136,3 +277,214 @@ def download_sync(
         return Download(path=None, error=message)
     except Exception as exc:  # pragma: no cover - network/format failures
         return Download(path=None, error=str(exc))
+
+
+def thumbnail_sync(url: str, out_dir: Path, *, video_id: str = "") -> Path | None:
+    """Download a JPEG thumbnail for the media preview (``None`` when unavailable).
+
+    Fetches yt-dlp's selected thumbnail URL (YouTube serves webp by default)
+    and converts it to JPEG with ffmpeg, because Telegram only accepts
+    JPEG/PNG thumbnails up to 200 KB.
+    """
+    import urllib.request
+
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    thumb_url = ""
+    try:
+        from yt_dlp import YoutubeDL
+
+        with YoutubeDL(_base_options()) as ydl:
+            info = ydl.extract_info(url, download=False) or {}
+        thumb_url = str(info.get("thumbnail") or "")
+        if not thumb_url:
+            thumbnails = info.get("thumbnails") or []
+            if thumbnails:
+                thumb_url = str((thumbnails[-1] or {}).get("url") or "")
+    except Exception as exc:  # pragma: no cover - network failures
+        logger.info("thumbnail metadata failed: %s", exc)
+        return None
+    if not thumb_url:
+        return None
+    stem = f"thumb_{video_id}" if video_id else "thumb"
+    try:
+        request = urllib.request.Request(
+            thumb_url, headers={"User-Agent": "Mozilla/5.0 (compatible; timerbot)"}
+        )
+        with urllib.request.urlopen(request, timeout=20) as response:  # noqa: S310
+            data = response.read()
+    except Exception as exc:  # pragma: no cover - network failures
+        logger.info("thumbnail download failed: %s", exc)
+        return None
+    if not data:
+        return None
+    source = out / (stem + ".webp")
+    source.write_bytes(data)
+    if data[:2] == b"\xff\xd8":  # already JPEG
+        jpg = out / (stem + ".jpg")
+        source.rename(jpg)
+        return jpg
+    if data[:8] == b"\x89PNG\r\n\x1a\n":  # PNG is accepted by Telegram as-is
+        return source
+    location = ffmpeg_location()
+    if not location:
+        return None
+    jpg = out / (stem + ".jpg")
+    try:
+        subprocess.run(
+            [location, "-y", "-loglevel", "error", "-i", str(source), "-frames:v", "1", str(jpg)],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    except Exception:  # pragma: no cover - ffmpeg failures
+        return None
+    if jpg.exists() and 0 < jpg.stat().st_size <= 200 * 1024:
+        return jpg
+    return None
+
+
+# --------------------------------------------------------------------------
+# Caption + keyboard (the "card" shown under the media, like the reference)
+# --------------------------------------------------------------------------
+
+
+def _escape(text: str) -> str:
+    """Escape Markdown-v1 specials for a ``parse_mode="Markdown"`` caption."""
+    try:
+        from telegram.helpers import escape_markdown
+
+        return escape_markdown(str(text), version=1)
+    except Exception:  # pragma: no cover - telegram import missing
+        return str(text)
+
+
+def format_duration(seconds: object) -> str:
+    """``0:23`` / ``1:02:03``; ``N/A`` when unknown."""
+    try:
+        total = int(seconds or 0)
+    except (TypeError, ValueError):
+        return "N/A"
+    if total <= 0:
+        return "N/A"
+    minutes, secs = divmod(total, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
+def format_upload_date(value: str) -> str:
+    """``2025-01-24`` -> ``Jan 24, 2025`` (``N/A`` when unknown)."""
+    months = (
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    )
+    parts = str(value or "").split("-")
+    if len(parts) == 3 and len(parts[0]) == 4 and parts[1].isdigit() and parts[2].isdigit():
+        try:
+            month = int(parts[1])
+            if 1 <= month <= 12:
+                return f"{months[month - 1]} {int(parts[2])}, {parts[0]}"
+        except ValueError:
+            pass
+    return str(value or "N/A")
+
+
+def format_views(count: object) -> str:
+    """``37700000`` -> ``37.7M``, ``1851993928`` -> ``1.9B`` (``N/A`` when unknown)."""
+    if not isinstance(count, (int, float)):
+        return "N/A"
+    value = int(count)
+    if value >= 1_000_000_000:
+        return f"{value / 1_000_000_000:.1f}B"
+    if value >= 1_000_000:
+        return f"{value / 1_000_000:.1f}M"
+    if value >= 1_000:
+        return f"{value / 1_000:.1f}K"
+    return str(value)
+
+
+def format_size(size: object) -> str:
+    """``365568`` -> ``357 KB``."""
+    if not isinstance(size, (int, float)) or size <= 0:
+        return "N/A"
+    if size >= 1024 * 1024:
+        return f"{size / 1024 / 1024:.1f} MB"
+    return f"{size / 1024:.0f} KB"
+
+
+def build_caption(
+    *,
+    title: str,
+    channel: str = "",
+    upload_date: str = "",
+    duration: object = None,
+    view_count: object = None,
+    filesize: object = None,
+    audio_only: bool = False,
+    audio_format: str = "",
+    height: int | None = None,
+) -> str:
+    """Metadata caption in the reference layout (trimmed to 1024 chars)."""
+    lines = [f"🎬 **{_escape(title or 'N/A')}**", ""]
+    lines.append(f"📺 Channel: {_escape(channel or 'N/A')}")
+    lines.append(f"📅 Uploaded: {format_upload_date(upload_date)}")
+    lines.append(f"⏱ Duration: {format_duration(duration)}")
+    lines.append(f"👁 Views: {format_views(view_count)}")
+    if audio_only:
+        label = (audio_format or "audio").upper()
+        lines.append(f"🎵 Format: Audio only ({label})")
+    elif height:
+        lines.append(f"📺 Format: Video {height}p")
+    if filesize:
+        lines.append(f"📦 Size: {format_size(filesize)}")
+    return "\n".join(lines)[:1024]
+
+
+def build_keyboard(video_id: str, url: str, user_id: int | None = None) -> dict:
+    """Inline keyboard: audio formats, video resolutions, YouTube link."""
+    uid = str(user_id or "")
+    suffix = f"|{uid}" if uid else ""
+
+    def row(items: list[tuple[str, str, str]]) -> list[dict]:
+        return [
+            {"text": label, "callback_data": f"yt|{kind}|{video_id}|{value}{suffix}"}
+            for label, kind, value in items
+        ]
+
+    audio = [
+        ("🎵 MP3", "audio", "mp3"),
+        ("🎵 AAC", "audio", "aac"),
+        ("🎵 FLAC", "audio", "flac"),
+        ("🎵 WAV", "audio", "wav"),
+        ("🎵 OPUS", "audio", "opus"),
+        ("🎵 OGG", "audio", "ogg"),
+    ]
+    rows = [
+        row(audio[0:2]),
+        row(audio[2:5]),
+        row(audio[5:6]),
+        row([("📺 144p", "video", "144"), ("📺 360p", "video", "360"),
+             ("📺 480p", "video", "480")]),
+        row([("📺 720p", "video", "720"), ("📺 1080p", "video", "1080")]),
+        [{"text": "▶️ Watch on YouTube", "url": url}],
+    ]
+    return {"inline_keyboard": rows}
+
+
+def parse_callback(data: str) -> tuple[str, str, str, str] | None:
+    """Decode ``yt|kind|video_id|value[|uid]`` -> ``(kind, video_id, value, uid)``."""
+    parts = (data or "").split("|")
+    if len(parts) < 4 or parts[0] != "yt":
+        return None
+    kind, video_id, value = parts[1], parts[2], parts[3]
+    uid = parts[4] if len(parts) > 4 else ""
+    if kind not in {"audio", "video"} or not video_id:
+        return None
+    return kind, video_id, value, uid
+
+
+def watch_url(video_id: str) -> str:
+    """Canonical watch URL for a video id."""
+    return f"https://www.youtube.com/watch?v={video_id}"

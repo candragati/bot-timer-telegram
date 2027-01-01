@@ -152,7 +152,7 @@ timers. `/agenda` shows ids so members can copy the id they want to remove.
 | ASL | `/lupaUmur`, `/setUmur <umur>` |
 | Misc | `/berita [id\|en] [kata kunci]`, `/cor <provinsi\|sub\|unsub>`, `/corstat <provinsi>`, `/status`, `/spam` (reply) |
 | Admin (SUDO) | `/log`, `/log -cut N`, `/log -trun [name]`, `/bash <cmd>`, `/eval <python>`, `/restart`, `/restart_pull` |
-| Legacy (opt-in) | `/cm`, `/cyt`, `/usmedia`, `/umedia`, `/itungin` |
+| Legacy (opt-in) | `/cm`, `/cyt` (video card + format buttons), `/usmedia`, `/umedia`, `/itungin` |
 
 Automatic behaviour (message handler groups, unchanged from master):
 new members get the ASL prompt (group 0), mentions/replies to AFK members are
@@ -209,7 +209,7 @@ bot-timer-telegram/
     │           ├── jobs.py         timer-poll, timer-purge, corona-poll, daily-backup
     │           ├── compat.py       forward_origin helpers
     │           └── handlers/       thin presentation layer (17 modules)
-    └── tests/                      unittest suite (offline, 309 tests)
+    └── tests/                      unittest suite (offline, 320 tests)
 ```
 
 Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
@@ -220,7 +220,7 @@ runtime container and render the result.
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t . -v   # stdlib unittest (309 tests, offline)
+python -m unittest discover -s tests -t . -v   # stdlib unittest (320 tests, offline)
 python -m compileall -q src scripts            # syntax check
 python -m pyflakes src scripts tests           # lint
 # with dev extras (pip install -e ".[dev]"):
