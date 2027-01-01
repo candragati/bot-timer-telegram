@@ -167,22 +167,17 @@ class CytHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("357 KB", kwargs["caption"])
         self.assertIn("480p", kwargs["caption"])
         self.assertTrue(kwargs["supports_streaming"])
-        # inline keyboard: audio formats + resolutions + watch link
-        markup = kwargs["reply_markup"]
-        if isinstance(markup, str):
-            import json as _json
+        # inline keyboard: a real InlineKeyboardMarkup (not a JSON string)
+        from telegram import InlineKeyboardMarkup
 
-            markup = _json.loads(markup)
-        labels = [
-            button["text"]
-            for row in markup["inline_keyboard"]
-            for button in row
-        ]
+        markup = kwargs["reply_markup"]
+        self.assertIsInstance(markup, InlineKeyboardMarkup)
+        labels = [button.text for row in markup.inline_keyboard for button in row]
         self.assertIn("🎵 MP3", labels)
         self.assertIn("🎵 FLAC", labels)
         self.assertIn("📺 1080p", labels)
         self.assertIn("▶️ Watch on YouTube", labels)
-        callback = markup["inline_keyboard"][0][0]["callback_data"]
+        callback = markup.inline_keyboard[0][0].callback_data
         self.assertTrue(callback.startswith("yt|audio|dQw4w9WgXcQ|mp3"))
 
 

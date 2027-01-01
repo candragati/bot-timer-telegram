@@ -137,7 +137,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (341 tests)
+└── tests/                             offline unittest suite (348 tests)
 ```
 
 ### Layers and dependency rule
@@ -371,7 +371,10 @@ These are bugs in master that would crash or misbehave; feature intent is kept:
     in-memory outputs instead of temp files in the working directory. `/bash`
     streams output into a rich status message (throttled to one edit per 3 s,
     forced final render, 32 768-char rich ceiling) and `/log` sends exactly one
-    file instead of every file in `logs/`.
+    file instead of every file in `logs/`. `/log -show` renders a rich table of
+    the log files with readable sizes; `/log -purge` deletes the rotated files
+    and truncates the active log (unlinking it would orphan the rotating
+    handler's open file descriptor).
 14. `/corstat` charts are drawn with Pillow (600×400 PNG) instead of
     pygal+svglib+reportlab renderPM (which needs the optional `rlPyCairo`/cairo
     system library in modern ReportLab).
@@ -419,7 +422,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **341 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **348 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |

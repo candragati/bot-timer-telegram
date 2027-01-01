@@ -435,6 +435,147 @@ class LogSingleFileTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(documents), 1)
         self.assertEqual(documents[0]["filename"], "extra.log")
 
+    async def test_log_show_lists_files_with_readable_sizes(self) -> None:
+        self._fill_logs()
+        captured: list[dict] = []
+
+        class FakeResponse:
+            def json(self):
+                return {"ok": True, "result": {"message_id": 1}}
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json=None):
+                captured.append(json)
+                return FakeResponse()
+
+        update, context = self.h.invoke("/log -show", ["-show"])
+        with patch(
+            "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
+            return_value=FakeClient(),
+        ):
+            await admin.get_log(update, context)
+        self.assertEqual(len(captured), 1)
+        markdown = captured[0]["rich_message"]["markdown"]
+        self.assertIn("**📁 Log files**", markdown)
+        self.assertIn("| File | Ukuran | Diubah |", markdown)
+        self.assertIn("srabat.log", markdown)
+        self.assertIn("srabat.log.1", markdown)
+        self.assertIn("extra.log", markdown)
+        self.assertRegex(markdown, r"`\d+ B`")  # readable size
+        self.assertIn("Total", markdown)
+
+    async def test_log_show_falls_back_to_plain_when_rich_rejected(self) -> None:
+        self._fill_logs()
+
+        class FakeResponse:
+            def json(self):
+                return {"ok": False, "description": "Bad Request: rich_message invalid"}
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json=None):
+                return FakeResponse()
+
+        update, context = self.h.invoke("/log -show", ["-show"])
+        with patch(
+            "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
+            return_value=FakeClient(),
+        ):
+            await admin.get_log(update, context)
+        self.assertIn("Log files", update.effective_message.replies[0])
+
+    async def test_log_purge_deletes_backups_and_truncates_active_log(self) -> None:
+        self._fill_logs()
+        captured: list[dict] = []
+
+        class FakeResponse:
+            def json(self):
+                return {"ok": True, "result": {"message_id": 1}}
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json=None):
+                captured.append(json)
+                return FakeResponse()
+
+        update, context = self.h.invoke("/log -purge", ["-purge"])
+        with patch(
+            "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
+            return_value=FakeClient(),
+        ):
+            await admin.get_log(update, context)
+        remaining = sorted(p.name for p in self.log_dir.iterdir())
+        self.assertEqual(remaining, ["srabat.log"])  # backups gone, active kept
+        self.assertEqual((self.log_dir / "srabat.log").stat().st_size, 0)
+        markdown = captured[0]["rich_message"]["markdown"]
+        self.assertIn("**🧹 Logs purged**", markdown)
+        self.assertIn("srabat.log.1", markdown)
+        self.assertIn("Terhapus", markdown)
+
+    async def test_log_purge_keeps_logging_after_truncate(self) -> None:
+        """The active file must be truncated, not unlinked (open fd otherwise)."""
+        self._fill_logs()
+        log_file = self.log_dir / "srabat.log"
+        handle = log_file.open("a", encoding="utf-8")
+        try:
+            update, context = self.h.invoke("/log -purge", ["-purge"])
+
+            class FakeResponse:
+                def json(self):
+                    return {"ok": True, "result": {"message_id": 1}}
+
+            class FakeClient:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+                async def post(self, url, json=None):
+                    return FakeResponse()
+
+            with patch(
+                "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
+                return_value=FakeClient(),
+            ):
+                await admin.get_log(update, context)
+            handle.write("after purge\n")
+            handle.flush()
+            self.assertTrue(log_file.exists())
+            self.assertIn("after purge", log_file.read_text(encoding="utf-8"))
+        finally:
+            handle.close()
+
+    async def test_log_purge_on_missing_directory_reports_error(self) -> None:
+        import shutil
+
+        shutil.rmtree(self.log_dir)
+        update, context = self.h.invoke("/log -purge", ["-purge"])
+        await admin.get_log(update, context)
+        self.assertIn("Failed to purge logs", update.effective_message.replies[0])
+
+    async def test_log_named_show_and_purge_args_are_not_treated_as_names(self) -> None:
+        self.assertEqual(admin._named_log_arg(["-show"]), "")
+        self.assertEqual(admin._named_log_arg(["-purge"]), "")
+        self.assertEqual(admin._named_log_arg(["-cut", "5", "srabat"]), "srabat")
+        self.assertEqual(admin._named_log_arg(["srabat"]), "srabat")
+
     async def test_log_cut_document_for_long_output(self) -> None:
         (self.log_dir / "srabat.log").write_text(
             "\n".join(f"line {i} " + "x" * 200 for i in range(1, 60)), encoding="utf-8"

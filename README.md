@@ -31,7 +31,7 @@ whole group-management feature set. It now lives in [`v3/`](v3/README.md) as a
 | New-member ASL | 10-minute ASL prompt with ban timer, age history validation, `/lupaUmur`, `/setUmur` |
 | Moderation | Spam heuristics with auto-ban, NSFW filter (optional `nudenet`), English-day enforcement with warnings and 24 h mute |
 | Group settings | `/setting en|asl|spam|nsfw <value>` (admins only) |
-| Misc | `/berita` Google News RSS, `/cor` `/corstat` COVID stats + charts and subscriptions, `/status` process report (pm2 list style) + host metrics, `/help*`, admin `/log` `/bash` `/eval` `/restart` `/restart_pull` |
+| Misc | `/berita` Google News RSS, `/cor` `/corstat` COVID stats + charts and subscriptions, `/status` process report (pm2 list style) + host metrics, `/help*`, admin `/log` (`-show` `-purge`) `/bash` `/eval` `/restart` `/restart_pull` |
 
 ## Quick start
 
@@ -151,7 +151,7 @@ timers. `/agenda` shows ids so members can copy the id they want to remove.
 | Settings | `/setting en <Sen..Sun\|clear>`, `/setting asl\|spam\|nsfw ON\|OFF[\|UMUR]` |
 | ASL | `/lupaUmur`, `/setUmur <umur>` |
 | Misc | `/berita [id\|en] [kata kunci]`, `/cor <provinsi\|sub\|unsub>`, `/corstat <provinsi>`, `/status`, `/spam` (reply) |
-| Admin (SUDO) | `/log [name]`, `/log -cut N [name]`, `/log -trun [name]`, `/bash <cmd>` (live rich edit, throttled), `/eval <python>`, `/restart`, `/restart_pull` |
+| Admin (SUDO) | `/log [name]`, `/log -cut N [name]`, `/log -show` (rich file list + sizes), `/log -purge`, `/log -trun [name]`, `/bash <cmd>` (live rich edit, throttled), `/eval <python>`, `/restart`, `/restart_pull` |
 | Legacy (opt-in) | `/cm`, `/cyt` (video card + format buttons), `/usmedia`, `/umedia`, `/itungin` |
 
 Automatic behaviour (message handler groups, unchanged from master):
@@ -209,7 +209,7 @@ bot-timer-telegram/
     │           ├── jobs.py         timer-poll, timer-purge, corona-poll, daily-backup
     │           ├── compat.py       forward_origin helpers
     │           └── handlers/       thin presentation layer (17 modules)
-    └── tests/                      unittest suite (offline, 341 tests)
+    └── tests/                      unittest suite (offline, 348 tests)
 ```
 
 Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
@@ -220,7 +220,7 @@ runtime container and render the result.
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t . -v   # stdlib unittest (341 tests, offline)
+python -m unittest discover -s tests -t . -v   # stdlib unittest (348 tests, offline)
 python -m compileall -q src scripts            # syntax check
 python -m pyflakes src scripts tests           # lint
 # with dev extras (pip install -e ".[dev]"):

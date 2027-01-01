@@ -426,9 +426,17 @@ def build_caption(
     audio_format: str = "",
     height: int | None = None,
 ) -> str:
-    """Metadata caption in the reference layout (trimmed to 1024 chars)."""
-    lines = [f"🎬 **{_escape(title or 'N/A')}**", ""]
-    lines.append(f"📺 Channel: {_escape(channel or 'N/A')}")
+    """Metadata caption in the reference layout.
+
+    Telegram rejects the whole caption when an entity is left open, so the
+    title is shortened *before* assembling: the 1024-character cut must never
+    land inside the bold title or any escaped text.
+    """
+    title_text = _escape(title or "N/A")
+    # Reserve room for the fixed lines; keep the title short enough to fit.
+    title_text = title_text[:200] + ("…" if len(title_text) > 200 else "")
+    lines = [f"🎬 **{title_text}**", ""]
+    lines.append(f"📺 Channel: {_escape(channel or 'N/A')[:120]}")
     lines.append(f"📅 Uploaded: {format_upload_date(upload_date)}")
     lines.append(f"⏱ Duration: {format_duration(duration)}")
     lines.append(f"👁 Views: {format_views(view_count)}")
@@ -439,7 +447,17 @@ def build_caption(
         lines.append(f"📺 Format: Video {height}p")
     if filesize:
         lines.append(f"📦 Size: {format_size(filesize)}")
-    return "\n".join(lines)[:1024]
+    caption = "\n".join(lines)
+    if len(caption) > 1024:
+        # Drop trailing metadata lines instead of cutting an entity in half.
+        kept = lines[:1]
+        for line in lines[1:]:
+            candidate = "\n".join(kept + [line])
+            if len(candidate) > 1024:
+                break
+            kept.append(line)
+        caption = "\n".join(kept)
+    return caption
 
 
 def build_keyboard(video_id: str, url: str, user_id: int | None = None) -> dict:

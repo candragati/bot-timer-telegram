@@ -104,16 +104,26 @@ async def get_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _reply(
             update,
             "**Usage:**\n"
-            "`/log`         - Send all logs\n"
-            "`/log -cut N`  - Send last N lines\n"
-            "`/log -trun`   - Truncate log file\n"
-            "`/log -trun filename` - Truncate specific log",
+            "`/log`                       - Send main log\n"
+            "`/log -cut N [file]`         - Send last N lines\n"
+            "`/log <file>`                - Send a specific log\n"
+            "`/log -show`                 - List log files + size (rich)\n"
+            "`/log -purge`                - Delete every file in logs/\n"
+            "`/log -trun [file]`          - Truncate a log file",
             parse_mode="Markdown",
         )
         return
     settings = get_runtime(context).settings
     message = update.effective_message
     if message is None:
+        return
+
+    if "-show" in args:
+        await _show_logs(update, context, settings)
+        return
+
+    if "-purge" in args:
+        await _purge_logs(update, context, settings)
         return
 
     if "-trun" in args:
@@ -191,13 +201,143 @@ def _named_log_arg(args: list[str]) -> str:
         if skip_next:
             skip_next = False
             continue
-        if arg in {"-cut", "-trun"}:
+        if arg in {"-cut", "-trun", "-show", "-purge"}:
             skip_next = arg == "-cut"
             continue
         if arg.startswith("-") or arg.isdigit():
             continue
         return arg
     return ""
+
+
+def log_entries(log_dir: Path) -> list[dict]:
+    """Every file in ``log_dir`` with its size and mtime (sorted by name)."""
+    import datetime
+
+    entries: list[dict] = []
+    try:
+        paths = sorted(log_dir.iterdir())
+    except OSError:
+        return entries
+    for path in paths:
+        try:
+            if not path.is_file():
+                continue
+            stat = path.stat()
+        except OSError:
+            continue
+        entries.append(
+            {
+                "name": path.name,
+                "size": stat.st_size,
+                "modified": datetime.datetime.fromtimestamp(stat.st_mtime).strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                ),
+            }
+        )
+    return entries
+
+
+def render_log_list(entries: list[dict], log_dir: Path) -> str:
+    """Rich Markdown table of the log files (name, size, modified)."""
+    from timerbot.infrastructure.systeminfo import human_bytes
+
+    total = sum(entry["size"] for entry in entries)
+    lines = [
+        "**📁 Log files**",
+        "",
+        f"`{log_dir}` · {len(entries)} file · total `{human_bytes(total)}`",
+        "",
+    ]
+    if not entries:
+        lines.append("_(kosong)_")
+        return "\n".join(lines)
+    lines += ["| File | Ukuran | Diubah |", "|:---|:---|:---|"]
+    for entry in entries:
+        lines.append(
+            f"| `{entry['name']}` | `{human_bytes(entry['size'])}` | "
+            f"`{entry['modified']}` |"
+        )
+    lines.append(f"| **Total** | **`{human_bytes(total)}`** | |")
+    return "\n".join(lines)
+
+
+async def _show_logs(update: Update, context: ContextTypes.DEFAULT_TYPE, settings: Any) -> None:
+    """``/log -show`` — list the files in logs/ with readable sizes (rich)."""
+    from timerbot.infrastructure.telegram.rich import send_rich
+
+    message = update.effective_message
+    if message is None:
+        return
+    entries = await asyncio.to_thread(log_entries, settings.log_dir)
+    markdown = render_log_list(entries, settings.log_dir)
+    ok, _detail = await send_rich(context, message.chat.id, markdown=markdown)
+    if not ok:
+        await message.reply_text(markdown)
+
+
+async def _purge_logs(update: Update, context: ContextTypes.DEFAULT_TYPE, settings: Any) -> None:
+    """``/log -purge`` — delete every file in logs/ (rich report).
+
+    The rotating handler keeps an open file descriptor, so the active log file
+    is truncated instead of unlinked: deleting it would make the bot keep
+    logging into an unlinked inode and the file would never reappear on disk.
+    Rotated backups are unlinked normally.
+    """
+    from timerbot.infrastructure.systeminfo import human_bytes
+    from timerbot.infrastructure.telegram.rich import send_rich
+
+    message = update.effective_message
+    if message is None:
+        return
+
+    def _purge() -> dict:
+        removed: list[tuple[str, int]] = []
+        kept: list[tuple[str, int]] = []
+        active = settings.log_file.resolve()
+        try:
+            paths = sorted(settings.log_dir.iterdir())
+        except OSError as exc:
+            return {"error": str(exc), "removed": [], "kept": []}
+        for path in paths:
+            if not path.is_file():
+                continue
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            try:
+                if path.resolve() == active:
+                    # Truncate the live log file so the handler keeps writing.
+                    with path.open("wb"):
+                        pass
+                    kept.append((path.name, size))
+                else:
+                    path.unlink()
+                    removed.append((path.name, size))
+            except OSError:
+                kept.append((path.name, size))
+        return {"removed": removed, "kept": kept, "error": None}
+
+    result = await asyncio.to_thread(_purge)
+    if result.get("error"):
+        await _reply(update, f"Failed to purge logs: {result['error']}")
+        return
+    removed = result["removed"]
+    kept = result["kept"]
+    lines = ["**🧹 Logs purged**", ""]
+    lines.append(f"Terhapus: `{len(removed)}` file · `{human_bytes(sum(s for _, s in removed))}`")
+    lines.append(f"Dikosongkan: `{len(kept)}` file (log aktif tetap ditulis)")
+    if removed:
+        lines += ["", "| File dihapus | Ukuran |", "|:---|:---|"]
+        for name, size in removed[:50]:
+            lines.append(f"| `{name}` | `{human_bytes(size)}` |")
+        if len(removed) > 50:
+            lines.append(f"| _(+{len(removed) - 50} lagi)_ | |")
+    markdown = "\n".join(lines)
+    ok, _detail = await send_rich(context, message.chat.id, markdown=markdown)
+    if not ok:
+        await message.reply_text(markdown)
 
 
 # --------------------------------------------------------------------- /bash

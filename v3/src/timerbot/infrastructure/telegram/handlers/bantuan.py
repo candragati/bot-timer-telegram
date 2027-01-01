@@ -104,6 +104,7 @@ Prompt ASL 10 menit (dengan ban timer) jalan otomatis saat member baru join bila
 | Perintah | Fungsi |
 |:---|:---|
 | `/log` · `/log -cut N` · `/log -trun [file]` | Kirim log / potong log / kosongkan file log |
+| `/log -show` · `/log -purge` | Daftar file log + ukuran (rich) / hapus semua file log |
 | `/eval <python>` | Evaluasi Python di proses bot |
 | `/bash <perintah>` | Jalankan shell command (live rich edit, output di-stream) |
 | `/restart_pull` | Git pull branch aktif lalu restart (PM2 kalau `PM2_PROCESS_NAME` diset) |

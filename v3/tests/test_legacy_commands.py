@@ -359,6 +359,18 @@ class YoutubeCardTests(unittest.TestCase):
         self.assertIsNone(youtube.parse_callback("yt|other|abc|mp3"))
         self.assertIsNone(youtube.parse_callback("yt|audio||mp3"))
 
+    def test_caption_never_leaves_an_open_entity_when_truncated(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        caption = youtube.build_caption(
+            title="A" * 1200, channel="C" * 300, upload_date="2025-01-01",
+            duration=10, view_count=1, filesize=100, height=480,
+        )
+        self.assertLessEqual(len(caption), 1024)
+        self.assertEqual(caption.count("**"), 2)  # bold title closed
+        self.assertTrue(caption.startswith("🎬 **"))
+        self.assertIn("**", caption.splitlines()[0][-3:])
+
     def test_formatters(self) -> None:
         from timerbot.infrastructure.integrations import youtube
 

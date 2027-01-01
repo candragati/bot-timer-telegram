@@ -226,6 +226,7 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     parsed = urlparse(url)
     if "youtube.com" not in (parsed.hostname or "") and "youtu.be" not in (parsed.hostname or ""):
         return
+    logger.info("/cyt start url=%s chat=%s user=%s", url, message.chat.id, _user_id(update))
     api_key = settings.youtube_api_key
     if api_key:
         api_url = f"https://qiospay.site/download/ytdl?apikey={api_key}&url={url}"
@@ -248,6 +249,11 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _ytdlp_download(update, context, url)
 
 
+def _user_id(update: Update) -> int | None:
+    user = getattr(update, "effective_user", None)
+    return getattr(user, "id", None)
+
+
 async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, url: str) -> None:
     """Download a YouTube video with yt-dlp, send it with the metadata card."""
     from timerbot.infrastructure.integrations import youtube
@@ -257,8 +263,9 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
     if message is None:
         return
     if not youtube.available():
+        logger.warning("/cyt: yt-dlp is not installed")
         await message.reply_text(
-            "yt-dlp belum terpasang. Jalankan `pip install yt-dlp` di server bot."
+            "yt-dlp belum terpasang. Jalankan `/bash pip install yt-dlp` di server bot."
         )
         return
     status = await message.reply_text("⏳ Mengunduh video...")
@@ -269,6 +276,7 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
             youtube.download_sync, url, out_dir=out_dir
         )
         if not download.ok or download.path is None:
+            logger.warning("/cyt download failed url=%s error=%s", url, download.error)
             await status.edit_text(f"❌ Gagal mengunduh: {download.error or 'unknown'}")
             return
         video_id = download.video_id or info.video_id
@@ -291,6 +299,10 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
         markup = youtube.build_keyboard(video_id, watch, user.id if user else None) if video_id else None
         await _send_youtube_media(
             context, message, download.path, caption, markup, thumbnail, duration=download.duration
+        )
+        logger.info(
+            "/cyt ok url=%s id=%s size=%s thumb=%s",
+            url, video_id or "-", download.filesize, bool(thumbnail),
         )
     try:
         await status.delete()
@@ -323,8 +335,6 @@ async def _send_youtube_media(
     performer: str = "",
 ) -> None:
     """Upload the downloaded file with the card (video or audio variant)."""
-    import json as _json
-
     from telegram import InputFile
 
     handle = await asyncio.to_thread(path.open, "rb")
@@ -339,7 +349,7 @@ async def _send_youtube_media(
         if duration:
             kwargs["duration"] = int(duration)
         if markup:
-            kwargs["reply_markup"] = _json.dumps(markup)
+            kwargs["reply_markup"] = _markup_object(markup)
         if thumb_handle is not None:
             kwargs["thumbnail"] = InputFile(thumb_handle, filename=thumbnail.name)
         if audio:
@@ -356,6 +366,24 @@ async def _send_youtube_media(
         await asyncio.to_thread(handle.close)
         if thumb_handle is not None:
             await asyncio.to_thread(thumb_handle.close)
+
+
+def _markup_object(markup: dict):
+    """Real ``InlineKeyboardMarkup`` for PTB (a JSON string is not typed)."""
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=button.get("text", ""),
+                url=button.get("url"),
+                callback_data=button.get("callback_data"),
+            )
+            for button in row
+        ]
+        for row in markup.get("inline_keyboard", [])
+    ]
+    return InlineKeyboardMarkup(rows)
 
 
 async def yt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
