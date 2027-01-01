@@ -52,6 +52,26 @@ class Pm2RestartHelperTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0], ("pm2", "restart", "timerbot31"))
         self.assertEqual(output, "restarted")
 
+    async def test_accepted_restart_output_overrides_non_zero_exit(self) -> None:
+        """PM2 exits non-zero when the caller is the app it restarts."""
+        settings = load_settings(
+            {"TOKEN": "1:T", "PM2_PROCESS_NAME": "timerbot31"},
+            env_file=Path("/nonexistent"),
+        )
+        output = (
+            "Use --update-env to update environment variables\n"
+            "[PM2][WARN] ...\n"
+            "[PM2] Applying action restartProcessId on app [timerbot31](ids: [ 0 ])"
+        )
+
+        async def fake_exec(*args, **kwargs):
+            return FakeProcess(1, output.encode())
+
+        with patch.object(admin.asyncio, "create_subprocess_exec", side_effect=fake_exec):
+            ok, text = await admin.pm2_restart(settings)
+        self.assertTrue(ok)
+        self.assertIn("restartProcessId", text)
+
     async def test_non_zero_exit_is_failure(self) -> None:
         settings = load_settings(
             {"TOKEN": "1:T", "PM2_PROCESS_NAME": "timerbot31"},

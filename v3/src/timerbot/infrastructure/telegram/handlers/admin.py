@@ -299,13 +299,33 @@ async def current_branch(cwd: Path) -> str:
 #: first when the bot itself is the PM2 app being restarted).
 PM2_TIMEOUT = 10.0
 
+#: Output fragments pm2 prints once it has accepted the restart. Its CLI often
+#: exits non-zero when the caller IS the app being restarted (the "wait until
+#: online" step cannot be satisfied by a process that was just killed, and the
+#: env mismatch warning adds noise), so the accepted-action marker decides.
+PM2_ACCEPTED_MARKERS = (
+    "restartProcessId",
+    "Applying action",
+    "restarted",
+    "✓",
+)
+
+
+def _pm2_accepted(returncode: int, output: str) -> bool:
+    """True when pm2 accepted the restart, regardless of the CLI exit code."""
+    if returncode == 0:
+        return True
+    return any(marker in output for marker in PM2_ACCEPTED_MARKERS)
+
 
 async def pm2_restart(settings: Any) -> tuple[bool, str]:
     """Restart ``PM2_PROCESS_NAME`` through the PM2 CLI.
 
     Returns ``(ok, output)``. ``ok`` is ``False`` when ``PM2_PROCESS_NAME`` is
-    unset or the CLI cannot be started; a timeout is reported as ``ok`` because
-    a successful ``pm2 restart`` often kills the caller before its output ends.
+    unset or the CLI cannot be started. A success is reported when either the
+    CLI exits 0, its output shows the restart was accepted (see
+    :data:`PM2_ACCEPTED_MARKERS`), or the wait timed out because this process
+    was killed mid-restart.
     """
     name = getattr(settings, "pm2_process_name", None)
     if not name:
@@ -323,7 +343,8 @@ async def pm2_restart(settings: Any) -> tuple[bool, str]:
         stdout, _ = await asyncio.wait_for(process.communicate(), timeout=PM2_TIMEOUT)
     except (TimeoutError, asyncio.TimeoutError):
         return True, "pm2 restart masih berjalan (proses ini ikut direstart)"
-    return (process.returncode or 0) == 0, stdout.decode(errors="replace").strip()
+    output = stdout.decode(errors="replace").strip()
+    return _pm2_accepted(process.returncode or 0, output), output
 
 
 def _branch_line(active: str, target: str | None = None) -> str:
