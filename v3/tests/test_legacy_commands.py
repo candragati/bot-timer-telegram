@@ -119,6 +119,29 @@ class LegacyCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("https://www.instagram.com/p/abc/", cap)
         self.assertIn("@someone (Some One)", cap)
 
+    async def test_cm_reply_without_args_uses_replied_link(self) -> None:
+        client = FakeLegacyClient(
+            get=FakeResponse({
+                "success": True,
+                "username": "someone",
+                "caption": "cap",
+                "media": [{"url": "https://cdn.test/1.jpg"}],
+            })
+        )
+        self.with_client(client, api_socmed_base="http://api.test")
+        update, context = self.invoke("/cm", [])
+        update.effective_message.reply_to_message = FakeMessage(
+            "cek ini https://www.instagram.com/p/abc/",
+            update.effective_chat,
+            update.effective_user,
+        )
+        await legacy.cm(update, context)
+        self.assertEqual(
+            client.calls[0][1],
+            "http://api.test/api/ig?url=https%3A%2F%2Fwww.instagram.com%2Fp%2Fabc%2F",
+        )
+        self.assertTrue(any(name == "send_media_group" for name, _a, _k in self.h.bot.calls))
+
     async def test_cm_reports_api_failure(self) -> None:
         client = FakeLegacyClient(get=FakeResponse({"success": False, "msg": "gagal total"}))
         self.with_client(client, api_socmed_base="http://api.test")

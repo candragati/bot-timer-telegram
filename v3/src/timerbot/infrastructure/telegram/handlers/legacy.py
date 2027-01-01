@@ -187,6 +187,9 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if message is None or chat is None:
         return
     url = _first_url(message)
+    if not url and message.reply_to_message is not None:
+        # ``/cm`` as a reply with no args: take the link from the replied-to message.
+        url = _first_url(message.reply_to_message)
     if not url:
         await message.reply_text("pakai: /cm <link sosmed> (Instagram/TikTok/Facebook/Twitter/Reddit)")
         return

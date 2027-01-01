@@ -154,7 +154,7 @@ timers. `/agenda` shows ids so members can copy the id they want to remove.
 | ASL | `/lupaUmur`, `/setUmur <umur>` |
 | Misc | `/berita [id\|en] [kata kunci]`, `/cor <provinsi\|sub\|unsub>`, `/corstat <provinsi>`, `/status`, `/spam` (reply) |
 | Admin (SUDO) | `/log [name]`, `/log -cut N [name]`, `/log -show` (rich file list + sizes), `/log -purge`, `/log -trun [name]`, `/bash <cmd>` (live rich edit, throttled), `/eval <python>`, `/restart`, `/restart_pull` |
-| Legacy (opt-in) | `/cm <link>` (Instagram/TikTok/Facebook/X/Reddit via the socmed Worker; sends `⏳ processing…`, edits it on error, deletes it after the media), `/cyt` (video card + format buttons), `/usmedia`, `/umedia`, `/itungin` |
+| Legacy (opt-in) | `/cm <link>` or `/cm` as a reply to a message containing the link (Instagram/TikTok/Facebook/X/Reddit via the socmed Worker; sends `⏳ processing…`, edits it on error, deletes it after the media), `/cyt` (video card + format buttons), `/usmedia`, `/umedia`, `/itungin` |
 
 Automatic behaviour (message handler groups, unchanged from master):
 new members get the ASL prompt (group 0), mentions/replies to AFK members are
