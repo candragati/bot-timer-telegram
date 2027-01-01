@@ -1,4 +1,4 @@
-"""Tests for ``/status`` (host + process telemetry, rich message output)."""
+"""Tests for ``/status``: Python-process report first (pm2-list style), host after."""
 from __future__ import annotations
 
 import unittest
@@ -24,6 +24,8 @@ FULL_INFO = {
     "process_uptime": 3 * 3600 + 180,
     "process_rss": 120 * 1024**2,
     "process_threads": 14,
+    "process_user": "candragati",
+    "process_started_at": 1767225600.0,
     "process_memory": {
         "rss": 120 * 1024**2,
         "peak": 180 * 1024**2,
@@ -35,38 +37,71 @@ FULL_INFO = {
     },
     "process_cpu_seconds": 360.0,
     "process_cpu_percent": 2.8,
+    "process_cpu_percent_now": 0.0,
     "python": "3.10.22",
     "sqlite": "3.51.0",
     "disk": {"total": 20 * 1024**3, "used": 15 * 1024**3, "free": 5 * 1024**3},
     "db_size": 10 * 1024**2,
     "pid": 4321,
     "pm2_process": "timerbot31",
+    "pm2": {
+        "pm2_id": 0,
+        "pm2_name": "timerbot31",
+        "pm2_status": "online",
+        "pm2_restarts": 90,
+        "pm2_uptime": 1767225600 * 1000 + 1380 * 1000,
+        "pm2_exec_mode": "fork",
+        "pm2_watching": False,
+        "pm2_memory": 114 * 1024**2,
+        "pm2_cpu": 0,
+        "pm2_user": "candragati",
+    },
 }
 
 
 class StatusRenderTests(unittest.TestCase):
+    def test_process_section_comes_before_host_section(self) -> None:
+        markdown = status.render_status(FULL_INFO)
+        proc_at = markdown.index("**🐍 Proses Python bot**")
+        mem_at = markdown.index("**🧠 Memori proses (rinci)**")
+        host_at = markdown.index("**📈 Host (sekunder)**")
+        self.assertLess(proc_at, mem_at)
+        self.assertLess(mem_at, host_at)
+
+    def test_process_table_mirrors_pm2_list_columns(self) -> None:
+        markdown = status.render_status(FULL_INFO)
+        proc = markdown.split("**🧠 Memori proses (rinci)**")[0]
+        self.assertIn("id · nama", proc)
+        self.assertIn("`0` · `timerbot31`", proc)
+        self.assertIn("`online`", proc)  # status
+        self.assertIn("`4321`", proc)  # pid
+        self.assertIn("uptime proses", proc)
+        self.assertIn("`3h`", proc)  # pm2-style short uptime
+        self.assertIn("3 jam 3 menit", proc)
+        self.assertIn("restarts ↺", proc)
+        self.assertIn("`90`", proc)
+        self.assertIn("`0%` (saat ini) · `2.8%` rata-rata", proc)  # cpu
+        self.assertIn("`120 MB`", proc)  # RSS
+        self.assertIn("pm2: `114 MB`", proc)  # pm2 memory
+        self.assertIn("`candragati` · `fork`", proc)  # user · mode
+        self.assertIn("`disabled`", proc)  # watching
+        self.assertIn("14", proc)  # threads
+        self.assertIn("3.10.22", proc)  # python
+
     def test_full_report_contains_every_section_and_metric(self) -> None:
         markdown = status.render_status(FULL_INFO)
         for heading in (
-            "**⏱ Uptime**", "**🧠 Memori proses", "**📈 Memori host**",
-            "**⚙️ CPU**", "**💾 Disk**", "**🖥 Sistem**",
+            "**🐍 Proses Python bot**", "**🧠 Memori proses (rinci)**", "**📈 Host (sekunder)**",
         ):
             self.assertIn(heading, markdown)
-        self.assertIn("3 jam 3 menit", markdown)  # process uptime
-        self.assertIn("12 hari 3 jam", markdown)  # host uptime
-        self.assertIn("120 MB", markdown)  # RSS
+        self.assertIn("12 hari 3 jam", markdown)  # host uptime (secondary)
         self.assertIn("180 MB", markdown)  # peak RSS
         self.assertIn("400 MB", markdown)  # VmSize
-        self.assertIn("37.5%", markdown)  # used host memory 3/8 GiB
-        self.assertIn("50.0%", markdown)  # swap 1 of 2 GiB used
-        self.assertIn("0.50 · 0.25 · 0.10", markdown)  # load average
+        self.assertIn("37.5%", markdown)  # used host memory
+        self.assertIn("50.0%", markdown)  # swap
+        self.assertIn("0.50 · 0.25 · 0.10", markdown)  # load
         self.assertIn("AMD EPYC 7B13", markdown)
-        self.assertIn("2.8%", markdown)  # CPU percent
-        self.assertIn("0.7%", markdown)  # CPU percent of total cores
         self.assertIn("10 MB", markdown)  # db size
-        self.assertIn("`timerbot31`", markdown)  # pm2 name
-        self.assertIn("3.10.22", markdown)
-        self.assertIn("4321", markdown)  # pid
 
     def test_tables_are_well_formed_for_rich_markdown(self) -> None:
         markdown = status.render_status(FULL_INFO)
@@ -84,7 +119,7 @@ class StatusRenderTests(unittest.TestCase):
                 start, current = None, []
         if current:
             blocks.append((start or 0, current))
-        self.assertGreaterEqual(len(blocks), 6)
+        self.assertGreaterEqual(len(blocks), 3)
         for start_index, block in blocks:
             self.assertEqual(lines[start_index - 1].strip(), "", block[0])
             self.assertRegex(block[1], r"^\|(:-+:?\|)+$")
@@ -93,16 +128,24 @@ class StatusRenderTests(unittest.TestCase):
                 self.assertEqual(row.count("|"), columns, row)
 
     def test_missing_metrics_degrade_gracefully(self) -> None:
-        markdown = status.render_status({"hostname": "x"})
-        self.assertIn("—", markdown)  # load average unknown
-        self.assertIn("tidak tersedia", markdown)  # disk unknown
+        markdown = status.render_status({"hostname": "x", "pid": 1})
+        self.assertIn("—", markdown)
         self.assertNotIn("None", markdown)
+        self.assertIn("pm2 | tidak terdeteksi", markdown)
 
-    def test_pm2_row_only_when_configured(self) -> None:
-        without = dict(FULL_INFO)
-        without.pop("pm2_process")
-        self.assertNotIn("| PM2 |", status.render_status(without))
-        self.assertIn("| PM2 |", status.render_status(FULL_INFO))
+    def test_pm2_absent_is_stated_not_crashed(self) -> None:
+        info = dict(FULL_INFO)
+        info.pop("pm2")
+        markdown = status.render_status(info)
+        self.assertIn("tidak terdeteksi", markdown)
+
+    def test_pm2_uptime_accepts_epoch_ms_and_seconds(self) -> None:
+        self.assertAlmostEqual(
+            systeminfo.pm2_uptime_seconds(1_767_225_600_000, now_ts=1_767_225_600 + 23 * 60),
+            23 * 60,
+            delta=1,
+        )
+        self.assertEqual(systeminfo.pm2_uptime_seconds(95, now_ts=0), 95)
 
 
 class HumanFormatTests(unittest.TestCase):
@@ -120,14 +163,45 @@ class HumanFormatTests(unittest.TestCase):
         self.assertEqual(systeminfo.human_duration(90061), "1 hari 1 jam 1 menit")
         self.assertEqual(systeminfo.human_duration(None), "—")
 
-    def test_collect_returns_real_numbers(self) -> None:
+    def test_short_uptime_pm2_style(self) -> None:
+        self.assertEqual(status._short_uptime(95), "95s")
+        self.assertEqual(status._short_uptime(23 * 60), "23m")
+        self.assertEqual(status._short_uptime(2 * 3600), "2h")
+        self.assertEqual(status._short_uptime(3 * 86400), "3d")
+        self.assertEqual(status._short_uptime(None), "—")
+
+    def test_collect_returns_real_process_numbers(self) -> None:
         from pathlib import Path
 
-        info = systeminfo.collect(Path("."), None)
+        info = systeminfo.collect(Path("."), None, include_pm2=False)
         self.assertGreater(info["cpu_count"], 0)
         self.assertGreater(info["mem_total"], 0)
-        self.assertGreaterEqual(info["process_rss"], 0)
+        self.assertGreater(info["process_rss"], 0)
         self.assertGreater(info["system_uptime"], 0)
+        self.assertGreater(info["process_uptime"], 0)
+        self.assertNotIn("pm2", info)
+
+    def test_pm2_facts_flatten_jlist_entry(self) -> None:
+        entry = {
+            "pm_id": 0, "name": "timerbot31",
+            "pm2_env": {
+                "status": "online", "restart_time": 90, "pm_uptime": 1767225600000,
+                "exec_mode": "fork", "watch": False, "username": "candragati",
+            },
+            "monit": {"memory": 80 * 1024 * 1024, "cpu": 1},
+        }
+        facts = systeminfo.pm2_facts(entry)
+        self.assertEqual(facts["pm2_name"], "timerbot31")
+        self.assertEqual(facts["pm2_status"], "online")
+        self.assertEqual(facts["pm2_restarts"], 90)
+        self.assertEqual(facts["pm2_memory"], 80 * 1024 * 1024)
+        self.assertEqual(facts["pm2_user"], "candragati")
+
+    def test_pm2_entry_matches_by_name(self) -> None:
+        entries = [{"name": "other"}, {"name": "timerbot31", "pm_id": 0}]
+        self.assertEqual(systeminfo.pm2_entry(entries, "timerbot31")["name"], "timerbot31")
+        self.assertIsNone(systeminfo.pm2_entry(entries, "missing"))
+        self.assertEqual(systeminfo.pm2_entry(entries, None)["name"], "other")
 
 
 class StatusCommandTests(unittest.IsolatedAsyncioTestCase):
@@ -137,7 +211,7 @@ class StatusCommandTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         await self.h.stop()
 
-    async def _run(self) -> tuple[list[dict], object]:
+    async def test_status_uses_rich_message_with_process_first(self) -> None:
         posted: list[dict] = []
 
         class FakeResponse:
@@ -159,18 +233,13 @@ class StatusCommandTests(unittest.IsolatedAsyncioTestCase):
         with patch(
             "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
             return_value=FakeClient(),
-        ):
+        ), patch.object(systeminfo, "pm2_query", return_value=[]):
             await status.status(update, context)
-        return posted, update.effective_message
-
-    async def test_status_uses_rich_message_with_markdown_tables(self) -> None:
-        posted, _message = await self._run()
         self.assertEqual(len(posted), 1)
         markdown = posted[0]["rich_message"]["markdown"]
-        self.assertIn("**📊 Status bot & sistem**", markdown)
-        self.assertIn("Memori proses", markdown)
-        self.assertIn("RSS (sekarang)", markdown)
-        self.assertIn("| Metrik |", markdown)
+        self.assertTrue(markdown.startswith("**🐍 Proses Python bot**"))
+        self.assertIn("id · nama", markdown)
+        self.assertIn("Memori proses (rinci)", markdown)
 
     async def test_status_falls_back_to_plain_reply_when_rich_rejected(self) -> None:
         update, context = self.h.invoke("/status")
@@ -192,11 +261,11 @@ class StatusCommandTests(unittest.IsolatedAsyncioTestCase):
         with patch(
             "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
             return_value=FakeClient(),
-        ):
+        ), patch.object(systeminfo, "pm2_query", return_value=[]):
             await status.status(update, context)
         message = update.effective_message
         self.assertEqual(len(message.replies), 1)
-        self.assertIn("Status bot & sistem", message.replies[0])
+        self.assertIn("Proses Python bot", message.replies[0])
 
 
 if __name__ == "__main__":

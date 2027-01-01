@@ -1,10 +1,10 @@
-"""``/status`` — host + process report as a Bot API 10.1 rich message.
+"""``/status`` — Python process report (pm2-list style) as a Bot API 10.1 rich message.
 
-Groups every fact into Markdown tables (same layout rules as the help
-commands: blank line before a table, compact ``|:---|`` separator, no raw
-``|`` inside a cell). Values come from :mod:`timerbot.infrastructure.systeminfo`
-(``/proc`` on Linux, stdlib fallbacks elsewhere); the collection runs in a
-worker thread so a slow filesystem cannot stall polling.
+The Python process comes FIRST (pid, uptime, restarts, CPU, RSS, user, mode —
+the columns ``pm2 list`` shows, plus /proc detail). Host facts (system uptime,
+host memory, load, disk, OS) follow as secondary tables. Same layout rules as
+the help commands: blank line before a table, compact ``|:---|`` separator, no
+raw ``|`` inside a cell. Collection runs in a worker thread.
 """
 from __future__ import annotations
 
@@ -32,6 +32,79 @@ def _memory_row(label: str, value: Any, total: Any, *, suffix: str = "") -> str:
     return f"| {label} | `{systeminfo.human_bytes(value)}`{pct}{suffix} |"
 
 
+def _short_uptime(seconds: float | None) -> str:
+    """pm2 style short uptime, matching ``pm2 list`` output.
+
+    ``pm2 list`` prints seconds below two minutes (screenshot: ``95s``), then
+    the single largest unit: ``23m``, ``2h``, ``3d``.
+    """
+    if not seconds:
+        return "—"
+    seconds = int(seconds)
+    if seconds < 120:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h"
+    return f"{seconds // 86400}d"
+
+
+def _pm2_uptime_seconds(pm2: dict[str, Any], now_ts: float | None = None) -> float | None:
+    """PM2 stores ``pm_uptime`` as an epoch-ms start time on some versions."""
+    return systeminfo.pm2_uptime_seconds(pm2.get("pm2_uptime"), now_ts)
+
+
+def _proc_rows(info: dict[str, Any]) -> list[str]:
+    """Columns mirroring ``pm2 list`` for this Python process."""
+    pm2 = info.get("pm2") or {}
+    rows: list[str] = []
+    name = pm2.get("pm2_name") or info.get("pm2_process") or "—"
+    ident = pm2.get("pm2_id")
+    rows.append(f"| id · nama | `{ident if ident is not None else '—'}` · `{name}` |")
+    if pm2.get("pm2_status"):
+        rows.append(f"| status (pm2) | `{pm2['pm2_status']}` |")
+    rows.append(f"| pid | `{info.get('pid', '—')}` |")
+    proc_uptime = info.get("process_uptime")
+    rows.append(
+        f"| uptime proses | `{_short_uptime(proc_uptime)}` "
+        f"(_{systeminfo.human_duration(proc_uptime)}_) |"
+    )
+    pm2_uptime = _pm2_uptime_seconds(pm2) if pm2 else None
+    if pm2_uptime is not None:
+        rows.append(
+            f"| uptime pm2 | `{_short_uptime(pm2_uptime)}` "
+            f"(_{systeminfo.human_duration(pm2_uptime)}_) |"
+        )
+    if pm2.get("pm2_restarts") is not None:
+        rows.append(f"| restarts ↺ | `{pm2['pm2_restarts']}` |")
+    cpu_now = info.get("process_cpu_percent_now")
+    cpu_avg = info.get("process_cpu_percent")
+    cpu_text = (
+        f"`{cpu_now:.0f}%` (saat ini) · `{cpu_avg:.1f}%` rata-rata"
+        if cpu_now is not None and cpu_avg is not None
+        else "—"
+    )
+    rows.append(f"| cpu | {cpu_text} |")
+    rss = (info.get("process_memory") or {}).get("rss") or info.get("process_rss")
+    mem_text = f"`{systeminfo.human_bytes(rss)}`"
+    if pm2.get("pm2_memory") is not None:
+        mem_text += f" · pm2: `{systeminfo.human_bytes(pm2['pm2_memory'])}`"
+    rows.append(f"| mem (RSS) | {mem_text} |")
+    rows.append(f"| user · mode | `{info.get('process_user', '—')}` · `{pm2.get('pm2_exec_mode', '—')}` |")
+    if pm2.get("pm2_watching") is not None:
+        watching = "enabled" if pm2["pm2_watching"] else "disabled"
+        rows.append(f"| watching | `{watching}` |")
+    rows.append(f"| thread | `{info.get('process_threads') or 0}` |")
+    python_version = info.get("python") or "unknown"
+    rows.append(f"| python · SQLite | `{python_version}` · `{info.get('sqlite', 'unknown')}` |")
+    started = info.get("process_started_at")
+    if started:
+        started_text = datetime.datetime.fromtimestamp(started).strftime("%Y-%m-%d %H:%M:%S")
+        rows.append(f"| mulai | `{started_text}` |")
+    return rows
+
+
 def _proc_mem_rows(info: dict[str, Any]) -> list[str]:
     proc = info.get("process_memory") or {}
     rows = [
@@ -43,49 +116,42 @@ def _proc_mem_rows(info: dict[str, Any]) -> list[str]:
         rows.append(_memory_row("Anon (heap/stack)", proc.get("anon"), None))
     if proc.get("file") is not None:
         rows.append(_memory_row("File pages", proc.get("file"), None))
-    if proc.get("shmem") is not None:
-        rows.append(_memory_row("Shared mem", proc.get("shmem"), None))
     if proc.get("data") is not None:
         rows.append(_memory_row("Data segment", proc.get("data"), None))
     return rows
 
 
-def render_status(info: dict[str, Any], *, uptime_seconds: float | None = None) -> str:
+def render_status(info: dict[str, Any]) -> str:
     """Build the ``/status`` Markdown from a :func:`systeminfo.collect` dict."""
     load = info.get("load")
     load_text = " · ".join(f"{value:.2f}" for value in load) if load else "—"
-    threads = info.get("process_threads") or 0
     cpu_seconds = info.get("process_cpu_seconds") or 0.0
-    cpu_percent = info.get("process_cpu_percent") or 0.0
-    cpu_percent_now = info.get("process_cpu_percent_now")
     cpu_cores = info.get("cpu_count") or 0
-    cpu_pct_total = (cpu_percent / cpu_cores) if cpu_cores else 0.0
-    cpu_now_total = ((cpu_percent_now or 0.0) / cpu_cores) if cpu_cores else 0.0
-    python_version = info.get("python") or "unknown"
-    sqlite_version = info.get("sqlite") or "unknown"
-    pid_text = info.get("pid") if info.get("pid") is not None else "—"
+    proc_uptime = info.get("process_uptime")
+    pm2 = info.get("pm2") or {}
 
-    lines: list[str] = [
-        "**📊 Status bot & sistem**",
+    head = [
+        "**🐍 Proses Python bot**",
         "",
         f"`{info.get('hostname', 'unknown')}` · bot v{__version__} · "
-        f"online sejak {systeminfo.human_duration(info.get('process_uptime'))} yang lalu",
+        f"uptime `{systeminfo.human_duration(proc_uptime)}`",
         "",
-        "**⏱ Uptime**",
-        "",
-        "| Metrik | Nilai |",
+        "| Kolom | Nilai |",
         "|:---|:---|",
-        f"| Proses bot | `{systeminfo.human_duration(info.get('process_uptime'))}` |",
-        f"| Host | `{systeminfo.human_duration(info.get('system_uptime'))}` |",
-        f"| Python | `{python_version}` · SQLite `{sqlite_version}` |",
-        f"| PID | `{pid_text}` · {threads} thread |",
+    ]
+    head.extend(_proc_rows(info))
+    if not pm2:
+        head.append("| pm2 | tidak terdeteksi (`PM2_PROCESS_NAME` / `pm2 jlist`) |")
+
+    lines = head + [
         "",
-        "**🧠 Memori proses (seperti `pm2 show`)**",
+        "**🧠 Memori proses (rinci)**",
         "",
         "| Bagian | Nilai |",
         "|:---|:---|",
     ]
     lines.extend(_proc_mem_rows(info))
+    lines.append(f"| CPU time | `{cpu_seconds:.1f}` detik (user + kernel) |")
 
     mem_total = info.get("mem_total")
     mem_available = info.get("mem_available")
@@ -96,80 +162,47 @@ def render_status(info: dict[str, Any], *, uptime_seconds: float | None = None) 
     swap_free = info.get("swap_free") or 0
     lines += [
         "",
-        "**📈 Memori host**",
+        "**📈 Host (sekunder)**",
         "",
-        "| Bagian | Nilai |",
+        "| Metrik | Nilai |",
         "|:---|:---|",
-        _memory_row("Terpakai", mem_used, mem_total),
-        _memory_row("Tersedia", mem_available, mem_total),
-        _memory_row("Total", mem_total, None),
+        f"| Uptime host | `{systeminfo.human_duration(info.get('system_uptime'))}` |",
+        _memory_row("Memori terpakai", mem_used, mem_total),
+        _memory_row("Memori tersedia", mem_available, mem_total),
+        _memory_row("Total RAM", mem_total, None),
         _memory_row("Swap terpakai", max(0, swap_total - swap_free), swap_total or None),
-        "",
-        "**⚙️ CPU**",
-        "",
-        "| Metrik | Nilai |",
-        "|:---|:---|",
-        f"| Model | {info.get('cpu_model', 'unknown')} |",
-        f"| Core | `{cpu_cores}` |",
         f"| Load average | `{load_text}` (1 · 5 · 15 menit) |",
-        f"| CPU proses (saat ini) | `{cpu_percent_now:.1f}%` dari 1 core (`{cpu_now_total:.1f}%` total) |"
-        if cpu_percent_now is not None
-        else "| CPU proses (saat ini) | tidak tersedia |",
-        f"| CPU proses (rata-rata sejak start) | `{cpu_percent:.1f}%` dari 1 core (`{cpu_pct_total:.1f}%` total) |",
-        f"| CPU time | `{cpu_seconds:.1f}` detik (user + kernel) |",
-        "",
-        "**💾 Disk**",
-        "",
-        "| Metrik | Nilai |",
-        "|:---|:---|",
+        f"| CPU | {info.get('cpu_model', 'unknown')} · `{cpu_cores}` core |",
     ]
     disk = info.get("disk") or {}
     if disk:
         total = disk.get("total") or 0
         used = disk.get("used") or 0
+        pct = f"{used / total * 100:.1f}%" if total else "—"
         lines.append(
-            f"| Terpakai | `{systeminfo.human_bytes(used)}` · "
-            f"{used / total * 100:.1f}% dari `{systeminfo.human_bytes(total)}` |"
+            f"| Disk | `{systeminfo.human_bytes(used)}` · {pct} dari "
+            f"`{systeminfo.human_bytes(total)}` (sisa {systeminfo.human_bytes(disk.get('free'))}) |"
         )
-        lines.append(f"| Sisa | `{systeminfo.human_bytes(disk.get('free'))}` |")
-    else:
-        lines.append("| Disk | tidak tersedia |")
     if info.get("db_size") is not None:
         lines.append(f"| Ukuran database | `{systeminfo.human_bytes(info['db_size'])}` |")
-
     lines += [
+        f"| OS | {info.get('os', 'unknown')} · `{info.get('kernel', 'unknown')}` · "
+        f"`{info.get('arch', 'unknown')}` |",
         "",
-        "**🖥 Sistem**",
-        "",
-        "| Metrik | Nilai |",
-        "|:---|:---|",
-        f"| OS | {info.get('os', 'unknown')} |",
-        f"| Kernel | `{info.get('kernel', 'unknown')}` |",
-        f"| Arsitektur | `{info.get('arch', 'unknown')}` |",
-    ]
-    if info.get("pm2_process"):
-        lines.append(f"| PM2 | `{info['pm2_process']}` |")
-
-    lines += [
-        "",
-        "> statistik proses diambil dari `/proc/self` (Linux); angka hanya untuk proses bot ini",
+        "> angka proses berasal dari `/proc/self` (Linux) + `pm2 jlist`; kolom host hanya pelengkap",
     ]
     return "\n".join(lines)
 
 
 async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """``/status`` — uptime + full host/process spec report (rich message)."""
+    """``/status`` — Python process report first, host facts after (rich message)."""
     runtime = get_runtime(context)
     settings = runtime.settings
     message = update.effective_message
     if message is None:
         return
-    settings_payload = {
-        "base_dir": settings.base_dir,
-        "db_path": settings.db_path,
-    }
     info = await asyncio.to_thread(
-        systeminfo.collect, settings_payload["base_dir"], settings_payload["db_path"]
+        systeminfo.collect, settings.base_dir, settings.db_path, settings.pm2_process_name
     )
     info["pid"] = os.getpid()
     info["pm2_process"] = settings.pm2_process_name

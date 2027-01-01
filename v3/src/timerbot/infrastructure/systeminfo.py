@@ -7,6 +7,8 @@ cheap; handlers call :func:`collect` through ``asyncio.to_thread``.
 """
 from __future__ import annotations
 
+import datetime
+import json
 import os
 import platform
 import shutil
@@ -169,6 +171,110 @@ def sample_cpu_percent(interval: float = 0.2) -> float:
     return max(0.0, (second - first) / interval * 100.0)
 
 
+def process_start_time() -> float | None:
+    """Epoch seconds when this process started (``/proc/self/stat`` + btime)."""
+    stat = _read_text("/proc/self/stat")
+    if ") " not in stat:
+        return None
+    rest = stat.rsplit(") ", 1)[1].split()
+    btime = None
+    for line in _read_text("/proc/stat").splitlines():
+        if line.startswith("btime "):
+            try:
+                btime = int(line.split()[1])
+            except (IndexError, ValueError):
+                btime = None
+            break
+    if btime is None:
+        return None
+    try:
+        ticks = int(rest[19])  # field 22
+        return btime + ticks / os.sysconf("SC_CLK_TCK")
+    except (IndexError, ValueError, OSError, AttributeError):
+        return None
+
+
+def pm2_query(async_timeout: float = 2.0) -> list[dict[str, Any]]:
+    """Best-effort ``pm2 jlist`` snapshot for the running bot (blocks ≤ ~2 s).
+
+    Returns the PM2 process dict matching ``PM2_PROCESS_NAME`` (or every entry
+    when no name is configured), or ``[]`` when pm2/pm2_home is unavailable.
+    Called from a worker thread only.
+    """
+    binary = os.environ.get("PM2_BIN") or "pm2"
+    if shutil.which(binary) is None:
+        return []
+    try:
+        import subprocess
+
+        completed = subprocess.run(
+            [binary, "jlist"], capture_output=True, timeout=async_timeout, check=False
+        )
+        if completed.returncode != 0:
+            return []
+        entries = json.loads(completed.stdout or b"[]")
+        return entries if isinstance(entries, list) else []
+    except Exception:  # pragma: no cover - pm2 daemon missing / timeout
+        return []
+
+
+def pm2_uptime_seconds(raw: Any, now_ts: float | None = None) -> float | None:
+    """Uptime from a ``pm2 jlist`` ``pm_uptime`` field.
+
+    Older PM2 stores an epoch-ms start timestamp there; newer versions store
+    seconds since start. Handle both.
+    """
+    if not isinstance(raw, (int, float)) or raw <= 0:
+        return None
+    now_ts = now_ts if now_ts is not None else datetime.datetime.now().timestamp()
+    if raw > 10**11:
+        return max(0.0, now_ts - raw / 1000.0)
+    return float(raw)
+
+
+def pm2_entry(entries: list[dict[str, Any]], name: str | None) -> dict[str, Any] | None:
+    """Pick the ``pm2 jlist`` entry for ``name`` (first entry when no name)."""
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if name and entry.get("name") == name:
+            return entry
+    if not name and entries and isinstance(entries[0], dict):
+        return entries[0]
+    return None
+
+
+def pm2_facts(entry: dict[str, Any] | None) -> dict[str, Any]:
+    """Flatten the parts of a ``pm2 jlist`` entry the status report shows."""
+    if not entry:
+        return {}
+    env = entry.get("pm2_env") or {}
+    mono = entry.get("monit") or {}
+    facts = {
+        "pm2_id": entry.get("pm_id"),
+        "pm2_name": entry.get("name"),
+        "pm2_status": env.get("status"),
+        "pm2_restarts": env.get("restart_time"),
+        "pm2_uptime": env.get("pm_uptime"),
+        "pm2_exec_mode": env.get("exec_mode"),
+        "pm2_watching": env.get("watch"),
+        "pm2_memory": mono.get("memory"),
+        "pm2_cpu": mono.get("cpu"),
+        "pm2_user": env.get("username"),
+    }
+    return {key: value for key, value in facts.items() if value is not None}
+
+
+def process_user() -> str:
+    """OS user running this process (``pm2 list`` shows the same column)."""
+    try:
+        import getpass
+
+        return getpass.getuser()
+    except Exception:  # pragma: no cover - no passwd entry in containers
+        return str(os.environ.get("USER") or "unknown")
+
+
 def process_threads() -> int:
     for line in _read_text("/proc/self/status").splitlines():
         if line.startswith("Threads:"):
@@ -204,8 +310,14 @@ def directory_size(path: Path) -> int:
         return 0
 
 
-def collect(base_dir: Path, db_path: Path | None = None) -> dict[str, Any]:
-    """Gather every host/process fact ``/status`` reports."""
+def collect(
+    base_dir: Path,
+    db_path: Path | None = None,
+    pm2_name: str | None = None,
+    *,
+    include_pm2: bool = True,
+) -> dict[str, Any]:
+    """Gather the Python process + host facts ``/status`` reports."""
     mem = meminfo()
     proc_mem = process_memory()
     proc_uptime = process_uptime()
@@ -231,12 +343,16 @@ def collect(base_dir: Path, db_path: Path | None = None) -> dict[str, Any]:
         "process_cpu_seconds": proc_cpu,
         "process_cpu_percent": process_cpu_percent(proc_cpu, proc_uptime),
         "process_cpu_percent_now": instant_cpu,
+        "process_started_at": process_start_time(),
+        "process_user": process_user(),
         "python": platform.python_version(),
         "sqlite": _sqlite_version(),
         "disk": disk_usage(base_dir),
     }
     if db_path is not None:
         info["db_size"] = directory_size(Path(db_path))
+    if include_pm2:
+        info["pm2"] = pm2_facts(pm2_entry(pm2_query(), pm2_name))
     return info
 
 

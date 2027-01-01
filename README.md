@@ -31,7 +31,7 @@ whole group-management feature set. It now lives in [`v3/`](v3/README.md) as a
 | New-member ASL | 10-minute ASL prompt with ban timer, age history validation, `/lupaUmur`, `/setUmur` |
 | Moderation | Spam heuristics with auto-ban, NSFW filter (optional `nudenet`), English-day enforcement with warnings and 24 h mute |
 | Group settings | `/setting en|asl|spam|nsfw <value>` (admins only) |
-| Misc | `/berita` Google News RSS, `/cor` `/corstat` COVID stats + charts and subscriptions, `/status` host/process telemetry, `/help*`, admin `/log` `/bash` `/eval` `/restart` `/restart_pull` |
+| Misc | `/berita` Google News RSS, `/cor` `/corstat` COVID stats + charts and subscriptions, `/status` process report (pm2 list style) + host metrics, `/help*`, admin `/log` `/bash` `/eval` `/restart` `/restart_pull` |
 
 ## Quick start
 
@@ -209,7 +209,7 @@ bot-timer-telegram/
     │           ├── jobs.py         timer-poll, timer-purge, corona-poll, daily-backup
     │           ├── compat.py       forward_origin helpers
     │           └── handlers/       thin presentation layer (17 modules)
-    └── tests/                      unittest suite (offline, 291 tests)
+    └── tests/                      unittest suite (offline, 297 tests)
 ```
 
 Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
@@ -220,7 +220,7 @@ runtime container and render the result.
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t . -v   # stdlib unittest (291 tests, offline)
+python -m unittest discover -s tests -t . -v   # stdlib unittest (297 tests, offline)
 python -m compileall -q src scripts            # syntax check
 python -m pyflakes src scripts tests           # lint
 # with dev extras (pip install -e ".[dev]"):
