@@ -128,14 +128,15 @@ v3/
 │           ├── jobs.py                timer-poll (1 s), timer-purge (03:00), corona-poll (5 min), daily-backup (18:00)
 │           ├── compat.py              forward_origin helpers (replace Message.forward_from)
 │           └── handlers/              thin presentation layer (17 modules)
-│               ├── __init__.py        register_handlers() — 41 commands + message groups 1-8
+│               ├── __init__.py        register_handlers() — 42 commands + message groups 1-8
 │               ├── timer.py           /start /set /repeat /hitung /agenda /hapus + prayer
-│               ├── admin.py           /log /eval /bash /restart_pull
+│               ├── admin.py           /log /eval /bash /restart /restart_pull
+│               ├── status.py          /status host+process telemetry (rich)
 │               ├── qotd.py, media.py, rekam.py, afk.py, me.py, reputasi.py, setting.py
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               └── legacy.py          opt-in: /cm /cyt /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (261 tests)
+└── tests/                             offline unittest suite (291 tests)
 ```
 
 ### Layers and dependency rule
@@ -414,7 +415,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **261 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **291 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -425,7 +426,7 @@ Coverage includes:
 | `test_timers.py` | `TimerService`: schedule, repeat guards (min interval, empty message, per-user limit), ownership-enforced cancel, cancel-all, agenda overdue logic, complete/reschedule |
 | `test_timer_delivery.py` | fake-bot delivery: plain message, repeating reschedule + second fire + `/hapus` stop, sholat template, ban, failed ban |
 | `test_commands_timer.py` | handler-level `/set`, `/repeat`, `/agenda`, `/hapus`, `/hapus all` flows through services to replies |
-| `test_registration.py` | offline `build_application`: 41 commands (38 legacy parity + `/repeat` + `/hapus` + `/restart`), handler groups 0–8, job names, runtime wiring, opt-in legacy commands |
+| `test_registration.py` | offline `build_application`: 42 commands (38 legacy parity + `/repeat` + `/hapus` + `/restart` + `/status`), handler groups 0–8, job names, runtime wiring, opt-in legacy commands |
 
 Also verified manually: ReportLab PDF build, Quart `GET /` with the template,
 script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.

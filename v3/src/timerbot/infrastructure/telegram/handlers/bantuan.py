@@ -96,6 +96,7 @@ Prompt ASL 10 menit (dengan ban timer) jalan otomatis saat member baru join bila
 | `/cor sub <provinsi>` | Subscribe laporan berkala |
 | `/cor unsub <provinsi>` | Berhenti subscribe |
 | `/corstat <provinsi>` | Grafik riwayat |
+| `/status` | Uptime proses & host, memori (RSS/HWM), CPU, disk, sistem — rich message |
 | `/help` · `/help_timer` · `/help_qotd` · `/help_jadwal_sholat` | Bantuan |
 
 **🛡 Admin (sudo)**

@@ -32,6 +32,7 @@ from timerbot.infrastructure.telegram.handlers import (
     reputasi,
     setting,
     spam,
+    status,
     timer,
 )
 
@@ -83,6 +84,7 @@ def register_handlers(application: Application, settings: Settings) -> None:
         ("lupaumur", asl.lupaUmur),
         ("setumur", asl.setUmur),
         ("spam", spam.spam),
+        ("status", status.status),
         ("ex_rich_text", example.rich_text),
         ("ex_rich_html", example.rich_html),
         ("ex_html", example.rich_html_legacy),
