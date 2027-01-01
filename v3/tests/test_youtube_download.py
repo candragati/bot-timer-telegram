@@ -733,18 +733,27 @@ class JsRuntimeBootstrapTests(unittest.TestCase):
 
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as zf:
-            zf.writestr("deno", b"#!/bin/sh\necho deno\n")
+            zf.writestr("deno", DENO_STUB)
         payload = buffer.getvalue()
 
         class FakeResponse:
+            headers = {"Content-Length": str(len(payload))}
+
             def __enter__(self):
                 return self
 
             def __exit__(self, *args):
                 return False
 
-            def read(self):
-                return payload
+            def read(self, size=-1):
+                if size is None or size < 0:
+                    data, self._buffer = self._buffer, b""
+                    return data
+                data, self._buffer = self._buffer[:size], self._buffer[size:]
+                return data
+
+            def __init__(self):
+                self._buffer = payload
 
         with TemporaryDirectory() as tmp, patch.object(
             youtube, "js_runtime", return_value=None
@@ -753,7 +762,7 @@ class JsRuntimeBootstrapTests(unittest.TestCase):
         ):
             result = youtube.ensure_js_runtime(Path(tmp))
             target = Path(tmp) / "storage" / "deno"
-            self.assertEqual(result, "deno")
+            self.assertEqual(result, "deno", youtube.LAST_INSTALL_ERROR)
             self.assertTrue(target.is_file())
             self.assertEqual(target.stat().st_mode & 0o777, 0o755)
             self.assertFalse((Path(tmp) / "storage" / "deno.zip").exists())
@@ -783,6 +792,74 @@ class JsRuntimeBootstrapTests(unittest.TestCase):
                 return_value=None,
             ), patch.object(youtube, "_runtime_candidates", return_value=[]):
                 self.assertEqual(youtube.js_runtime(), {"deno": {"path": str(target)}})
+
+
+class ProjectRootTests(unittest.TestCase):
+    """The install dir must never depend on where PM2 happened to start the bot."""
+
+    def test_roots_cover_base_dir_and_cwd(self) -> None:
+        from timerbot.config import BASE_DIR
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp, patch.dict("os.environ", {}, clear=False):
+            os.environ.pop("TIMERBOT_BASE_DIR", None)
+            old = os.getcwd()
+            os.chdir(tmp)
+            try:
+                roots = youtube.project_roots()
+            finally:
+                os.chdir(old)
+        self.assertIn(BASE_DIR.resolve(), roots)
+        self.assertIn(Path(tmp).resolve(), roots)
+
+    def test_install_target_prefers_the_explicit_base_dir(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp:
+            self.assertEqual(
+                youtube._install_target(Path(tmp)),
+                Path(tmp) / "storage" / "deno",
+            )
+
+    def test_cwd_independent_first_root_is_base_dir(self) -> None:
+        from timerbot.config import BASE_DIR
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp, patch.dict("os.environ", {}, clear=False):
+            os.environ.pop("TIMERBOT_BASE_DIR", None)
+            old = os.getcwd()
+            os.chdir(tmp)
+            try:
+                self.assertEqual(youtube._install_target(), BASE_DIR.resolve() / "storage" / "deno")
+            finally:
+                os.chdir(old)
+
+    def test_truncated_download_is_rejected(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        class FakeResponse:
+            headers = {"Content-Length": "999999999"}
+            _done = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                if self._done:
+                    return b""
+                self._done = True
+                return b"short"
+
+        with TemporaryDirectory() as tmp, patch.object(
+            youtube, "js_runtime", return_value=None
+        ), patch("urllib.request.urlopen", return_value=FakeResponse()), patch.dict(
+            "os.environ", {"YTDLP_JS_RUNTIME": ""}
+        ):
+            self.assertIsNone(youtube.ensure_js_runtime(Path(tmp)))
+        self.assertIn("tidak lengkap", youtube.LAST_INSTALL_ERROR)
 
 
 class DenoTargetTests(unittest.TestCase):

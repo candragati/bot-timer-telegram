@@ -427,14 +427,25 @@ async def _ensure_runtime(context, status) -> None:
     if youtube.js_runtime() is not None:
         return
     runtime = get_runtime(context)
+    base_dir = runtime.settings.base_dir
+    target = Path(base_dir) / youtube.DENO_STORE_DIR / youtube.DENO_BINARY
     await _edit_status_text(
         context, status,
-        "⏳ Tidak ada JS runtime (node/deno) — mengunduh deno sekali...",
+        f"⏳ Tidak ada JS runtime (node/deno) — mengunduh deno ke `{target}`...",
     )
-    installed = await asyncio.to_thread(
-        youtube.ensure_js_runtime, runtime.settings.base_dir
+    installed = await asyncio.to_thread(youtube.ensure_js_runtime, base_dir)
+    logger.info(
+        "/cyt js runtime bootstrap installed=%s target=%s error=%s",
+        installed, target, youtube.LAST_INSTALL_ERROR or "-",
     )
-    logger.info("/cyt js runtime bootstrap installed=%s", installed)
+    if installed is None:
+        detail = youtube.LAST_INSTALL_ERROR or "unduhan gagal"
+        await _edit_status_text(
+            context, status,
+            f"❌ Gagal menyiapkan JS runtime: {detail}\n"
+            f"Target: `{target}`\n"
+            "Coba `/cyt` lagi, atau periksa akses GitHub dari server.",
+        )
 
 
 async def _ensure_ytdlp(context, status) -> None:

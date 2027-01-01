@@ -169,7 +169,7 @@ def runtime_diagnostic() -> str:
         where = options.get("path") or "path"
         runtime_text = f"{name}:{where}"
     else:
-        runtime_text = "TIDAK ADA"
+        runtime_text = f"TIDAK ADA (target: {_install_target()})"
     supported = ytdlp_supports_js_runtime()
     parts = [
         f"yt-dlp {ytdlp_version() or 'tidak terpasang'}",
@@ -272,31 +272,65 @@ _DENO_URLS = {
 }
 
 
-def _deno_candidates() -> list[Path]:
-    """Every place a manually or self-installed deno may live, in priority order.
+def project_roots() -> list[Path]:
+    """Roots a ``storage/`` dir may legitimately live under, best first.
 
-    A shell command typed in chat runs in the bot's cwd, which is not always
-    the project root (PM2 may start elsewhere), so ``v3/storage/deno`` relative
-    to the cwd and to the package BASE_DIR are both checked.
+    A bot started by PM2/systemd can have a cwd different from the package
+    ``BASE_DIR`` (e.g. cwd ``/home/u/v3`` while BASE_DIR is ``/home/u/v3/v3``),
+    and a shell command typed by an admin resolves relative paths against the
+    cwd. So every candidate root is checked: the explicit override, the
+    package BASE_DIR, the cwd, and their parents, each with a ``v3`` suffix
+    variant. The first entry is the canonical install location.
     """
-    bases: list[Path] = []
+    roots: list[Path] = []
     env_base = os.environ.get("TIMERBOT_BASE_DIR")
     if env_base:
-        bases.append(Path(env_base))
+        roots.append(Path(env_base))
     try:
         from timerbot.config import BASE_DIR as _base
 
-        bases.append(Path(_base))
+        roots.append(Path(_base))
     except Exception:  # pragma: no cover - odd import contexts
         pass
     cwd = Path.cwd()
-    bases.extend([cwd, cwd / "v3", cwd.parent])
+    for depth in range(3):
+        base = cwd if depth == 0 else cwd.parents[depth - 1]
+        roots.extend([base, base / "v3"])
+    unique: list[Path] = []
+    for root in roots:
+        try:
+            resolved = root.resolve()
+        except OSError:  # pragma: no cover - broken symlink
+            resolved = root
+        if resolved not in unique:
+            unique.append(resolved)
+    return unique
+
+
+def _deno_candidates() -> list[Path]:
+    """Every place a manually or self-installed deno may live, in priority order."""
     candidates: list[Path] = []
-    for base in bases:
+    for base in project_roots():
         candidate = base / DENO_STORE_DIR / DENO_BINARY
         if candidate not in candidates:
             candidates.append(candidate)
     return candidates
+
+
+#: Error text from the last auto-install attempt (for the chat report).
+LAST_INSTALL_ERROR = ""
+
+
+def _install_target(base_dir: Path | None = None) -> Path:
+    """Canonical location for a fresh deno install.
+
+    An explicit ``base_dir`` (the bot's ``settings.base_dir``) wins so the
+    handler and the lookup agree; otherwise the first project root (BASE_DIR).
+    Never a cwd-relative path that depends on where PM2 happened to start.
+    """
+    if base_dir is not None:
+        return Path(base_dir) / DENO_STORE_DIR / DENO_BINARY
+    return _deno_candidates()[0]
 
 
 def _deno_target() -> Path:
@@ -313,6 +347,14 @@ def _deno_target() -> Path:
     return candidates[0]
 
 
+def _nearest_existing(path: Path) -> Path:
+    """First ancestor of ``path`` that exists (for a writability check)."""
+    current = path
+    while not current.exists() and current != current.parent:
+        current = current.parent
+    return current
+
+
 def ensure_js_runtime(base_dir: Path | None = None) -> str | None:
     """Make sure a JS runtime exists; auto-install deno when none is found.
 
@@ -325,45 +367,78 @@ def ensure_js_runtime(base_dir: Path | None = None) -> str | None:
     Returns the runtime key (``"deno"``) or ``None`` when installation failed.
     """
     import platform
-    import shutil
     import zipfile
 
     # 1) anything already available (version + smoke-tested) wins, no download
     if js_runtime() is not None:
         return next(iter(js_runtime()))
+    globals()["LAST_INSTALL_ERROR"] = ""
     # 2) an earlier auto-install may already be on disk — but only reuse it
     #    when it still runs; a corrupt/truncated binary is replaced below
-    target = _deno_target() if base_dir is None else Path(base_dir) / DENO_STORE_DIR / DENO_BINARY
+    target = _install_target(base_dir)
+    if not os.access(target.parent if target.parent.exists() else _nearest_existing(target.parent), os.W_OK):
+        # A read-only project dir (or a root-owned v3/) must not silently
+        # produce "no runtime": fall back to the first writable root.
+        for root in project_roots():
+            candidate = root / DENO_STORE_DIR / DENO_BINARY
+            parent = _nearest_existing(candidate.parent)
+            if os.access(parent, os.W_OK):
+                target = candidate
+                break
     if target.is_file() and os.access(target, os.X_OK) and runtime_supported("deno", str(target)):
         os.environ["YTDLP_JS_RUNTIME"] = f"deno:{target}"
+        logger.info("reusing deno runtime at %s", target)
         return "deno"
     if target.is_file():
         logger.warning("stored deno at %s failed the smoke test; re-installing", target)
     url = _DENO_URLS.get(platform.machine().lower())
     if not url:
+        logger.warning("deno auto-install: architecture %s not supported", platform.machine())
         return None
+    last_error = ""
     try:
         import urllib.request
 
-        request = urllib.request.Request(url, headers={"User-Agent": "timerbot"})
-        with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310
-            archive = response.read()
-        tmp_zip = target.parent / "deno.zip"
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp_zip.write_bytes(archive)
+        tmp_zip = target.parent / "deno.zip"
+        request = urllib.request.Request(url, headers={"User-Agent": "timerbot"})
+        # Stream to disk: the archive is ~43 MB; reading it fully with a 120 s
+        # urlopen timeout fails on slow links and the failure used to be
+        # swallowed (the bot then reported "no runtime" again, silently).
+        with urllib.request.urlopen(request, timeout=300) as response:  # noqa: S310
+            expected = response.headers.get("Content-Length")
+            size = 0
+            with tmp_zip.open("wb") as handle:
+                while True:
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                    size += len(chunk)
+        if expected and expected.isdigit() and size != int(expected):
+            last_error = f"unduhan tidak lengkap ({size} dari {expected} byte)"
+            raise OSError(last_error)
         with zipfile.ZipFile(tmp_zip) as zf:
-            member = next((n for n in zf.namelist() if n == "deno"), None)
+            member = next((name for name in zf.namelist() if name == "deno"), None)
             if member is None:
-                return None
+                last_error = "arsip deno tidak memuat biner 'deno'"
+                raise OSError(last_error)
             target.write_bytes(zf.read(member))
         tmp_zip.unlink(missing_ok=True)
         os.chmod(target, 0o755)
-        if shutil.which("deno") is None:
-            os.environ["YTDLP_JS_RUNTIME"] = f"deno:{target}"
-        logger.info("installed deno runtime at %s", target)
+        logger.info("installed deno runtime at %s (%d byte)", target, target.stat().st_size)
+        if not runtime_supported("deno", str(target)):
+            last_error = "biner deno hasil unduhan gagal smoke test"
+            logger.warning("installed deno at %s failed the smoke test", target)
+            target.unlink(missing_ok=True)
+            return None
+        os.environ["YTDLP_JS_RUNTIME"] = f"deno:{target}"
+        globals()["LAST_INSTALL_ERROR"] = ""
         return "deno"
     except Exception as exc:  # pragma: no cover - network/disk failure
-        logger.warning("deno auto-install failed: %s", exc)
+        last_error = str(exc) or type(exc).__name__
+        globals()["LAST_INSTALL_ERROR"] = last_error
+        logger.warning("deno auto-install failed (target %s): %s", target, exc)
         return None
 
 
@@ -586,23 +661,7 @@ def _ytdlp_binary_base() -> Path:
 
 def _deno_candidates_base() -> list[Path]:
     """Project roots to check, most authoritative first (BASE_DIR, env, cwd)."""
-    bases: list[Path] = []
-    env_base = os.environ.get("TIMERBOT_BASE_DIR")
-    if env_base:
-        bases.append(Path(env_base))
-    try:
-        from timerbot.config import BASE_DIR as _base
-
-        bases.append(Path(_base))
-    except Exception:  # pragma: no cover - odd import contexts
-        pass
-    cwd = Path.cwd()
-    bases.extend([cwd, cwd / "v3"])
-    unique: list[Path] = []
-    for base in bases:
-        if base not in unique:
-            unique.append(base)
-    return unique
+    return project_roots()
 
 
 def ytdlp_binary() -> str | None:
