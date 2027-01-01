@@ -1138,6 +1138,69 @@ class LiveStatusThrottleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("100.0%", edits[-1])
 
 
+class StatusEditFallbackTests(unittest.IsolatedAsyncioTestCase):
+    """A failed status edit must never become a new chat message (the double
+    upload bubble: 100% then a fresh 0.0% message after the status was deleted)."""
+
+    async def test_not_modified_is_success(self) -> None:
+        from timerbot.infrastructure.telegram.handlers import legacy
+
+        sent: list[str] = []
+
+        class Status:
+            async def edit_text(self, text):
+                raise RuntimeError("Bad Request: message is not modified")
+
+        class Bot:
+            async def edit_message_text(self, **kw):
+                sent.append("edit")
+                raise RuntimeError("Bad Request: message is not modified")
+
+            async def send_message(self, **kw):
+                sent.append("send:" + kw["text"])
+
+        await legacy._edit_status_text(Bot(), Status(), "80%")
+        self.assertEqual(sent, [])  # nothing new, no second edit needed
+
+    async def test_deleted_status_does_not_spawn_a_new_message(self) -> None:
+        from timerbot.infrastructure.telegram.handlers import legacy
+
+        sent: list[str] = []
+
+        class Status:
+            async def edit_text(self, text):
+                raise RuntimeError("Bad Request: message to edit not found")
+
+        class Bot:
+            async def edit_message_text(self, **kw):
+                raise RuntimeError("Bad Request: message to edit not found")
+
+            async def send_message(self, **kw):
+                sent.append(kw["text"])
+
+        await legacy._edit_status_text(Bot(), Status(), "0.0%\n📦 0 B / 8.0 MB")
+        self.assertEqual(sent, [])
+
+    async def test_live_status_cancel_drops_pending_flush(self) -> None:
+        from types import SimpleNamespace
+
+        from timerbot.infrastructure.telegram.handlers import legacy
+
+        edits: list[str] = []
+
+        class Status:
+            async def edit_text(self, text):
+                edits.append(text)
+
+        live = legacy._LiveStatus(SimpleNamespace(), Status(), interval=0.3)
+        live.update("100%", force=True)
+        await asyncio.sleep(0.05)
+        live.update("stale 0%", progress=True)  # queued behind the throttle
+        live.cancel()
+        await asyncio.sleep(0.5)
+        self.assertEqual(edits, ["100%"])
+
+
 class ThumbnailFastPathTests(unittest.TestCase):
     """Static i.ytimg.com JPEGs avoid a 3.5 s extraction; 320 px limit kept."""
 

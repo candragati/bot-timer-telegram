@@ -597,14 +597,14 @@ class _LiveStatus:
         if text is None:
             return
         self._pending = None
+        if text == self._last_text:
+            return
         self._last_text = text
         self._last_edit = time.monotonic()
         await _edit_status_text(self.context, self.status, text)
 
-    async def flush(self, text: str | None = None) -> None:
-        """Apply the final text right away (cancels a pending timer flush)."""
-        if text is not None:
-            self._pending = text
+    def cancel(self) -> None:
+        """Drop any pending timer/task so no edit lands after the message is gone."""
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
@@ -612,6 +612,15 @@ class _LiveStatus:
         self._task = None
         if task is not None and not task.done():
             task.cancel()
+        self._pending = None
+
+    async def flush(self, text: str | None = None) -> None:
+        """Apply the final text right away (cancels a pending timer flush)."""
+        if text is not None:
+            self._pending = text
+        self.cancel()
+        if text is not None:
+            self._pending = text
         await self._flush()
 
 
@@ -637,21 +646,27 @@ async def _tick_status(live: "_LiveStatus", started: float, label: str) -> None:
 
 
 async def _edit_status_text(context, status, text: str) -> None:
-    """Edit the status message; fall back to another edit call then a reply."""
+    """Edit the status message; fall back to another edit call, never to a new message.
+
+    A "message is not modified" error means the text is already on screen —
+    that is success, not a failure. Treating it as one made the fallback send
+    a *new* message with the stale pending text (0.0% right after 100%), and
+    every edit failure produced an extra status bubble.
+    """
     try:
         await status.edit_text(text)
         return
-    except Exception:
-        pass
+    except Exception as exc:
+        if "not modified" in str(exc).lower():
+            return
     try:
         await context.bot.edit_message_text(
             chat_id=status.chat.id, message_id=status.message_id, text=text
         )
-    except Exception:
-        try:
-            await context.bot.send_message(chat_id=status.chat.id, text=text)
-        except Exception:
-            pass
+    except Exception as exc:
+        if "not modified" in str(exc).lower():
+            return
+        logger.debug("status edit failed: %s", exc)
 
 
 async def _stored_cookies(runtime) -> str | None:
@@ -862,6 +877,7 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
             url, video_id or "-", download.filesize, bool(thumbnail),
             time.monotonic() - upload_started,
         )
+    live.cancel()
     try:
         await status.delete()
     except Exception:
@@ -1188,6 +1204,7 @@ async def _yt_callback_body(update, context, query, kind: str, video_id: str, va
             "/cyt button ok kind=%s value=%s size=%s upload=%.1fs",
             kind, value, download.filesize, time.monotonic() - upload_started,
         )
+    live.cancel()
     try:
         await context.bot.delete_message(chat_id=status.chat.id, message_id=status.message_id)
     except Exception:

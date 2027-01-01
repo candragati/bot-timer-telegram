@@ -181,7 +181,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (491 tests)
+└── tests/                             offline unittest suite (494 tests)
 ```
 
 ### Layers and dependency rule
@@ -466,7 +466,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **491 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **494 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -633,8 +633,15 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   text is flushed with a trailing timer (``call_later``) and a burst collapses
   into one edit with the final values; (2) the idle ``_tick_status`` (5 s
   "X dtk berjalan" line) overwrote the live bar because it passed
-  ``progress=None``; ``_LiveStatus.update(progress=True)`` records the sample
+  ``progress=None``;  ``_LiveStatus.update(progress=True)`` records the sample
   time and the ticker skips while a sample arrived in the last 10 s.
+- **No duplicate status bubbles** (`_edit_status_text`): a failed edit used to
+  fall back to ``send_message``, which turned "message is not modified" (the
+  text is already on screen) and "message to edit not found" (status deleted
+  after the upload) into a *new* message — the 100% bubble followed by a fresh
+  0.0% message. "not modified" is now treated as success, an edit failure is
+  only logged (never re-sent), and ``_LiveStatus.cancel()`` drops any pending
+  timer flush before the status is deleted.
   Pressing a format button removes that button from the source message
   (``edit_message_reply_markup`` rebuilt without it, ``_drop_button``) and
   ``build_keyboard(exclude="audio|mp3")`` omits it from the keyboard of the
