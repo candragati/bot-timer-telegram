@@ -1213,14 +1213,22 @@ class UploadLimitTests(unittest.TestCase):
             self.assertEqual(youtube.upload_limit("official"), 50 * 1024 * 1024)
             self.assertEqual(youtube.upload_limit("none"), 50 * 1024 * 1024)
 
-    def test_local_bot_api_is_2000_mb_decimal(self) -> None:
+    def test_local_bot_api_defaults_to_1900_mb_safety_margin(self) -> None:
         from timerbot.infrastructure.integrations import youtube
 
         with patch.dict("os.environ", {"YTDLP_MAX_FILESIZE_MB": ""}):
             limit = youtube.upload_limit("http://127.0.0.1:8082/")
-        self.assertEqual(limit, 2_000_000_000)
+        # documented local ceiling 2000 MB minus a 100 MB margin (multipart
+        # envelope counts toward the server limit)
+        self.assertEqual(limit, 1_900_000_000)
+        self.assertEqual(limit, youtube.LOCAL_UPLOAD_LIMIT - youtube.UPLOAD_HEADROOM_BYTES)
         # must stay BELOW 2 GiB (2147483648) — the documented "up to 2000 MB"
         self.assertLess(limit, 2 * 1024 * 1024 * 1024)
+
+    def test_local_raw_ceiling_is_2000_mb_decimal(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        self.assertEqual(youtube.LOCAL_UPLOAD_LIMIT, 2_000_000_000)
 
     def test_env_override_wins(self) -> None:
         from timerbot.infrastructure.integrations import youtube
@@ -1230,10 +1238,10 @@ class UploadLimitTests(unittest.TestCase):
         with patch.dict("os.environ", {"YTDLP_MAX_FILESIZE_MB": "abc"}):
             self.assertEqual(youtube.upload_limit(None), 50 * 1024 * 1024)
 
-    def test_default_constant_is_local_ceiling(self) -> None:
+    def test_default_constant_is_the_safe_local_ceiling(self) -> None:
         from timerbot.infrastructure.integrations import youtube
 
-        self.assertEqual(youtube.MAX_UPLOAD_BYTES, youtube.LOCAL_UPLOAD_LIMIT)
+        self.assertEqual(youtube.MAX_UPLOAD_BYTES, youtube.DEFAULT_LOCAL_UPLOAD_LIMIT)
 
 
 class ThumbnailFastPathTests(unittest.TestCase):

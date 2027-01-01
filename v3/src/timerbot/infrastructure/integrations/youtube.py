@@ -35,7 +35,12 @@ logger = logging.getLogger(__name__)
 #: which would be over the documented limit and get rejected after the upload.
 OFFICIAL_UPLOAD_LIMIT = 50 * 1024 * 1024
 LOCAL_UPLOAD_LIMIT = 2000 * 1000 * 1000
-MAX_UPLOAD_BYTES = LOCAL_UPLOAD_LIMIT
+#: Safety margin kept below the documented local ceiling: the Bot API counts
+#: the multipart envelope as well, so a file exactly at 2000 MB can still be
+#: rejected. Default local cap is therefore 1900 MB.
+UPLOAD_HEADROOM_BYTES = 100 * 1000 * 1000
+DEFAULT_LOCAL_UPLOAD_LIMIT = LOCAL_UPLOAD_LIMIT - UPLOAD_HEADROOM_BYTES
+MAX_UPLOAD_BYTES = DEFAULT_LOCAL_UPLOAD_LIMIT
 DEFAULT_MAX_HEIGHT = 720
 
 
@@ -43,8 +48,10 @@ def upload_limit(bot_api_url: str | None = None) -> int:
     """Max upload size for the active Bot API endpoint.
 
     A configured, non-official ``BOT_API_URL`` (local Bot API ``--local``)
-    raises the ceiling to 2000 MB; without it the documented 50 MB applies.
-    ``YTDLP_MAX_FILESIZE_MB`` overrides both (e.g. a stricter self-imposed cap).
+    raises the ceiling to the documented 2000 MB minus a 100 MB safety margin
+    (1900 MB default) so the multipart envelope never pushes a file over the
+    limit; without it the documented 50 MB applies. ``YTDLP_MAX_FILESIZE_MB``
+    overrides both.
     """
     override = os.environ.get("YTDLP_MAX_FILESIZE_MB", "").strip()
     if override:
@@ -56,7 +63,7 @@ def upload_limit(bot_api_url: str | None = None) -> int:
             pass
     cleaned = (bot_api_url or "").strip()
     if cleaned and cleaned.lower() not in {"none", "official", "default"}:
-        return LOCAL_UPLOAD_LIMIT
+        return DEFAULT_LOCAL_UPLOAD_LIMIT
     return OFFICIAL_UPLOAD_LIMIT
 
 #: Audio formats offered as buttons -> yt-dlp FFmpegExtractAudio codec.
