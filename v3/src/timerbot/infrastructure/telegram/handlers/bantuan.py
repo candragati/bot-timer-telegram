@@ -103,6 +103,7 @@ Prompt ASL 10 menit (dengan ban timer) jalan otomatis saat member baru join bila
 
 | Perintah | Fungsi |
 |:---|:---|
+| `/allow_chat [chatid,chatid...]` | Whitelist chat untuk `/cm` & `/cyt` (toggle; tanpa argumen = daftar) |
 | `/log` · `/log -cut N` · `/log -trun [file]` | Kirim log / potong log / kosongkan file log |
 | `/log -show` · `/log -purge` | Daftar file log + ukuran (rich) / hapus semua file log |
 | `/eval <python>` | Evaluasi Python di proses bot |

@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock, patch
 
 from timerbot.infrastructure.integrations import youtube
 
-from timerbot.infrastructure.telegram.handlers import legacy, media
-from tests.support import BotHarness, FakeMessage, FakeUser
+from timerbot.infrastructure.telegram.handlers import admin, legacy, media
+from tests.support import BotHarness, FakeChat, FakeMessage, FakeUser
 
 
 class FakeResponse:
@@ -41,6 +41,8 @@ class FakeLegacyClient:
 class LegacyCommandTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.h = await BotHarness().start()
+        self.h.user = FakeUser(self.h.sudo_id, "owner")
+        self.h.chat = FakeChat(-1001162202776)
 
     async def asyncTearDown(self) -> None:
         await self.h.stop()
@@ -578,6 +580,8 @@ class YoutubeCardTests(unittest.TestCase):
 class YtCallbackTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.h = await BotHarness().start()
+        self.h.user = FakeUser(self.h.sudo_id, "owner")
+        self.h.chat = FakeChat(-1001162202776)
 
     async def asyncTearDown(self) -> None:
         await self.h.stop()
@@ -777,6 +781,60 @@ class YtCallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("send_video", names)
         video_call = next(k for n, _a, k in self.h.bot.calls[before:] if n == "send_video")
         self.assertIn("Video 720p", video_call["caption"])
+
+
+class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.h = await BotHarness().start()
+
+    async def asyncTearDown(self) -> None:
+        await self.h.stop()
+
+    def invoke(self, text="", args=None, **kw):
+        return self.h.invoke(text, args, **kw)
+
+    async def test_cm_silent_for_non_sudo(self) -> None:
+        update, context = self.invoke(
+            "/cm https://www.instagram.com/p/abc/", ["https://www.instagram.com/p/abc/"]
+        )
+        await legacy.cm(update, context)
+        self.assertEqual(update.effective_message.replies, [])
+
+    async def test_cm_silent_outside_allowed_chat(self) -> None:
+        self.h.user = FakeUser(self.h.sudo_id, "owner")
+        self.h.chat = FakeChat(-100999)
+        update, context = self.invoke(
+            "/cm https://www.instagram.com/p/abc/", ["https://www.instagram.com/p/abc/"]
+        )
+        await legacy.cm(update, context)
+        self.assertEqual(update.effective_message.replies, [])
+
+    async def test_cyt_silent_for_non_sudo(self) -> None:
+        update, context = self.invoke("/cyt https://youtu.be/x", ["https://youtu.be/x"])
+        await legacy.cyt(update, context)
+        self.assertEqual(update.effective_message.replies, [])
+
+    async def test_allow_chat_lists_defaults(self) -> None:
+        self.h.user = FakeUser(self.h.sudo_id, "owner")
+        update, context = self.invoke("/allow_chat", [])
+        await admin.allow_chat(update, context)
+        text = update.effective_message.replies[0]
+        self.assertIn("-1001162202776", text)
+        self.assertIn("-1001149709623", text)
+
+    async def test_allow_chat_toggles_and_persists(self) -> None:
+        self.h.user = FakeUser(self.h.sudo_id, "owner")
+        update, context = self.invoke("/allow_chat -100555", ["-100555"])
+        await admin.allow_chat(update, context)
+        self.assertIn(-100555, await self.h.runtime.bot_config.get_allowed_chats())
+        update, context = self.invoke("/allow_chat -100555", ["-100555"])
+        await admin.allow_chat(update, context)
+        self.assertNotIn(-100555, await self.h.runtime.bot_config.get_allowed_chats())
+
+    async def test_allow_chat_requires_sudo(self) -> None:
+        update, context = self.invoke("/allow_chat", [])
+        await admin.allow_chat(update, context)
+        self.assertIn("permission", update.effective_message.replies[0])
 
 
 if __name__ == "__main__":

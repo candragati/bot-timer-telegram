@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, patch
 
 from timerbot.infrastructure.integrations import youtube_cookies as yc
 from timerbot.infrastructure.telegram.handlers import legacy
-from tests.support import BotHarness
+from tests.support import BotHarness, FakeChat, FakeUser
 
 SAMPLE_NETLOG = {
     "constants": {"activeFieldTrialGroups": ["SomeTrial:Enabled"]},
@@ -179,6 +179,8 @@ class StorageTests(unittest.TestCase):
 class CookieCommandTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.h = await BotHarness().start()
+        self.h.user = FakeUser(self.h.sudo_id, "owner")
+        self.h.chat = FakeChat(-1001162202776)
         self.account = yc.AccountInfo(logged_in=True, account_name="testuser", http_status=200)
 
         async def fake_probe(html: str = "", *, cookies=None):
@@ -402,6 +404,8 @@ class CookieValidationFlowTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self) -> None:
         self.h = await BotHarness().start()
+        self.h.user = FakeUser(self.h.sudo_id, "owner")
+        self.h.chat = FakeChat(-1001162202776)
 
     async def asyncTearDown(self) -> None:
         await self.h.stop()
@@ -527,6 +531,8 @@ class CookiesUrlProbeTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self) -> None:
         self.h = await BotHarness().start()
+        self.h.user = FakeUser(self.h.sudo_id, "owner")
+        self.h.chat = FakeChat(-1001162202776)
         self._probe_patch = patch.object(
             yc, "probe_account",
             new=AsyncMock(return_value=yc.AccountInfo(logged_in=True, account_name="probeuser")),

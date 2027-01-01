@@ -7,11 +7,16 @@ call. Values are plain strings; callers keep the key names in one place.
 from __future__ import annotations
 
 import datetime
+import json
 
 from .base import BaseRepository
 
 #: Key holding the absolute path of the stored YouTube cookies file.
 YOUTUBE_COOKIES_KEY = "youtube_cookies"
+#: Key holding the JSON list of chats where /cm and /cyt are allowed.
+ALLOWED_CHATS_KEY = "allowed_chats"
+#: Default whitelist used until /allow_chat changes it.
+DEFAULT_ALLOWED_CHATS: tuple[int, ...] = (-1001162202776, -1001149709623)
 
 
 class BotConfigRepository(BaseRepository):
@@ -42,3 +47,16 @@ class BotConfigRepository(BaseRepository):
 
     async def clear_youtube_cookies(self) -> None:
         await self.delete(YOUTUBE_COOKIES_KEY)
+
+    async def get_allowed_chats(self) -> list[int]:
+        """Chat ids allowed to run /cm and /cyt (defaults when unset)."""
+        raw = await self.get(ALLOWED_CHATS_KEY)
+        if raw is None:
+            return list(DEFAULT_ALLOWED_CHATS)
+        try:
+            return [int(item) for item in json.loads(raw)]
+        except Exception:
+            return list(DEFAULT_ALLOWED_CHATS)
+
+    async def set_allowed_chats(self, chats: list[int]) -> None:
+        await self.set(ALLOWED_CHATS_KEY, json.dumps(sorted({int(c) for c in chats})))

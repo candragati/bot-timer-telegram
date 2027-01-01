@@ -33,7 +33,7 @@ cat >/dev/null
 echo ok
 exit 0
 """
-from tests.support import BotHarness
+from tests.support import BotHarness, FakeChat, FakeUser
 
 
 class DownloadSyncTests(unittest.TestCase):
@@ -1656,6 +1656,8 @@ class DenoTargetTests(unittest.TestCase):
 class CytHandlerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.h = await BotHarness().start()
+        self.h.user = FakeUser(self.h.sudo_id, "owner")
+        self.h.chat = FakeChat(-1001162202776)
 
     async def asyncTearDown(self) -> None:
         await self.h.stop()

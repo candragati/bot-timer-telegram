@@ -58,6 +58,24 @@ def _first_url(message) -> str | None:
     return extract_first_url(text, link_urls)
 
 
+async def _legacy_command_allowed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """``/cm`` and ``/cyt``: sudo users only, and only in whitelisted chats (silent otherwise)."""
+    runtime = get_runtime(context)
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if message is None or chat is None or user is None:
+        return False
+    if user.id not in runtime.settings.sudo_ids:
+        return False
+    try:
+        allowed = await runtime.bot_config.get_allowed_chats()
+    except Exception:
+        logger.exception("could not read allowed_chats")
+        return False
+    return chat.id in allowed
+
+
 async def _send_media_chunks(bot, chat_id: int, medias: list, reply_to: int | None) -> None:
     """Send every media-group chunk concurrently (bounded by MEDIA_SEND_WORKERS)."""
     chunks = [medias[i:i + MEDIA_CHUNK_SIZE] for i in range(0, len(medias), MEDIA_CHUNK_SIZE)]
@@ -190,6 +208,8 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     chat = update.effective_chat
     if message is None or chat is None:
+        return
+    if not await _legacy_command_allowed(update, context):
         return
     url = _first_url(message)
     reply_target = message.message_id
@@ -772,6 +792,8 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     runtime = get_runtime(context)
     message = update.effective_message
     if message is None:
+        return
+    if not await _legacy_command_allowed(update, context):
         return
     args = list(context.args or [])
     if "--cookies" in args:
