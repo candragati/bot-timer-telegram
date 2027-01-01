@@ -137,7 +137,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (395 tests)
+└── tests/                             offline unittest suite (400 tests)
 ```
 
 ### Layers and dependency rule
@@ -422,7 +422,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **395 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **400 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -480,6 +480,12 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   present, otherwise the upload is rejected ("Cookies invalid") and the old
   working file/DB pointer stay untouched; on success the report shows the
   account name. yt-dlp failures get an actionable hint (cookies / JS runtime).
+- **JS runtime bootstrap**: `/cyt` calls `ensure_js_runtime()` before downloading.
+  When node/deno/bun is nowhere on PATH or the usual install dirs, the official
+  deno release is downloaded once to `<project>/storage/deno` (chmod 755) and
+  reused; status is edited (`⏳ Tidak ada JS runtime ... mengunduh deno sekali`).
+  Reproduced: with an empty PATH the `fKRmN7Ro1B0` probe fails
+  `Requested format is not available`; after the bootstrap it lists 26 formats.
 * `scripts/web_viewer.py` reads channel id `-1001162202776` by default
   (`MEDIA_CHAT_ID` env overrides) and uses `templates/` relative to the project
   root.

@@ -172,6 +172,88 @@ class ErrorHintTests(unittest.TestCase):
             self.assertIsNone(youtube.js_runtime())
 
 
+class JsRuntimeBootstrapTests(unittest.TestCase):
+    """No runtime anywhere -> ensure_js_runtime() downloads deno once."""
+
+    def test_existing_runtime_short_circuits_without_download(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(youtube, "js_runtime", return_value={"node": {"path": "/usr/bin/node"}}):
+            self.assertEqual(youtube.ensure_js_runtime(), "node")
+
+    def test_reuses_a_previous_auto_install(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / "storage" / "deno"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"#!/bin/sh\n")
+            target.chmod(0o755)
+            with patch.object(youtube, "js_runtime", return_value=None), patch.dict(
+                "os.environ", {"YTDLP_JS_RUNTIME": ""}
+            ):
+                self.assertEqual(youtube.ensure_js_runtime(Path(tmp)), "deno")
+                self.assertEqual(os.environ["YTDLP_JS_RUNTIME"], f"deno:{target}")
+
+    def test_downloads_and_extracts_when_absent(self) -> None:
+        import io
+        import zipfile
+        from timerbot.infrastructure.integrations import youtube
+
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as zf:
+            zf.writestr("deno", b"#!/bin/sh\necho deno\n")
+        payload = buffer.getvalue()
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return payload
+
+        with TemporaryDirectory() as tmp, patch.object(
+            youtube, "js_runtime", return_value=None
+        ), patch("urllib.request.urlopen", return_value=FakeResponse()), patch.dict(
+            "os.environ", {"YTDLP_JS_RUNTIME": ""}
+        ):
+            result = youtube.ensure_js_runtime(Path(tmp))
+            target = Path(tmp) / "storage" / "deno"
+            self.assertEqual(result, "deno")
+            self.assertTrue(target.is_file())
+            self.assertEqual(target.stat().st_mode & 0o777, 0o755)
+            self.assertFalse((Path(tmp) / "storage" / "deno.zip").exists())
+
+    def test_failed_download_returns_none(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp, patch.object(
+            youtube, "js_runtime", return_value=None
+        ), patch("urllib.request.urlopen", side_effect=OSError("offline")), patch.dict(
+            "os.environ", {"YTDLP_JS_RUNTIME": ""}
+        ):
+            self.assertIsNone(youtube.ensure_js_runtime(Path(tmp)))
+
+    def test_js_runtime_finds_a_stored_deno(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / "storage" / "deno"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"#!/bin/sh\n")
+            target.chmod(0o755)
+            with patch.dict(
+                "os.environ", {"YTDLP_JS_RUNTIME": "", "TIMERBOT_BASE_DIR": tmp}
+            ), patch(
+                "timerbot.infrastructure.integrations.youtube.shutil.which",
+                return_value=None,
+            ), patch.object(youtube, "_runtime_candidates", return_value=[]):
+                self.assertEqual(youtube.js_runtime(), {"deno": {"path": str(target)}})
+
+
 class CytHandlerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.h = await BotHarness().start()

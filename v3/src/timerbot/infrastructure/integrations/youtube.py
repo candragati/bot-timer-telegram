@@ -168,6 +168,74 @@ def _runtime_candidates(runtime: str) -> list[str]:
     return unique
 
 
+#: Where a self-installed deno binary lives (relative to the project dir).
+DENO_STORE_DIR = "storage"
+DENO_BINARY = "deno"
+#: Official deno release archive per architecture (linux only auto-install).
+_DENO_URLS = {
+    "x86_64": "https://github.com/denoland/deno/releases/latest/download/"
+    "deno-x86_64-unknown-linux-gnu.zip",
+    "aarch64": "https://github.com/denoland/deno/releases/latest/download/"
+    "deno-aarch64-unknown-linux-gnu.zip",
+}
+
+
+def _deno_target() -> Path:
+    base = os.environ.get("TIMERBOT_BASE_DIR") or os.getcwd()
+    return Path(base) / DENO_STORE_DIR / DENO_BINARY
+
+
+def ensure_js_runtime(base_dir: Path | None = None) -> str | None:
+    """Make sure a JS runtime exists; auto-install deno when none is found.
+
+    YouTube's challenge needs node/deno/bun. A server that has none fails with
+    ``Requested format is not available`` even with valid cookies, so when the
+    search finds nothing this downloads the official deno release once into
+    ``<base_dir>/storage/deno`` (chmod 755) and returns its path. Blocking
+    network call: run it via ``asyncio.to_thread`` from handlers.
+
+    Returns the runtime key (``"deno"``) or ``None`` when installation failed.
+    """
+    import platform
+    import shutil
+    import zipfile
+
+    # 1) anything already available wins (no download)
+    if js_runtime() is not None:
+        return next(iter(js_runtime()))
+    # 2) an earlier auto-install may already be on disk
+    target = _deno_target() if base_dir is None else Path(base_dir) / DENO_STORE_DIR / DENO_BINARY
+    if target.is_file() and os.access(target, os.X_OK):
+        os.environ["YTDLP_JS_RUNTIME"] = f"deno:{target}"
+        return "deno"
+    url = _DENO_URLS.get(platform.machine().lower())
+    if not url:
+        return None
+    try:
+        import urllib.request
+
+        request = urllib.request.Request(url, headers={"User-Agent": "timerbot"})
+        with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310
+            archive = response.read()
+        tmp_zip = target.parent / "deno.zip"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_zip.write_bytes(archive)
+        with zipfile.ZipFile(tmp_zip) as zf:
+            member = next((n for n in zf.namelist() if n == "deno"), None)
+            if member is None:
+                return None
+            target.write_bytes(zf.read(member))
+        tmp_zip.unlink(missing_ok=True)
+        os.chmod(target, 0o755)
+        if shutil.which("deno") is None:
+            os.environ["YTDLP_JS_RUNTIME"] = f"deno:{target}"
+        logger.info("installed deno runtime at %s", target)
+        return "deno"
+    except Exception as exc:  # pragma: no cover - network/disk failure
+        logger.warning("deno auto-install failed: %s", exc)
+        return None
+
+
 def js_runtime() -> dict | None:
     """JavaScript runtime configuration for yt-dlp's YouTube challenge solver.
 
@@ -193,6 +261,10 @@ def js_runtime() -> dict | None:
         candidates = _runtime_candidates(runtime)
         if candidates:
             return {runtime: {"path": candidates[-1]}}
+    # a self-installed deno from ensure_js_runtime() (project storage dir)
+    stored = _deno_target()
+    if stored.is_file() and os.access(stored, os.X_OK):
+        return {"deno": {"path": str(stored)}}
     return None
 
 

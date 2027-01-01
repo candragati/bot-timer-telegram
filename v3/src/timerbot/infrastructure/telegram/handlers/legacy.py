@@ -415,6 +415,28 @@ async def _store_cookies(update, context, args) -> bool:
     return True
 
 
+async def _ensure_runtime(context, status) -> None:
+    """Install a JS runtime (deno) when the server has none.
+
+    ``Requested format is not available`` with valid cookies means yt-dlp has
+    no JS runtime for YouTube's challenge. When the search comes up empty this
+    downloads deno once and edits the status to say so.
+    """
+    from timerbot.infrastructure.integrations import youtube
+
+    if youtube.js_runtime() is not None:
+        return
+    runtime = get_runtime(context)
+    await _edit_status_text(
+        context, status,
+        "⏳ Tidak ada JS runtime (node/deno) — mengunduh deno sekali...",
+    )
+    installed = await asyncio.to_thread(
+        youtube.ensure_js_runtime, runtime.settings.base_dir
+    )
+    logger.info("/cyt js runtime bootstrap installed=%s", installed)
+
+
 async def _edit_status_text(context, status, text: str) -> None:
     """Edit the status message; fall back to another edit call then a reply."""
     try:
@@ -532,6 +554,7 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
     status = await message.reply_text("⏳ Mengunduh video...")
     from timerbot.infrastructure.integrations import youtube_cookies
 
+    await _ensure_runtime(context, status)
     stored_cookies = await _stored_cookies(get_runtime(context))
     with tempfile.TemporaryDirectory() as temp_dir:
         out_dir = Path(temp_dir)
@@ -689,6 +712,7 @@ async def yt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     )
     from timerbot.infrastructure.integrations import youtube_cookies
 
+    await _ensure_runtime(context, status)
     stored_cookies = await _stored_cookies(get_runtime(context))
     with tempfile.TemporaryDirectory() as temp_dir:
         out_dir = Path(temp_dir)
