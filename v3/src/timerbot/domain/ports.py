@@ -58,6 +58,8 @@ class TimerRepositoryPort(Protocol):
 
     async def delete_for_member(self, chat_id: int, user_id: int, pesan: str) -> None: ...
 
+    async def purge_done(self, before: str) -> int: ...
+
 
 class SettingRepositoryPort(Protocol):
     """Persistence for ``setting``."""

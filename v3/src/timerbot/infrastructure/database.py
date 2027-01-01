@@ -192,6 +192,17 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
 )
 
 
+#: Index statements created alongside the schema (idempotent). ``daftar_timer``
+#: is polled every second for ``done = 0 AND waktu <= ?`` and queried per user by
+#: ``/agenda``: without these the poll degrades to a full table scan as completed
+#: rows accumulate.
+INDEX_STATEMENTS: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS idx_daftar_timer_due ON daftar_timer(done, waktu)",
+    "CREATE INDEX IF NOT EXISTS idx_daftar_timer_user "
+    "ON daftar_timer(chat_id, user_id, done)",
+)
+
+
 #: Additive column migrations for databases created before the column existed.
 #: Each entry is ``(table, column, column_definition)``.
 COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
@@ -251,7 +262,7 @@ class Database:
 
     async def _init_schema_locked(self) -> None:
         conn = self._require_conn()
-        await conn.executescript(";\n".join(SCHEMA_STATEMENTS))
+        await conn.executescript(";\n".join(SCHEMA_STATEMENTS + INDEX_STATEMENTS))
         await conn.commit()
 
     async def _apply_migrations_locked(self) -> None:

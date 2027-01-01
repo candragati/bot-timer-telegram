@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 from typing import Any
 
@@ -26,6 +27,15 @@ class NsfwService:
                 raise NsfwUnavailableError(str(exc)) from exc
             self._detector = NudeDetector()
         return self._detector
+
+    async def aclose(self) -> None:
+        """Drop the loaded detector so the ONNX model can be freed on shutdown."""
+        if self._detector is None:
+            return
+        self._detector = None
+        # The model is a large native object; collect so the memory is returned
+        # before the process exits or the runtime is rebuilt in tests.
+        await asyncio.to_thread(gc.collect)
 
     def _detect_sync(self, image_path: str) -> list[dict[str, Any]]:
         return list(self._load().detect(image_path))

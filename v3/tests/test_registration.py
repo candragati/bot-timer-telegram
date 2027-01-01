@@ -52,7 +52,7 @@ class ApplicationBuildTests(unittest.TestCase):
             )
             job_names = {job.name for job in application.job_queue.jobs()}
             # corona-poll is opt-in (ENABLE_CORONA_JOB): the upstream API is gone.
-            self.assertEqual(job_names, {"timer-poll", "daily-backup"})
+            self.assertEqual(job_names, {"timer-poll", "timer-purge", "daily-backup"})
 
     def test_runtime_is_wired_into_bot_data(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -84,7 +84,9 @@ class ApplicationBuildTests(unittest.TestCase):
             application = build_application(
                 self._settings(tmp, enable_corona_job=False, enable_backup_job=False)
             )
-            self.assertEqual({job.name for job in application.job_queue.jobs()}, {"timer-poll"})
+            self.assertEqual(
+                {job.name for job in application.job_queue.jobs()}, {"timer-poll", "timer-purge"}
+            )
 
 
 if __name__ == "__main__":

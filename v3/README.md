@@ -125,7 +125,7 @@ v3/
 │       └── telegram/                  Telegram adapter
 │           ├── runtime.py             typed DI container: Integrations / Services / Runtime
 │           ├── messenger.py           MessengerPort adapter over Bot (+ UnboundMessenger)
-│           ├── jobs.py                timer-poll (1 s), corona-poll (5 min), daily-backup (18:00)
+│           ├── jobs.py                timer-poll (1 s), timer-purge (03:00), corona-poll (5 min), daily-backup (18:00)
 │           ├── compat.py              forward_origin helpers (replace Message.forward_from)
 │           └── handlers/              thin presentation layer (17 modules)
 │               ├── __init__.py        register_handlers() — 40 commands + message groups 1-8
@@ -135,7 +135,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               └── legacy.py          opt-in: /cm /cyt /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (230 tests)
+└── tests/                             offline unittest suite (243 tests)
 ```
 
 ### Layers and dependency rule
@@ -227,9 +227,12 @@ Handlers obtain it with `get_runtime(context)` from `bot_data[RUNTIME_KEY]`.
   commands and ffmpeg; `scripts/backup.py` and `scripts/kandang_sarbot.py` use
   asyncio subprocesses too.
 * **Scheduling:** PTB `JobQueue` replaces the polling thread and the backup
-  thread: `timer-poll` every second, `corona-poll` every 300 s, `daily-backup`
-  at 18:00 `TZ`. Auto-deleting ASL prompts use `asyncio.create_task` +
-  `asyncio.sleep` instead of `time.sleep(5)`.
+  thread: `timer-poll` every second, `timer-purge` daily at 03:00 (deletes
+  `daftar_timer` rows with `done = 1` older than `TIMER_DONE_RETENTION_DAYS`,
+  default 7), `corona-poll` every 300 s, `daily-backup` at 18:00 `TZ`.
+  Auto-deleting ASL prompts run through `Application.create_task` +
+  `asyncio.sleep` instead of `time.sleep(5)` (the application tracks and awaits
+  them on shutdown; plain `asyncio.create_task` drops them on GC).
 * **No `time.sleep`, `threading`, `requests` anywhere** in `src/` (verified by
   grep); no sync network or sleep calls remain in handlers.
 * **Shutdown:** `post_shutdown` awaits `runtime.aclose()` (integration clients +
@@ -321,10 +324,10 @@ after delivery `TimerService.complete()` moves `waktu` to `now + repeat_seconds`
   (5 s), message non-empty, active repeating timers for the user in that chat <
   `MAX_REPEATS_PER_USER` (10); all constants live in `application/timers.py`.
 * The `timer-poll` job selects `done = 0 AND waktu <= now` ordered by
-  `waktu, rowid` (idempotent catch-up). For each due row
-  `TimerDeliveryService.deliver()` builds the message (prayer template, ban
-  action or plain `pesan - [name](tg://user?id=…)`), sends it via the messenger
-  port, then calls `TimerService.complete()`: repeating → reschedule, one-shot →
+  `waktu, rowid` (idempotent catch-up, served by `idx_daftar_timer_due`). For each
+  due row `TimerDeliveryService.deliver()` builds the message (prayer template,
+  ban action or plain `pesan - [name](tg://user?id=…)`), sends it via the
+  messenger port, then calls `TimerService.complete()`: repeating → reschedule, one-shot →
   mark done. Delivery failures still complete the row so one bad row cannot kill
   the loop.
 * `/agenda` shows `#id`, due time, message, `[ulang tiap <interval>]` for
@@ -403,7 +406,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **230 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **243 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -431,7 +434,9 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   production layout (`:!config.py` exclude, `os.execl`) and was exercised only
   against mocked git output.
 * `nudenet` is optional: if not installed, the NSFW filter logs a single warning
-  and skips detection. It loads an ONNX model (~100 MB) on first use.
+  and skips detection. It loads an ONNX model (~100 MB) on first use;
+  `NsfwService.aclose()` (called from `Integrations.aclose()` on shutdown) drops
+  the detector and runs `gc.collect()` so the model is not held forever.
 * Legacy KawalCorona API (`api.kawalcorona.com`) is dead upstream; the `/cor`,
   `/corstat` and `corona-poll` paths are implemented and unit-testable with it
   mocked, but cannot be validated against the live service.

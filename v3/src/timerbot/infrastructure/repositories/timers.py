@@ -209,3 +209,15 @@ class TimerRepository(BaseRepository):
             "WHERE CAST(chat_id AS TEXT) = ? AND CAST(user_id AS TEXT) = ? AND pesan = ?",
             (id_text(chat_id), id_text(user_id), pesan),
         )
+
+    async def purge_done(self, before: str) -> int:
+        """Delete completed one-shot timers whose due time is older than ``before``.
+
+        ``claim()`` only flips ``done = 1``; without this sweep those rows stay in
+        ``daftar_timer`` forever and every 1 s poll pays for them. Returns the
+        number of rows removed.
+        """
+        return await self._db.execute(
+            "DELETE FROM daftar_timer WHERE done = 1 AND waktu < ?",
+            (before,),
+        )

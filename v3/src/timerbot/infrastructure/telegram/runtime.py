@@ -53,7 +53,7 @@ class Integrations:
     legacy: LegacyHttpClient
 
     async def aclose(self) -> None:
-        """Release every HTTP client held by an integration."""
+        """Release every resource held by an integration (HTTP clients, NSFW model)."""
         for name, client in (
             ("sholat", self.sholat),
             ("corona", self.corona),
@@ -61,6 +61,7 @@ class Integrations:
             ("news", self.news),
             ("icetea", self.icetea),
             ("legacy", self.legacy),
+            ("nsfw", self.nsfw),
         ):
             try:
                 await client.aclose()

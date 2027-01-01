@@ -29,6 +29,21 @@ async def _auto_delete(bot, chat_id: int, message_ids: list[int], delay: float =
             continue
 
 
+def _spawn_auto_delete(context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_ids: list[int]):
+    """Start :func:`_auto_delete` as a tracked task.
+
+    ``asyncio.create_task`` only keeps a weak reference: the task can be garbage
+    collected mid-sleep and is not cancelled on shutdown. ``Application.create_task``
+    keeps a strong reference and awaits it in ``stop()``; fall back to the raw call
+    for offline harnesses whose ``application`` is a plain stub.
+    """
+    coro = _auto_delete(context.bot, chat_id, message_ids)
+    create_task = getattr(context.application, "create_task", None)
+    if create_task is not None:
+        return create_task(coro)
+    return asyncio.create_task(coro)
+
+
 async def _welcome_verified(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id: str) -> None:
     """Notify the IceTea bridge and welcome a member that just verified."""
     runtime = get_runtime(context)
@@ -40,9 +55,7 @@ async def _welcome_verified(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         chat_id=chat.id, user_id=user_id, message_id=message.message_id
     )
     reply = await message.reply_text("Welcome to the group!")
-    asyncio.create_task(
-        _auto_delete(context.bot, chat.id, [message.message_id, reply.message_id])
-    )
+    _spawn_auto_delete(context, chat.id, [message.message_id, reply.message_id])
 
 
 @requires_message
@@ -68,7 +81,7 @@ async def asl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         to_delete.append(reply.message_id)
 
     if to_delete:
-        asyncio.create_task(_auto_delete(context.bot, chat.id, to_delete))
+        _spawn_auto_delete(context, chat.id, to_delete)
 
 
 @requires_message
@@ -96,7 +109,7 @@ async def check_age(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     finally:
         if to_delete:
             to_delete.append(message.message_id)
-            asyncio.create_task(_auto_delete(context.bot, chat_id, to_delete))
+            _spawn_auto_delete(context, chat_id, to_delete)
 
 
 @requires_message

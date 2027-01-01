@@ -1,6 +1,7 @@
 """PTB JobQueue jobs replacing the legacy threads.
 
 * ``timer-poll``   – every second, delivers due ``daftar_timer`` rows
+* ``timer-purge``  – daily at 03:00, deletes old ``done = 1`` timer rows
 * ``corona-poll``  – every ``DETIK`` seconds, reports subscribed provinces
 * ``daily-backup`` – daily at 18:00, sends the source + database archive
 """
@@ -22,6 +23,8 @@ logger = logging.getLogger(__name__)
 
 BACKUP_HOUR = 18
 BACKUP_MINUTE = 0
+PURGE_HOUR = 3
+PURGE_MINUTE = 0
 
 
 async def timer_poll_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -63,6 +66,19 @@ async def daily_backup(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("daily backup failed")
 
 
+async def timer_purge_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Delete finished one-shot timers older than the retention window."""
+    runtime: Runtime = get_runtime(context)
+    try:
+        removed = await runtime.services.timers.purge_done(
+            datetime.datetime.now(), runtime.settings.timer_done_retention_days
+        )
+        if removed:
+            logger.info("purged %d completed timer rows", removed)
+    except Exception:
+        logger.exception("timer purge failed")
+
+
 def register_jobs(application: Application, settings: Settings) -> None:
     """Schedule every recurring job on the application's JobQueue."""
     job_queue = application.job_queue
@@ -77,6 +93,12 @@ def register_jobs(application: Application, settings: Settings) -> None:
         # claim() makes overlapping polls safe, so a slow batch is not skipped.
         job_kwargs={"max_instances": 3, "coalesce": True, "misfire_grace_time": 5},
     )
+    zone = ZoneInfo(settings.timezone)
+    job_queue.run_daily(
+        timer_purge_job,
+        time=datetime.time(PURGE_HOUR, PURGE_MINUTE, tzinfo=zone),
+        name="timer-purge",
+    )
     if settings.enable_corona_job:
         job_queue.run_repeating(
             corona_poll_job,
@@ -86,7 +108,6 @@ def register_jobs(application: Application, settings: Settings) -> None:
             job_kwargs={"max_instances": 1, "coalesce": True, "misfire_grace_time": 30},
         )
     if settings.enable_backup_job:
-        zone = ZoneInfo(settings.timezone)
         job_queue.run_daily(
             daily_backup,
             time=datetime.time(BACKUP_HOUR, BACKUP_MINUTE, tzinfo=zone),

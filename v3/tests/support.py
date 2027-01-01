@@ -258,6 +258,7 @@ class BotHarness:
         integ.language.detect = AsyncMock(return_value=None)
         integ.icetea.notify_asl = AsyncMock(return_value=None)
         integ.nsfw.analyse = AsyncMock(return_value=(0.1, "safe"))
+        integ.nsfw.aclose = AsyncMock(return_value=None)
         integ.sholat.aclose = AsyncMock(return_value=None)
         integ.corona.aclose = AsyncMock(return_value=None)
         integ.language.aclose = AsyncMock(return_value=None)

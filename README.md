@@ -89,6 +89,7 @@ See [`v3/.env.example`](v3/.env.example) for the annotated list.
 | `ENABLE_LEGACY_COMMANDS` | `false` | Register `/cm` `/cyt` `/usmedia` `/umedia` (and `/itungin` when API keys are set) |
 | `ENABLE_CORONA_JOB` | `false` | Run the corona subscription poller (upstream KawalCorona API is dead; off by default) |
 | `ENABLE_BACKUP_JOB` | `true` | Daily 18:00 backup upload |
+| `TIMER_DONE_RETENTION_DAYS` | `7` | Daily 03:00 sweep deletes `daftar_timer` rows with `done = 1` older than N days; `0` disables it |
 | `GITHUB_WEBHOOK_SECRET` | none | HMAC secret for the GitHub push webhook (enables the receiver together with the port below) |
 | `GITHUB_WEBHOOK_PORT` | none | Port the bot listens on for `POST /api/git_webhook` |
 | `GITHUB_NOTIFY_CHAT_ID` | `BOT_CHAT_ID` | Chat that receives GitHub push notifications |
@@ -202,10 +203,10 @@ bot-timer-telegram/
     │       └── telegram/
     │           ├── runtime.py      typed DI container (Integrations/Services/Runtime)
     │           ├── messenger.py    MessengerPort adapter over Bot
-    │           ├── jobs.py         timer-poll, corona-poll, daily-backup
+    │           ├── jobs.py         timer-poll, timer-purge, corona-poll, daily-backup
     │           ├── compat.py       forward_origin helpers
     │           └── handlers/       thin presentation layer (17 modules)
-    └── tests/                      unittest suite (offline, 230 tests)
+    └── tests/                      unittest suite (offline, 243 tests)
 ```
 
 Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
@@ -216,7 +217,7 @@ runtime container and render the result.
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t . -v   # stdlib unittest (230 tests, offline)
+python -m unittest discover -s tests -t . -v   # stdlib unittest (243 tests, offline)
 python -m compileall -q src scripts            # syntax check
 python -m pyflakes src scripts tests           # lint
 # with dev extras (pip install -e ".[dev]"):

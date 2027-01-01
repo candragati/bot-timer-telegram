@@ -213,6 +213,18 @@ class TimerService:
         await self._timers.mark_done(timer.id)
         return None
 
+    async def purge_done(self, now: datetime.datetime, retain_days: int) -> int:
+        """Delete ``done = 1`` rows older than ``retain_days``.
+
+        ``claim()`` leaves finished one-shot timers in ``daftar_timer``; the daily
+        cleanup job trims them so the 1 s poll stays cheap. A non-positive
+        ``retain_days`` disables the sweep and returns 0.
+        """
+        if retain_days <= 0:
+            return 0
+        cutoff = format_timestamp(now - datetime.timedelta(days=retain_days))
+        return await self._timers.purge_done(cutoff)
+
 
 class TimerDeliveryService:
     """Turns a due :class:`Timer` into a Telegram message and advances it."""
