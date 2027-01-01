@@ -96,6 +96,52 @@ def available() -> bool:
         return False
 
 
+#: yt-dlp added ``js_runtimes`` in 2026.02.21; older builds ignore the option
+#: and always fail with "Requested format is not available" on YouTube.
+MIN_YTDLP = (2026, 2, 21)
+
+
+def ytdlp_version() -> str:
+    """Installed yt-dlp version string, or ``""`` when unavailable."""
+    try:
+        from yt_dlp.version import __version__
+
+        return str(__version__)
+    except Exception:
+        return ""
+
+
+def ytdlp_supports_js_runtime() -> bool:
+    """True when the installed yt-dlp is new enough to accept ``js_runtimes``."""
+    version = ytdlp_version()
+    if not version:
+        return False
+    parts = []
+    for chunk in version.split("."):
+        digits = "".join(ch for ch in chunk if ch.isdigit())
+        if digits:
+            parts.append(int(digits))
+    return tuple(parts[:3]) >= MIN_YTDLP
+
+
+def runtime_diagnostic() -> str:
+    """One-line state for failure hints: yt-dlp version, runtime, cookie file."""
+    runtime = js_runtime()
+    if runtime:
+        name, options = next(iter(runtime.items()))
+        where = options.get("path") or "path"
+        runtime_text = f"{name}:{where}"
+    else:
+        runtime_text = "TIDAK ADA"
+    supported = ytdlp_supports_js_runtime()
+    parts = [
+        f"yt-dlp {ytdlp_version() or 'tidak terpasang'}",
+        f"runtime {runtime_text}",
+        "js_runtimes didukung" if supported else "TERLALU TUA (< 2026.02.21)",
+    ]
+    return " · ".join(parts)
+
+
 def ffmpeg_location() -> str | None:
     """Path to ffmpeg for yt-dlp post-processing (``None`` when missing)."""
     configured = os.environ.get("FFMPEG_LOCATION") or os.environ.get("YTDLP_FFMPEG")
@@ -500,7 +546,13 @@ def hint_error(message: str) -> str:
         return "ukuran file melebihi batas"
     for fragment, hint in ERROR_HINTS:
         if fragment in lowered:
-            return f"{message}\n\n💡 {hint}"
+            text = f"{message}\n\n💡 {hint}"
+            if "requested format" in fragment and not ytdlp_supports_js_runtime():
+                text += (
+                    "\nyt-dlp versimu terlalu tua (butuh >= 2026.02.21 untuk "
+                    "`js_runtimes`) — jalankan `/bash pip install -U yt-dlp`."
+                )
+            return f"{text}\n🔧 {runtime_diagnostic()}"
     return message
 
 

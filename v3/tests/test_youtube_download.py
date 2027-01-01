@@ -172,6 +172,74 @@ class ErrorHintTests(unittest.TestCase):
             self.assertIsNone(youtube.js_runtime())
 
 
+class RuntimeDiagnosticTests(unittest.TestCase):
+    """The failure hint must say which half is missing: yt-dlp version or runtime."""
+
+    def test_version_compare_knows_the_minimum(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(youtube, "ytdlp_version", return_value="2026.12.12"):
+            self.assertTrue(youtube.ytdlp_supports_js_runtime())
+        with patch.object(youtube, "ytdlp_version", return_value="2026.01.29"):
+            self.assertFalse(youtube.ytdlp_supports_js_runtime())
+        with patch.object(youtube, "ytdlp_version", return_value="2026.02.21"):
+            self.assertTrue(youtube.ytdlp_supports_js_runtime())
+        with patch.object(youtube, "ytdlp_version", return_value=""):
+            self.assertFalse(youtube.ytdlp_supports_js_runtime())
+
+    def test_diagnostic_reports_missing_runtime(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(youtube, "js_runtime", return_value=None), patch.object(
+            youtube, "ytdlp_version", return_value="2026.12.12"
+        ):
+            text = youtube.runtime_diagnostic()
+        self.assertIn("yt-dlp 2026.12.12", text)
+        self.assertIn("runtime TIDAK ADA", text)
+        self.assertIn("js_runtimes didukung", text)
+
+    def test_diagnostic_flags_an_old_ytdlp(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(
+            youtube, "js_runtime", return_value={"deno": {"path": "/x/deno"}}
+        ), patch.object(youtube, "ytdlp_version", return_value="2026.01.29"):
+            text = youtube.runtime_diagnostic()
+        self.assertIn("runtime deno:/x/deno", text)
+        self.assertIn("TERLALU TUA", text)
+
+    def test_hint_advises_upgrading_an_old_ytdlp(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(youtube, "js_runtime", return_value=None), patch.object(
+            youtube, "ytdlp_version", return_value="2026.01.29"
+        ):
+            message = youtube.hint_error("Requested format is not available")
+        self.assertIn("pip install -U yt-dlp", message)
+
+    def test_hint_does_not_advise_upgrade_when_current(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(youtube, "js_runtime", return_value=None), patch.object(
+            youtube, "ytdlp_version", return_value="2026.12.12"
+        ):
+            message = youtube.hint_error("Requested format is not available")
+        self.assertNotIn("pip install -U yt-dlp", message)
+
+    def test_hint_carries_the_diagnostic(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(youtube, "js_runtime", return_value=None), patch.object(
+            youtube, "ytdlp_version", return_value="2026.12.12"
+        ):
+            message = youtube.hint_error(
+                "ERROR: [youtube] x: Requested format is not available"
+            )
+        self.assertIn("💡", message)
+        self.assertIn("🔧", message)
+        self.assertIn("runtime TIDAK ADA", message)
+
+
 class JsRuntimeBootstrapTests(unittest.TestCase):
     """No runtime anywhere -> ensure_js_runtime() downloads deno once."""
 
