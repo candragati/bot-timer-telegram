@@ -187,9 +187,12 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if message is None or chat is None:
         return
     url = _first_url(message)
-    if not url and message.reply_to_message is not None:
-        # ``/cm`` as a reply with no args: take the link from the replied-to message.
-        url = _first_url(message.reply_to_message)
+    reply_target = message.message_id
+    if message.reply_to_message is not None:
+        # ``/cm`` as a reply: take the link from the replied-to message and answer there.
+        reply_target = message.reply_to_message.message_id
+        if not url:
+            url = _first_url(message.reply_to_message)
     if not url:
         await message.reply_text("pakai: /cm <link sosmed> (Instagram/TikTok/Facebook/Twitter/Reddit)")
         return
@@ -206,7 +209,7 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             parse_mode="Markdown",
         )
         return
-    status_msg = await message.reply_text("⏳ processing...")
+    status_msg = await message.reply_text("⏳ processing...", reply_to_message_id=reply_target)
 
     link = f"{base.rstrip('/')}/{sosmed}?url={quote(url, safe='')}"
     headers = {}
@@ -239,10 +242,10 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     medias = _to_input_media(items)
     try:
-        await _send_media_chunks(context.bot, chat.id, medias, message.message_id)
+        await _send_media_chunks(context.bot, chat.id, medias, reply_target)
     except BadRequest:
         if not await _resend_downloaded(
-            context.bot, chat.id, items, message.message_id, runtime.integrations.legacy.client
+            context.bot, chat.id, items, reply_target, runtime.integrations.legacy.client
         ):
             await _edit_status(status_msg, "❌ gagal mengirim media")
             return
@@ -264,7 +267,7 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 try:
                     await context.bot.send_video(
                         chat_id=chat.id, video=handle, caption=strip_query(url),
-                        reply_to_message_id=message.message_id,
+                        reply_to_message_id=reply_target,
                     )
                 finally:
                     await asyncio.to_thread(handle.close)

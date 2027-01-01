@@ -134,13 +134,17 @@ class LegacyCommandTests(unittest.IsolatedAsyncioTestCase):
             "cek ini https://www.instagram.com/p/abc/",
             update.effective_chat,
             update.effective_user,
+            message_id=77,
         )
         await legacy.cm(update, context)
         self.assertEqual(
             client.calls[0][1],
             "http://api.test/api/ig?url=https%3A%2F%2Fwww.instagram.com%2Fp%2Fabc%2F",
         )
-        self.assertTrue(any(name == "send_media_group" for name, _a, _k in self.h.bot.calls))
+        media_calls = [k for name, _a, k in self.h.bot.calls if name == "send_media_group"]
+        self.assertTrue(media_calls)
+        self.assertEqual(media_calls[0].get("reply_to_message_id"), 77)
+        self.assertEqual(update.effective_message.reply_kwargs[0].get("reply_to_message_id"), 77)
 
     async def test_cm_reports_api_failure(self) -> None:
         client = FakeLegacyClient(get=FakeResponse({"success": False, "msg": "gagal total"}))
