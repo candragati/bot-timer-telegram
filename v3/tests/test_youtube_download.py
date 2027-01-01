@@ -176,6 +176,39 @@ class ErrorHintTests(unittest.TestCase):
             self.assertIsNone(youtube.js_runtime())
 
 
+class BrokenYtdlpTests(unittest.TestCase):
+    """2026.10.21/2026.10.26 list zero YouTube formats (web client removed, #18131)."""
+
+    def test_window_is_detected(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        for version in ("2026.10.21", "2026.10.26"):
+            with patch.object(youtube, "ytdlp_version", return_value=version):
+                self.assertTrue(youtube.ytdlp_broken(), version)
+        for version in ("2026.10.20", "2026.11.23", "2026.12.06", "2026.12.12"):
+            with patch.object(youtube, "ytdlp_version", return_value=version):
+                self.assertFalse(youtube.ytdlp_broken(), version)
+
+    def test_hint_tells_the_user_to_upgrade(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(youtube, "ytdlp_version", return_value="2026.10.21"):
+            message = youtube.hint_error(
+                "ERROR: [youtube] x: Requested format is not available"
+            )
+        self.assertIn("2026.10.21/2026.10.26 rusak", message)
+        self.assertIn("pip install -U yt-dlp", message)
+        self.assertIn(">= 2026.11.23", message)
+
+    def test_diagnostic_flags_the_broken_build(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(youtube, "ytdlp_version", return_value="2026.10.21"):
+            text = youtube.runtime_diagnostic()
+        self.assertIn("VERSI RUSAK", text)
+        self.assertIn("2026.11.23", text)
+
+
 class RuntimeVersionTests(unittest.TestCase):
     """yt-dlp silently ignores runtimes below node 22 / deno 2.3 / bun 1.2.11."""
 

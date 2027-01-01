@@ -100,6 +100,14 @@ def available() -> bool:
 #: and always fail with "Requested format is not available" on YouTube.
 MIN_YTDLP = (2026, 2, 21)
 
+#: Builds 2026.10.21/2026.10.26 cannot list a single YouTube format (the
+#: ``web`` client was temporarily removed from the defaults, #18131); every
+#: request fails "Requested format is not available" regardless of cookies or
+#: JS runtime. Verified here: 2026.10.21/2026.10.26 fail, 2026.11.23 -> 31
+#: formats, 2026.12.06/2026.12.12 -> 26 formats. Those broken builds were
+#: published before the fix, so any version in this window must be rejected.
+BROKEN_YTDLP_WINDOW = ((2026, 10, 21), (2026, 11, 23))
+
 
 def ytdlp_version() -> str:
     """Installed yt-dlp version string, or ``""`` when unavailable."""
@@ -111,17 +119,30 @@ def ytdlp_version() -> str:
         return ""
 
 
+def _version_tuple(version: str) -> tuple[int, ...]:
+    """``"2026.10.21"`` -> ``(2026, 10, 21)``; empty tuple when unparseable."""
+    parts: list[int] = []
+    for chunk in version.split("."):
+        digits = "".join(ch for ch in chunk if ch.isdigit())
+        if digits:
+            parts.append(int(digits))
+    return tuple(parts[:3])
+
+
 def ytdlp_supports_js_runtime() -> bool:
     """True when the installed yt-dlp is new enough to accept ``js_runtimes``."""
     version = ytdlp_version()
     if not version:
         return False
-    parts = []
-    for chunk in version.split("."):
-        digits = "".join(ch for ch in chunk if ch.isdigit())
-        if digits:
-            parts.append(int(digits))
-    return tuple(parts[:3]) >= MIN_YTDLP
+    return _version_tuple(version) >= MIN_YTDLP
+
+
+def ytdlp_broken() -> bool:
+    """True for builds in the window where no YouTube format demuxes work."""
+    parsed = _version_tuple(ytdlp_version())
+    if not parsed:
+        return False
+    return BROKEN_YTDLP_WINDOW[0] <= parsed < BROKEN_YTDLP_WINDOW[1]
 
 
 def rejected_runtimes() -> list[str]:
@@ -155,6 +176,8 @@ def runtime_diagnostic() -> str:
         f"runtime {runtime_text}",
         "js_runtimes didukung" if supported else "TERLALU TUA (< 2026.02.21)",
     ]
+    if ytdlp_broken():
+        parts.append("VERSI RUSAK (2026.10.21/26) — upgrade ke >= 2026.11.23")
     rejected = rejected_runtimes()
     if rejected:
         parts.append("ditolak: " + "; ".join(rejected[:3]))
@@ -655,6 +678,12 @@ def hint_error(message: str) -> str:
                 text += (
                     "\nyt-dlp versimu terlalu tua (butuh >= 2026.02.21 untuk "
                     "`js_runtimes`) — jalankan `/bash pip install -U yt-dlp`."
+                )
+            if "requested format" in fragment and ytdlp_broken():
+                text += (
+                    "\nyt-dlp 2026.10.21/2026.10.26 rusak untuk YouTube "
+                    "(klien `web` dihapus sementara, #18131) — "
+                    "jalankan `/bash pip install -U yt-dlp` (>= 2026.11.23)."
                 )
             return f"{text}\n🔧 {runtime_diagnostic()}"
     return message
