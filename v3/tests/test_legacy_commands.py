@@ -227,6 +227,33 @@ class LegacyCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]["audio_format"], "mp3")
         self.assertIsNone(calls[0]["max_height"])
 
+    async def test_await_with_idle_timeout_keeps_running_while_progress(self) -> None:
+        import asyncio
+        import time as _time
+
+        last = [_time.monotonic()]
+
+        async def ticker():
+            for _ in range(6):
+                await asyncio.sleep(0.05)
+                last[0] = _time.monotonic()
+            return "done"
+
+        result = await legacy._await_with_idle_timeout(ticker(), last, timeout=0.15, poll=0.02)
+        self.assertEqual(result, "done")
+
+    async def test_await_with_idle_timeout_raises_when_stuck(self) -> None:
+        import asyncio
+        import time as _time
+
+        last = [_time.monotonic()]
+
+        async def sleeper():
+            await asyncio.sleep(5)
+
+        with self.assertRaises(asyncio.TimeoutError):
+            await legacy._await_with_idle_timeout(sleeper(), last, timeout=0.1, poll=0.02)
+
     # --- /cyt ---------------------------------------------------------------
     async def test_cyt_success_sends_video(self) -> None:
         client = FakeLegacyClient(

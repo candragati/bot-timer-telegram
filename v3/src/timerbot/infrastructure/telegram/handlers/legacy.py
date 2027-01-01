@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
 MEDIA_CHUNK_SIZE = 10
 MEDIA_SEND_WORKERS = 16
 
-#: Hard ceiling for one yt-dlp download (probe 90 s) so /cyt can never hang forever.
+#: Idle ceiling for one yt-dlp download: no progress for this long = stuck (probe 90 s).
 YTDLP_TIMEOUT_SECONDS = float(os.environ.get("CYT_TIMEOUT", "900"))
 YTDLP_PROBE_TIMEOUT_SECONDS = 90.0
 
@@ -829,6 +829,28 @@ def _cyt_audio_format(args: list[str]) -> str | None:
     return None
 
 
+async def _await_with_idle_timeout(awaitable, last_activity: list[float], timeout: float,
+                                     poll: float = 2.0):
+    """Await ``awaitable``; raise TimeoutError only after ``timeout`` s without activity.
+
+    ``last_activity`` is a one-element list holding the monotonic timestamp of the
+    last progress sample (updated by the yt-dlp progress hook from its worker
+    thread). A download that keeps moving never times out, however long it runs.
+    """
+    task = asyncio.ensure_future(awaitable)
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=poll)
+            if done:
+                return task.result()
+            if time.monotonic() - last_activity[0] > timeout:
+                task.cancel()
+                raise asyncio.TimeoutError
+    finally:
+        if not task.done():
+            task.cancel()
+
+
 def _cyt_video_height(args: list[str]) -> int | None:
     """``--video <height>`` flag (144-2160); ``None`` when absent or invalid."""
     for index, arg in enumerate(args):
@@ -922,38 +944,45 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
         cookie_arg = str(temp_cookies) if temp_cookies else None
         live = _LiveStatus(context, status)
         started = time.monotonic()
+        last_activity = [started]
         timeout_tick = asyncio.create_task(_tick_status(live, started, label))
+
+        def _on_progress(sample) -> None:
+            last_activity[0] = time.monotonic()
+            live.update(
+                youtube.render_download_status(
+                    label, sample, title=info.title or sample.title,
+                    elapsed=time.monotonic() - started,
+                ),
+                progress=not sample.status.startswith("stage:"),
+            )
+
         try:
             info = await asyncio.wait_for(
                 asyncio.to_thread(youtube.probe_sync, url, cookies=cookie_arg),
                 timeout=YTDLP_PROBE_TIMEOUT_SECONDS,
             )
+            last_activity[0] = time.monotonic()
             if info.title:
                 live.update(
                     youtube.render_download_status(label, None, title=info.title),
                     force=True,
                 )
-            download = await asyncio.wait_for(
+            download = await _await_with_idle_timeout(
                 asyncio.to_thread(
                     youtube.download_sync, url, out_dir=out_dir, cookies=cookie_arg,
                     max_filesize=limit,
                     max_height=max_height or youtube.DEFAULT_MAX_HEIGHT,
                     audio_only=bool(audio_format),
                     audio_format=audio_format or "opus",
-                    on_progress=lambda sample: live.update(
-                        youtube.render_download_status(
-                            label, sample, title=info.title or sample.title,
-                            elapsed=time.monotonic() - started,
-                        ),
-                        progress=not sample.status.startswith("stage:"),
-                    ),
+                    on_progress=_on_progress,
                 ),
-                timeout=YTDLP_TIMEOUT_SECONDS,
+                last_activity, YTDLP_TIMEOUT_SECONDS,
             )
         except asyncio.TimeoutError:
-            logger.warning("/cyt timeout url=%s after %.0fs", url, YTDLP_TIMEOUT_SECONDS)
+            logger.warning("/cyt stuck url=%s (no progress %.0fs)", url, YTDLP_TIMEOUT_SECONDS)
             await live.flush(
-                f"❌ Timeout: unduhan melebihi {int(YTDLP_TIMEOUT_SECONDS)} detik"
+                f"❌ Timeout: tidak ada progress selama {int(YTDLP_TIMEOUT_SECONDS)} detik"
             )
             return
         except Exception as exc:  # yt-dlp/youtube must never raise, but guard anyway
@@ -1267,9 +1296,11 @@ async def _yt_callback_body(update, context, query, kind: str, video_id: str, va
         cookie_arg = str(temp_cookies) if temp_cookies else None
         live = _LiveStatus(context, status)
         started = time.monotonic()
+        last_activity = [started]
         timeout_tick = asyncio.create_task(_tick_status(live, started, label))
 
         def on_progress(sample) -> None:
+            last_activity[0] = time.monotonic()
             live.update(
                 youtube.render_download_status(
                     label, sample, title=sample.title or title_hint[0],
@@ -1281,25 +1312,25 @@ async def _yt_callback_body(update, context, query, kind: str, video_id: str, va
         title_hint = [""]
         try:
             if kind == "audio":
-                download = await asyncio.wait_for(
+                download = await _await_with_idle_timeout(
                     asyncio.to_thread(
                         youtube.download_sync, url, out_dir=out_dir,
                         audio_only=True, audio_format=value, cookies=cookie_arg,
                         max_filesize=limit, on_progress=on_progress,
                     ),
-                    timeout=YTDLP_TIMEOUT_SECONDS,
+                    last_activity, YTDLP_TIMEOUT_SECONDS,
                 )
             else:
                 try:
                     height = int(value)
                 except ValueError:
                     height = youtube.DEFAULT_MAX_HEIGHT
-                download = await asyncio.wait_for(
+                download = await _await_with_idle_timeout(
                     asyncio.to_thread(
                         youtube.download_sync, url, out_dir=out_dir, max_height=height,
                         cookies=cookie_arg, max_filesize=limit, on_progress=on_progress,
                     ),
-                    timeout=YTDLP_TIMEOUT_SECONDS,
+                    last_activity, YTDLP_TIMEOUT_SECONDS,
                 )
             if not download.ok or download.path is None:
                 tb = youtube.LAST_FAILURE_TRACEBACK
@@ -1314,9 +1345,9 @@ async def _yt_callback_body(update, context, query, kind: str, video_id: str, va
                 cookies=cookie_arg,
             )
         except asyncio.TimeoutError:
-            logger.warning("/cyt button timeout url=%s after %.0fs", url, YTDLP_TIMEOUT_SECONDS)
+            logger.warning("/cyt button stuck url=%s (no progress %.0fs)", url, YTDLP_TIMEOUT_SECONDS)
             await live.flush(
-                f"❌ Timeout: unduhan melebihi {int(YTDLP_TIMEOUT_SECONDS)} detik"
+                f"❌ Timeout: tidak ada progress selama {int(YTDLP_TIMEOUT_SECONDS)} detik"
             )
             return
         finally:
