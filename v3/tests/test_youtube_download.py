@@ -344,6 +344,92 @@ class BinaryBackendTests(unittest.TestCase):
         self.assertIn("backend binary yt-dlp_linux", text)
 
 
+class RuntimeRetryTests(unittest.TestCase):
+    """A runtime yt-dlp accepts can still fail the challenge; retry the next one."""
+
+    def test_runtime_choices_are_ordered_deno_first(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(
+            youtube, "_candidate_paths",
+            side_effect=lambda runtime: [f"/x/{runtime}"] if runtime in {"diagnostic"} else [],
+        ), patch.object(youtube, "_deno_candidates", return_value=[]), patch.dict(
+            "os.environ", {"YTDLP_JS_RUNTIME": ""}
+        ), patch("subprocess.run", side_effect=FileNotFoundError):
+            self.assertEqual(youtube._runtime_choices(), [])
+
+    def test_binary_attempts_retry_the_next_runtime_on_challenge_error(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        seen: list[str] = []
+
+        def fake_info(args):
+            runtime = args[args.index("--js-runtimes") + 1] if "--js-runtimes" in args else ""
+            seen.append(runtime)
+            if runtime.startswith("node:"):
+                return None, "WARNING: Only images are available\nERROR: Requested format is not available."
+            return {"id": "abc", "title": "T"}, ""
+
+        with patch.object(
+            youtube, "_runtime_choices",
+            return_value=[{"node": {"path": "/bad/node"}}, {"deno": {"path": "/good/deno"}}],
+        ), patch.object(youtube, "_binary_info", side_effect=fake_info):
+            info, error = youtube._binary_attempts(
+                lambda runtime: ["--js-runtimes", f"{next(iter(runtime.items()))[0]}:{next(iter(runtime.items()))[1]['path']}"],
+                "https://youtu.be/abc",
+            )
+        self.assertIsNotNone(info)
+        self.assertEqual(error, "")
+        self.assertEqual(seen, ["node:/bad/node", "deno:/good/deno"])
+
+    def test_non_challenge_error_is_not_retried(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        calls: list[int] = []
+
+        def fake_info(args):
+            calls.append(1)
+            return None, "ERROR: [youtube] x: Video unavailable"
+
+        with patch.object(
+            youtube, "_runtime_choices",
+            return_value=[{"node": {"path": "/bad/node"}}, {"deno": {"path": "/good/deno"}}],
+        ), patch.object(youtube, "_binary_info", side_effect=fake_info):
+            info, error = youtube._binary_attempts(lambda runtime: [], "u")
+        self.assertIsNone(info)
+        self.assertIn("Video unavailable", error)
+        self.assertEqual(len(calls), 1)
+
+    def test_error_keeps_full_stderr_context(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        stderr = (
+            "WARNING: Only images are available for download\n"
+            "ERROR: [youtube] x: n challenge solving failed: no supported JS runtime\n"
+            "ERROR: [youtube] x: Requested format is not available.\n"
+        )
+        with patch.object(youtube, "_run_binary", return_value=(False, "", stderr)):
+            info, error = youtube._binary_info(["--print-json"])
+        self.assertIsNone(info)
+        self.assertIn("n challenge solving failed", error)
+        self.assertIn("Only images are available", error)
+
+    def test_stored_deno_is_part_of_the_deno_candidates(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp:
+            stored = Path(tmp) / "storage" / "deno"
+            stored.parent.mkdir(parents=True)
+            stored.write_bytes(DENO_STUB)
+            stored.chmod(0o755)
+            with patch.dict("os.environ", {"TIMERBOT_BASE_DIR": tmp}), patch(
+                "timerbot.infrastructure.integrations.youtube.shutil.which",
+                return_value=None,
+            ), patch.object(youtube, "_runtime_candidates", return_value=[]):
+                candidates = youtube._candidate_paths("deno")
+        self.assertIn(str(stored), candidates)
+
+
 class BrokenYtdlpTests(unittest.TestCase):
     """2026.10.21/2026.10.26 list zero YouTube formats (web client removed, #18131)."""
 

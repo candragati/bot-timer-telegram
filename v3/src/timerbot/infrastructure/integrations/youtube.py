@@ -434,7 +434,13 @@ def runtime_supported(runtime: str, path: str) -> bool:
 
 
 def _candidate_paths(runtime: str) -> list[str]:
-    """All paths that might be ``runtime``, version-checked ones first."""
+    """All paths that might be ``runtime``, version-checked ones first.
+
+    For deno the self-installed copy in the project ``storage`` dir is part of
+    the list, so it is evaluated with the other deno candidates and therefore
+    *before* any node: the previous ordering let a node found on PATH shadow a
+    working stored deno.
+    """
     import shutil
 
     paths: list[str] = []
@@ -444,6 +450,10 @@ def _candidate_paths(runtime: str) -> list[str]:
     for candidate in _runtime_candidates(runtime):
         if candidate not in paths:
             paths.append(candidate)
+    if runtime == "deno":
+        for stored in _deno_candidates():
+            if stored.is_file() and os.access(stored, os.X_OK) and str(stored) not in paths:
+                paths.append(str(stored))
     return paths
 
 
@@ -612,20 +622,65 @@ def ensure_ytdlp_binary(base_dir: Path | None = None) -> str | None:
         return None
 
 
-def _binary_common_args(cookies: str | None) -> list[str]:
-    """Common CLI flags mirroring :func:`_base_options`."""
+def _runtime_choices() -> list[dict]:
+    """Every usable JS runtime, preferred first, for retry-on-failure.
+
+    ``js_runtime()`` picks one; a runtime can still fail at solving the
+    challenge (e.g. a wrapper that rejects yt-dlp's ``--permission`` flag), so
+    the helpers try the remaining supported runtimes before giving up.
+    """
+    choices: list[dict] = []
+    configured = os.environ.get("YTDLP_JS_RUNTIME")
+    if configured:
+        name, _, path = configured.partition(":")
+        runtime = name.strip().lower()
+        if runtime in {"node", "deno", "bun", "quickjs"}:
+            choices.append({runtime: {"path": path.strip()} if path.strip() else {}})
+    for runtime in ("deno", "node", "bun"):
+        for candidate in _candidate_paths(runtime):
+            if runtime_supported(runtime, candidate):
+                entry = {runtime: {"path": candidate}}
+                if entry not in choices:
+                    choices.append(entry)
+    for stored in _deno_candidates():
+        if stored.is_file() and os.access(stored, os.X_OK) and runtime_supported("deno", str(stored)):
+            entry = {"deno": {"path": str(stored)}}
+            if entry not in choices:
+                choices.append(entry)
+    return choices
+
+
+def _binary_common_args(cookies: str | None, runtime: dict | None = None) -> list[str]:
+    """Common CLI flags mirroring :func:`_base_options`.
+
+    ``runtime`` overrides the auto-chosen runtime (used by the retry loop).
+    """
     args: list[str] = ["--no-warnings", "--no-progress", "--no-playlist", "--socket-timeout", "30", "--retries", "3"]
     location = ffmpeg_location()
     if location:
         args += ["--ffmpeg-location", location]
-    runtime = js_runtime()
-    if runtime:
-        name, options = next(iter(runtime.items()))
+    chosen = runtime if runtime is not None else js_runtime()
+    if chosen:
+        name, options = next(iter(chosen.items()))
         args += ["--js-runtimes", f"{name}:{options.get('path')}" if options.get("path") else name]
         args += ["--remote-components", "ejs:github"]
     if cookies:
         args += ["--cookies", cookies]
     return args
+
+
+#: Error fragment meaning "the JS runtime could not solve the challenge".
+CHALLENGE_ERROR_MARKERS = (
+    "requested format is not available",
+    "only images are available",
+    "challenge solving failed",
+    "no supported javascript runtime",
+)
+
+
+def _looks_like_runtime_failure(message: str) -> bool:
+    lowered = message.lower()
+    return any(marker in lowered for marker in CHALLENGE_ERROR_MARKERS)
 
 
 def _run_binary(args: list[str], timeout: float = 900.0) -> tuple[bool, str, str]:
@@ -645,27 +700,74 @@ def _run_binary(args: list[str], timeout: float = 900.0) -> tuple[bool, str, str
 
 
 def _binary_info(args: list[str]) -> tuple[dict | None, str]:
-    """Run the binary with ``--print-json`` and parse the last JSON line."""
+    """Run the binary with ``--print-json`` and parse the last JSON line.
+
+    The returned error keeps the **whole** stderr (tail) instead of only the
+    last line: with a failing JS runtime yt-dlp prints the real reason first
+    ("n challenge solving failed", "Only images are available") and the
+    generic "Requested format is not available" last. Keeping only the last
+    line hid the diagnosis.
+    """
     import json
 
     ok, stdout, stderr = _run_binary(args)
     lines = [line for line in stdout.splitlines() if line.strip().startswith("{")]
     if not lines:
-        message = stderr.strip().splitlines()[-1] if stderr.strip() else "tidak ada keluaran yt-dlp"
-        return None, message
+        detail = stderr.strip()
+        if detail:
+            # prefer the first ERROR/WARNING-looking line, keep the rest as context
+            return None, detail[-1500:]
+        return None, "tidak ada keluaran yt-dlp"
     try:
         info = json.loads(lines[-1])
     except Exception as exc:
         return None, f"gagal parse JSON yt-dlp: {exc}"
     if not ok and not info.get("id"):
-        return None, stderr.strip()[-500:] or "yt-dlp gagal"
+        return None, stderr.strip()[-1500:] or "yt-dlp gagal"
     return info, ""
+
+
+def _binary_attempts(build_args, url: str) -> tuple[dict | None, str]:
+    """Try the preferred runtime, then the remaining ones on challenge errors.
+
+    ``build_args(runtime)`` returns the full argv for a runtime choice. A
+    runtime that yt-dlp accepts but that cannot solve the challenge (a node
+    wrapper rejecting ``--permission``, for instance) fails with the generic
+    "Requested format is not available"; retrying with the other supported
+    runtimes (e.g. a stored deno) recovers without user action.
+    """
+    choices = _runtime_choices()
+    if not choices:
+        info, error = _binary_info(build_args(None))
+        return info, error
+    last_error = ""
+    for index, runtime in enumerate(choices):
+        info, error = _binary_info(build_args(runtime))
+        if info is not None:
+            if index and _looks_like_runtime_failure(last_error):
+                logger.info("yt-dlp binary recovered with runtime %s", list(runtime))
+            return info, ""
+        last_error = error
+        if not _looks_like_runtime_failure(error):
+            return None, error
+        logger.info(
+            "yt-dlp binary challenge failed with runtime %s, trying next (%s)",
+            list(runtime), error.splitlines()[0][:120] if error else "",
+        )
+    return None, last_error
 
 
 def probe_binary(url: str, *, cookies: str | None = None) -> VideoInfo:
     """Metadata probe through the standalone binary."""
-    args = ["--skip-download", "--print-json", *_binary_common_args(cookies), url]
-    info, error = _binary_info(args)
+    info, error = _binary_attempts(
+        lambda runtime: [
+            "--skip-download",
+            "--print-json",
+            *_binary_common_args(cookies, runtime),
+            url,
+        ],
+        url,
+    )
     if info is None:
         return VideoInfo(error=hint_error(error))
     return VideoInfo(**_metadata(info))
@@ -684,23 +786,27 @@ def download_binary(
     """Download via the standalone binary; returns a :class:`Download`."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    args = [
-        "--no-simulate",
-        "--print-json",
-        "-o",
-        str(out_dir / "%(title).120s [%(id)s].%(ext)s"),
-        "--restrict-filenames",
-        *_binary_common_args(cookies),
-    ]
-    if max_filesize:
-        args += ["--max-filesize", str(max_filesize)]
     codec = AUDIO_FORMATS.get(audio_format, audio_format)
-    if audio_only:
-        args += ["-f", "bestaudio/best", "-x", "--audio-format", codec, "--audio-quality", "192"]
-    else:
-        args += ["-f", _format_for(max_height), "--merge-output-format", "mp4"]
-    args.append(url)
-    info, error = _binary_info(args)
+
+    def build_args(runtime: dict | None) -> list[str]:
+        args = [
+            "--no-simulate",
+            "--print-json",
+            "-o",
+            str(out_dir / "%(title).120s [%(id)s].%(ext)s"),
+            "--restrict-filenames",
+            *_binary_common_args(cookies, runtime),
+        ]
+        if max_filesize:
+            args += ["--max-filesize", str(max_filesize)]
+        if audio_only:
+            args += ["-f", "bestaudio/best", "-x", "--audio-format", codec, "--audio-quality", "192"]
+        else:
+            args += ["-f", _format_for(max_height), "--merge-output-format", "mp4"]
+        args.append(url)
+        return args
+
+    info, error = _binary_attempts(build_args, url)
     if info is None:
         return Download(path=None, error=hint_error(error))
     downloaded = info.get("_filename") or info.get("filename") or ""
