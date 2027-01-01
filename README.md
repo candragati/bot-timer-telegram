@@ -85,7 +85,7 @@ See [`v3/.env.example`](v3/.env.example) for the annotated list.
 | `GIT_BRANCH` | current branch | Branch pulled by `/restart_pull` |
 | `RESTART_FILE` | `/tmp/bot_restart_info.json` | File `/restart_pull` writes before re-exec, read back on startup to report the restart |
 | `DROP_PENDING_UPDATES` | `true` | `run_polling(drop_pending_updates=...)`: ignore updates queued while the bot was offline (no burst of old commands on start); set `false` to process the backlog |
-| `BOT_API_URL` | none | Optional custom Bot API endpoint (e.g. `http://127.0.0.1:8082/`); empty, `none` or unreachable at startup falls back to `https://api.telegram.org` |
+| `BOT_API_URL` | none | Local Bot API server (e.g. `http://127.0.0.1:8082/`, `--local` mode) used **only as the large-file fallback**: updates/messages always go to `https://api.telegram.org`; uploads failing with "file is too big" (413) are replayed against this URL |
 | `ENABLE_LEGACY_COMMANDS` | `false` | Register `/cm` `/cyt` `/usmedia` `/umedia` (and `/itungin` when API keys are set) |
 | `ENABLE_CORONA_JOB` | `false` | Run the corona subscription poller (upstream KawalCorona API is dead; off by default) |
 | `ENABLE_BACKUP_JOB` | `true` | Daily 18:00 backup upload |

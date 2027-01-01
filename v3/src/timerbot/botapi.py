@@ -55,3 +55,123 @@ def pick_bot_api(settings: Settings) -> str:
         base, OFFICIAL_BOT_API,
     )
     return OFFICIAL_BOT_API
+
+
+# --------------------------------------------------------------------------- #
+# Local Bot API fallback for oversized uploads
+# --------------------------------------------------------------------------- #
+
+_FILE_TOO_LARGE_HINTS = (
+    "file is too big",
+    "file is too large",
+    "file too large",
+    "request entity too large",
+    "payload too large",
+    "entity too large",
+)
+
+#: Bot instances (by id) that should replay oversized uploads on the local server.
+_FALLBACK_BASE: dict[int, str] = {}
+_FALLBACK_BOTS: dict[int, object] = {}
+_PATCHED = False
+_ORIGINAL_POST = None  # set by _ensure_patch(); tests may patch it
+
+
+def is_file_too_large(exc: BaseException) -> bool:
+    """True when a Bot API error means the upload exceeded the endpoint limit."""
+    if getattr(exc, "code", None) == 413:
+        return True
+    text = str(exc).lower()
+    return any(hint in text for hint in _FILE_TOO_LARGE_HINTS)
+
+
+def rewind_input_files(value: object) -> None:
+    """Seek every InputFile handle in a ``_post`` payload back to byte 0.
+
+    PTB reads the file during the failed upload; retrying the same payload through
+    the local Bot API needs the stream at the beginning again.
+    """
+    from telegram import InputFile
+
+    if isinstance(value, InputFile):
+        content = getattr(value, "input_file_content", None)
+        seek = getattr(content, "seek", None)
+        if callable(seek):
+            try:
+                seek(0)
+            except Exception:  # pragma: no cover - non-seekable stream
+                pass
+        return
+    if isinstance(value, dict):
+        for item in value.values():
+            rewind_input_files(item)
+        return
+    if isinstance(value, (list, tuple, set)):
+        for item in value:
+            rewind_input_files(item)
+        return
+    if hasattr(value, "media") or hasattr(value, "thumbnail"):
+        for attr in ("media", "thumbnail"):
+            if hasattr(value, attr):
+                rewind_input_files(getattr(value, attr))
+
+
+def _make_fallback_bot(token: str, base_url: str):
+    from telegram import Bot
+    from telegram.request import HTTPXRequest
+
+    request = HTTPXRequest(
+        connection_pool_size=8,
+        read_timeout=120.0,
+        write_timeout=900.0,
+        media_write_timeout=900.0,
+        connect_timeout=30.0,
+        pool_timeout=5.0,
+        httpx_kwargs={"verify": False},
+    )
+    return Bot(token=token, base_url=base_url, request=request)
+
+
+def _ensure_patch() -> None:
+    """Wrap ``telegram.Bot._post`` once so registered bots retry large uploads."""
+    global _PATCHED, _ORIGINAL_POST
+    if _PATCHED:
+        return
+    from telegram import Bot
+    from telegram.error import BadRequest
+
+    _ORIGINAL_POST = Bot._post
+
+    async def _post(self, endpoint, data=None, **kwargs):
+        try:
+            return await _ORIGINAL_POST(self, endpoint, data, **kwargs)
+        except BadRequest as exc:
+            base = _FALLBACK_BASE.get(id(self))
+            if not base or not is_file_too_large(exc):
+                raise
+            logger.info(
+                "Bot API %s rejected upload (%s); retrying via local Bot API %s",
+                endpoint, exc, base,
+            )
+            rewind_input_files(data)
+            fallback = _FALLBACK_BOTS.get(id(self))
+            if fallback is None:
+                fallback = _make_fallback_bot(self.token, base)
+                _FALLBACK_BOTS[id(self)] = fallback
+            return await fallback._post(endpoint, data, **kwargs)
+
+    Bot._post = _post
+    _PATCHED = True
+
+
+def install_large_file_fallback(bot, bot_api_url: str | None) -> None:
+    """Register ``bot`` so 'file is too big' uploads replay via ``bot_api_url``.
+
+    Regular updates/messages keep using the official endpoint; only oversized
+    uploads (over the 50 MB official limit) hit the local Bot API server.
+    """
+    base = bot_api_base(bot_api_url)
+    if base == OFFICIAL_BOT_API:
+        return
+    _ensure_patch()
+    _FALLBACK_BASE[id(bot)] = base

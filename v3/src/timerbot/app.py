@@ -18,7 +18,7 @@ from telegram.request import HTTPXRequest
 from telegram.helpers import escape_markdown
 
 from timerbot import __version__
-from timerbot.botapi import OFFICIAL_BOT_API, bot_api_base, pick_bot_api
+from timerbot.botapi import install_large_file_fallback
 from timerbot.config import Settings, load_settings
 from timerbot.infrastructure.database import Database
 from timerbot.infrastructure.telegram.handlers import register_handlers
@@ -219,7 +219,9 @@ def build_application(
     """
     settings.ensure_directories()
     database = database or Database(settings.db_path)
-    base_url = bot_api_base(settings.bot_api_url)
+    # Official Bot API for updates/messages (lowest latency). When BOT_API_URL
+    # points at a local Bot API server it is only used as the large-file fallback:
+    # uploads that fail with "file is too big" are replayed against it.
     builder = (
         ApplicationBuilder()
         .token(settings.token)
@@ -229,10 +231,8 @@ def build_application(
         .post_init(post_init)
         .post_shutdown(post_shutdown)
     )
-    if base_url != OFFICIAL_BOT_API:
-        # Local Bot API Server: files are served from the same endpoint.
-        builder = builder.base_url(base_url).base_file_url(base_url)
     application = builder.build()
+    install_large_file_fallback(application.bot, settings.bot_api_url)
     runtime = runtime or build_runtime(settings, database, application.bot)
     application.bot_data[RUNTIME_KEY] = runtime
     application.bot_data[DATABASE_KEY] = database
