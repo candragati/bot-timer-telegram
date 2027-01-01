@@ -59,6 +59,9 @@ class SocialTests(unittest.TestCase):
         self.assertIn("https://a.example/p", with_author)
         same_name = build_caption("https://a.example/p", None, username="user", fullname="User")
         self.assertNotIn("(User)", same_name)
+        long_caption = build_caption("https://a.example/p", "a_" * 800, username="user", fullname="Full Name")
+        self.assertLessEqual(len(long_caption), 1024)
+        self.assertTrue(long_caption.endswith("..."))
 
     def test_parse_media_items(self) -> None:
         payload = {

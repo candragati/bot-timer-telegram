@@ -64,10 +64,11 @@ def build_caption(
     username: str | None = None,
     fullname: str | None = None,
 ) -> str:
-    """Compose the Telegram caption (max 1024 chars, legacy Markdown escaped).
+    """Compose the Telegram caption (max 1024 chars incl. Markdown escaping).
 
     The link is always present (even for posts without a caption, e.g. IG stories or
     photo albums), followed by ``@username (Full Name)`` when the API returned one.
+    The body is escaped first, then trimmed to fit 1024 chars with a trailing ``...``.
     """
     header = link
     if username:
@@ -75,14 +76,23 @@ def build_caption(
         if fullname and str(fullname).strip() and str(fullname).strip().lower() != str(username).strip().lower():
             author += f" ({fullname})"
         header = f"{link}\n{author}"
-    body = (text or "").strip()
-    if body:
-        suffix_len = len(header) + 2
-        if len(body) + suffix_len >= MAX_CAPTION:
-            keep = max(0, MAX_CAPTION - suffix_len - 3)
-            body = body[:keep] + "..."
-        header = f"{header}\n\n{body}"
-    return _escape_legacy_markdown(header)
+    header = _escape_legacy_markdown(header)
+    body = _escape_legacy_markdown((text or "").strip())
+    if not body:
+        return header[:MAX_CAPTION]
+    budget = MAX_CAPTION - len(header) - 2
+    if len(body) > budget:
+        if budget <= 3:
+            body = ""
+        else:
+            cut = body[: budget - 3]
+            # never leave a dangling escape backslash (odd run at the end)
+            while cut.endswith("\\") and (len(cut) - len(cut.rstrip("\\"))) % 2 == 1:
+                cut = cut[:-1]
+            body = cut + "..."
+    if not body:
+        return header[:MAX_CAPTION]
+    return f"{header}\n\n{body}"
 
 
 def parse_media_items(sosmed: str, payload: dict[str, Any], caption: str | None) -> list[dict[str, Any]]:

@@ -19,11 +19,14 @@ _SERIES_LABELS = ("positif", "sembuh", "meninggal")
 class CoronaService:
     """Fetches Indonesian COVID statistics and renders history charts."""
 
-    def __init__(self, timeout: float = REQUEST_TIMEOUT) -> None:
+    def __init__(self, timeout: float = REQUEST_TIMEOUT, client: httpx.AsyncClient | None = None) -> None:
         self._timeout = timeout
+        self._shared = client
         self._client: httpx.AsyncClient | None = None
 
     def _http(self) -> httpx.AsyncClient:
+        if self._shared is not None and not self._shared.is_closed:
+            return self._shared
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(timeout=self._timeout)
         return self._client

@@ -19,11 +19,14 @@ __all__ = ["LanguageDetector", "clean_text_for_detection"]
 class LanguageDetector:
     """Detects the language code of a message over one reused HTTP client."""
 
-    def __init__(self, timeout: float = REQUEST_TIMEOUT) -> None:
+    def __init__(self, timeout: float = REQUEST_TIMEOUT, client: httpx.AsyncClient | None = None) -> None:
         self._timeout = timeout
+        self._shared = client
         self._client: httpx.AsyncClient | None = None
 
     def _http(self) -> httpx.AsyncClient:
+        if self._shared is not None and not self._shared.is_closed:
+            return self._shared
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(timeout=self._timeout)
         return self._client

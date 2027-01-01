@@ -13,11 +13,14 @@ REQUEST_TIMEOUT = 20.0
 class SholatService:
     """Fetches city lists and daily prayer schedules over one reused client."""
 
-    def __init__(self, timeout: float = REQUEST_TIMEOUT) -> None:
+    def __init__(self, timeout: float = REQUEST_TIMEOUT, client: httpx.AsyncClient | None = None) -> None:
         self._timeout = timeout
+        self._shared = client
         self._client: httpx.AsyncClient | None = None
 
     def _http(self) -> httpx.AsyncClient:
+        if self._shared is not None and not self._shared.is_closed:
+            return self._shared
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(timeout=self._timeout, follow_redirects=True)
         return self._client

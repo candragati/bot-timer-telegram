@@ -29,6 +29,7 @@ from timerbot.infrastructure.integrations.langdetect import LanguageDetector
 from timerbot.infrastructure.integrations.news import NewsClient
 from timerbot.infrastructure.integrations.nsfw import NsfwService
 from timerbot.infrastructure.integrations.pdf import PdfService
+from timerbot.infrastructure.integrations.shared_http import create_shared_client
 from timerbot.infrastructure.integrations.sholat import SholatService
 from timerbot.infrastructure.repositories import BotConfigRepository, Repositories
 from timerbot.domain.ports import MessengerPort
@@ -51,6 +52,7 @@ class Integrations:
     news: NewsClient
     icetea: icetea_integration.IceTeaBridge
     legacy: LegacyHttpClient
+    http: Any = None
 
     async def aclose(self) -> None:
         """Release every resource held by an integration (HTTP clients, NSFW model)."""
@@ -67,6 +69,11 @@ class Integrations:
                 await client.aclose()
             except Exception:  # pragma: no cover - best-effort shutdown
                 logger.debug("failed to close %s client", name, exc_info=True)
+        if self.http is not None:
+            try:
+                await self.http.aclose()
+            except Exception:  # pragma: no cover - best-effort shutdown
+                logger.debug("failed to close shared http client", exc_info=True)
 
 
 @dataclass
@@ -115,15 +122,18 @@ def build_runtime(settings: Settings, database: Database, bot: Any | None = None
     repositories = Repositories.build(database)
     messenger: MessengerPort = TelegramMessenger(bot) if bot is not None else UnboundMessenger()
 
+    # One connection pool for every integration, created once at startup.
+    shared_http = create_shared_client()
     integrations = Integrations(
-        sholat=SholatService(),
-        corona=CoronaService(),
+        sholat=SholatService(client=shared_http),
+        corona=CoronaService(client=shared_http),
         pdf=PdfService(repositories.rekam, repositories.media, settings),
         nsfw=NsfwService(),
-        language=LanguageDetector(),
-        news=NewsClient(),
-        icetea=icetea_integration.IceTeaBridge(settings.icetea_key),
-        legacy=LegacyHttpClient(),
+        language=LanguageDetector(client=shared_http),
+        news=NewsClient(client=shared_http),
+        icetea=icetea_integration.IceTeaBridge(settings.icetea_key, client=shared_http),
+        legacy=LegacyHttpClient(client=shared_http),
+        http=shared_http,
     )
     settings_service = SettingsService(repositories.settings)
     timers = TimerService(repositories.timers)

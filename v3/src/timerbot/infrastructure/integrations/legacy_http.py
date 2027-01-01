@@ -14,13 +14,16 @@ DEFAULT_TIMEOUT = 60.0
 class LegacyHttpClient:
     """Lazily-created, reused ``httpx.AsyncClient`` for legacy handlers."""
 
-    def __init__(self, timeout: float = DEFAULT_TIMEOUT) -> None:
+    def __init__(self, timeout: float = DEFAULT_TIMEOUT, client: httpx.AsyncClient | None = None) -> None:
         self._timeout = timeout
+        self._shared = client
         self._client: httpx.AsyncClient | None = None
 
     @property
     def client(self) -> httpx.AsyncClient:
         """The shared client, created on first access and recreated if closed."""
+        if self._shared is not None and not self._shared.is_closed:
+            return self._shared
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(
                 timeout=self._timeout,
