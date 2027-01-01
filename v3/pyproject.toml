@@ -33,6 +33,7 @@ dependencies = [
 viewer = ["quart==0.23.1; python_version >= '3.13'"]  # quart 0.23 requires 3.13+
 nsfw = ["nudenet"]        # optional, not installed in the verified environment
 heic = ["pillow-heif"]    # optional, not installed in the verified environment
+youtube = ["yt-dlp"]      # optional, /cyt downloader (qiospay API is dead)
 dev = ["pyflakes==4.1.0; python_version >= '3.11'", "pyflakes==4.0.3; python_version < '3.11'", "pytest", "pytest-asyncio"]
 
 [project.scripts]

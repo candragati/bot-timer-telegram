@@ -207,7 +207,7 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """``/cyt`` — download a YouTube video via the qiospay API."""
+    """``/cyt`` — download a YouTube video (qiospay API, yt-dlp fallback)."""
     runtime = get_runtime(context)
     settings = runtime.settings
     message = update.effective_message
@@ -217,26 +217,69 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not url:
         return
     parsed = urlparse(url)
-    if "youtube.com" not in (parsed.hostname or ""):
+    if "youtube.com" not in (parsed.hostname or "") and "youtu.be" not in (parsed.hostname or ""):
         return
-    api_url = (
-        f"https://qiospay.site/download/ytdl?apikey={settings.youtube_api_key}&url={url}"
-    )
-    try:
-        hasil = (await runtime.integrations.legacy.client.get(api_url)).json()
-        result = hasil.get("result")
-        if not result:
-            await message.reply_text("tidak ditemukan")
+    api_key = settings.youtube_api_key
+    if api_key:
+        api_url = f"https://qiospay.site/download/ytdl?apikey={api_key}&url={url}"
+        try:
+            hasil = (await runtime.integrations.legacy.client.get(api_url)).json()
+            result = hasil.get("result")
+            if result:
+                if hasil.get("status"):
+                    await context.bot.send_video(
+                        chat_id=message.chat.id, video=result["video"],
+                        caption=result.get("title"),
+                        reply_to_message_id=message.message_id,
+                    )
+                else:
+                    await message.reply_text(f"{result}")
+                return
+        except Exception:
+            # qiospay.site is NXDOMAIN since 2025: fall through to yt-dlp.
+            logger.info("qiospay ytdl unavailable, falling back to yt-dlp")
+    await _ytdlp_download(update, context, url)
+
+
+async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, url: str) -> None:
+    """Download a YouTube video with yt-dlp and send it as a video."""
+    from timerbot.infrastructure.integrations import youtube
+
+    message = update.effective_message
+    if message is None:
+        return
+    if not youtube.available():
+        await message.reply_text(
+            "yt-dlp belum terpasang. Jalankan `pip install yt-dlp` di server bot."
+        )
+        return
+    status = await message.reply_text("⏳ Mengunduh video...")
+    with tempfile.TemporaryDirectory() as temp_dir:
+        download = await asyncio.to_thread(
+            youtube.download_sync, url, out_dir=Path(temp_dir)
+        )
+        if not download.ok or download.path is None:
+            await status.edit_text(f"❌ Gagal mengunduh: {download.error or 'unknown'}")
             return
-        if hasil.get("status"):
+        caption = download.title or strip_query(url)
+        if download.duration:
+            minutes, seconds = divmod(int(download.duration), 60)
+            caption = f"{caption}\n⏱ {minutes}:{seconds:02d}"
+        handle = await asyncio.to_thread(download.path.open, "rb")
+        try:
             await context.bot.send_video(
-                chat_id=message.chat.id, video=result["video"], caption=result.get("title"),
+                chat_id=message.chat.id,
+                video=handle,
+                caption=caption,
                 reply_to_message_id=message.message_id,
+                supports_streaming=True,
             )
-        else:
-            await message.reply_text(f"{result}")
+        finally:
+            await asyncio.to_thread(handle.close)
+    try:
+        await status.delete()
     except Exception:
-        logger.exception("youtube download failed")
+        pass
 
 
 async def usmedia(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

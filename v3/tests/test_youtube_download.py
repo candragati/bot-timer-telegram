@@ -1,0 +1,174 @@
+"""Tests for the yt-dlp backed ``/cyt`` fallback.
+
+Live YouTube access is not used here: ``YoutubeDL`` is replaced by a fake that
+writes a small file so the handler path (video upload, caption, temp cleanup)
+can be asserted offline. One opt-in live probe is skipped unless
+``TIMERBOT_LIVE_YT=1``.
+"""
+from __future__ import annotations
+
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from timerbot.infrastructure.integrations import youtube
+from timerbot.infrastructure.telegram.handlers import legacy
+from tests.support import BotHarness
+
+
+class DownloadSyncTests(unittest.TestCase):
+    def test_available_reflects_the_installed_module(self) -> None:
+        # yt-dlp is optional; just ensure the probe never raises.
+        self.assertIsInstance(youtube.available(), bool)
+
+    def test_format_prefers_video_plus_audio_with_cap(self) -> None:
+        fmt = youtube._format_for(480)
+        self.assertIn("bv*[height<=480]+ba", fmt)
+        self.assertIn("/b", fmt)
+        self.assertIn("worst", fmt)
+
+    def test_download_sync_reports_missing_module_cleanly(self) -> None:
+        with patch.dict("sys.modules", {"yt_dlp": None}):
+            result = youtube.download_sync(
+                "https://youtu.be/x", out_dir=Path("/tmp/unused")
+            )
+        self.assertFalse(result.ok)
+        self.assertIn("yt-dlp", result.error or "")
+
+    def test_download_sync_writes_and_returns_file(self) -> None:
+        with TemporaryDirectory() as tmp:
+            fake_file = Path(tmp) / "video.mp4"
+            fake_file.write_bytes(b"0" * 10)
+
+            class FakeYDL:
+                def __init__(self, opts):
+                    self.opts = opts
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def extract_info(self, url, download=True):
+                    return {
+                        "title": "Judul",
+                        "duration": 125,
+                        "resolution": "854x480",
+                        "requested_downloads": [{"filepath": str(fake_file)}],
+                    }
+
+                def prepare_filename(self, info):
+                    return str(fake_file)
+
+            with patch.dict(
+                "sys.modules",
+                {"yt_dlp": type("mod", (), {"YoutubeDL": FakeYDL}),
+                 "yt_dlp.utils": type("mod", (), {"DownloadError": Exception})},
+            ):
+                result = youtube.download_sync("https://youtu.be/x", out_dir=Path(tmp))
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.title, "Judul")
+        self.assertEqual(result.duration, 125)
+        self.assertEqual(result.resolution, "854x480")
+        self.assertEqual(result.path, fake_file)
+
+    def test_download_sync_rejects_oversized_file(self) -> None:
+        with TemporaryDirectory() as tmp:
+            fake_file = Path(tmp) / "big.mp4"
+            fake_file.write_bytes(b"0" * 2048)
+
+            class FakeYDL:
+                def __init__(self, opts):
+                    self.opts = opts
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def extract_info(self, url, download=True):
+                    return {"title": "Big", "requested_downloads": [{"filepath": str(fake_file)}]}
+
+                def prepare_filename(self, info):
+                    return str(fake_file)
+
+            with patch.dict(
+                "sys.modules",
+                {"yt_dlp": type("mod", (), {"YoutubeDL": FakeYDL}),
+                 "yt_dlp.utils": type("mod", (), {"DownloadError": Exception})},
+            ):
+                result = youtube.download_sync(
+                    "https://youtu.be/x", out_dir=Path(tmp), max_filesize=1024
+                )
+            self.assertFalse(result.ok)
+            self.assertIn("melebihi batas", result.error or "")
+            self.assertFalse(fake_file.exists())
+
+
+class CytHandlerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.h = await BotHarness().start()
+
+    async def asyncTearDown(self) -> None:
+        await self.h.stop()
+
+    async def test_missing_ytdlp_reports_install_hint(self) -> None:
+        update, context = self.h.invoke(
+            "/cyt https://youtu.be/x", ["https://youtu.be/x"]
+        )
+        with patch.object(youtube, "available", return_value=False):
+            await legacy.cyt(update, context)
+        self.assertIn("yt-dlp belum terpasang", update.effective_message.replies[0])
+
+    async def test_download_failure_is_reported(self) -> None:
+        update, context = self.h.invoke(
+            "/cyt https://youtu.be/x", ["https://youtu.be/x"]
+        )
+        with patch.object(youtube, "available", return_value=True), patch.object(
+            youtube, "download_sync", return_value=youtube.Download(path=None, error="video unavailable")
+        ):
+            await legacy.cyt(update, context)
+        status = update.effective_message.replies_to[0]
+        self.assertIn("video unavailable", "\n".join(status.edits))
+
+    async def test_success_sends_video_with_title_and_duration(self) -> None:
+        with TemporaryDirectory() as tmp:
+            video = Path(tmp) / "v.mp4"
+            video.write_bytes(b"x" * 64)
+            download = youtube.Download(
+                path=video, title="Judul Video", duration=125, resolution="854x480"
+            )
+            update, context = self.h.invoke(
+                "/cyt https://youtu.be/x", ["https://youtu.be/x"]
+            )
+            with patch.object(youtube, "available", return_value=True), patch.object(
+                youtube, "download_sync", return_value=download
+            ):
+                await legacy.cyt(update, context)
+        calls = [c for c in self.h.bot.calls if c[0] == "send_video"]
+        self.assertEqual(len(calls), 1)
+        kwargs = calls[0][2]
+        self.assertIn("Judul Video", kwargs["caption"])
+        self.assertIn("2:05", kwargs["caption"])
+        self.assertTrue(kwargs["supports_streaming"])
+
+
+@unittest.skipUnless(os.environ.get("TIMERBOT_LIVE_YT") == "1", "live YouTube probe disabled")
+class LiveYoutubeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_download(self) -> None:
+        with TemporaryDirectory() as tmp:
+            result = youtube.download_sync(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ", out_dir=Path(tmp)
+            )
+            self.assertTrue(result.ok, result.error)
+            self.assertIsNotNone(result.path)
+            self.assertGreater(result.path.stat().st_size, 100_000)
+            self.assertIn("dQw4w9WgXcQ", str(result.path))
+
+
+if __name__ == "__main__":
+    unittest.main()

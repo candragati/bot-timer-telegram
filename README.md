@@ -209,7 +209,7 @@ bot-timer-telegram/
     │           ├── jobs.py         timer-poll, timer-purge, corona-poll, daily-backup
     │           ├── compat.py       forward_origin helpers
     │           └── handlers/       thin presentation layer (17 modules)
-    └── tests/                      unittest suite (offline, 297 tests)
+    └── tests/                      unittest suite (offline, 309 tests)
 ```
 
 Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
@@ -220,7 +220,7 @@ runtime container and render the result.
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t . -v   # stdlib unittest (297 tests, offline)
+python -m unittest discover -s tests -t . -v   # stdlib unittest (309 tests, offline)
 python -m compileall -q src scripts            # syntax check
 python -m pyflakes src scripts tests           # lint
 # with dev extras (pip install -e ".[dev]"):
@@ -249,7 +249,7 @@ group and job assertions.
   working untouched.
 * **Behaviour:** intentional bug fixes from the refactor are listed in
   [`v3/README.md`](v3/README.md#deliberate-behaviour-fixes-vs-master).
-* **Legacy commands** (`/cm`, `/cyt`, `/usmedia`, `/umedia`, `/itungin`) stay opt-in
+* **Legacy commands** (`/cm`, `/cyt` via yt-dlp, `/usmedia`, `/umedia`, `/itungin`) stay opt-in
   via `ENABLE_LEGACY_COMMANDS=true`.
 
 ## TODO

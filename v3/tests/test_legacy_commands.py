@@ -4,6 +4,7 @@ from __future__ import annotations
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from timerbot.infrastructure.telegram.handlers import legacy, media
 from tests.support import BotHarness, FakeMessage, FakeUser
@@ -99,12 +100,64 @@ class LegacyCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("qiospay.site/download/ytdl", client.calls[0][1])
         self.assertTrue(any(name == "send_video" for name, _a, _k in self.h.bot.calls))
 
-    async def test_cyt_no_result_reported(self) -> None:
+    async def test_cyt_falls_back_to_ytdlp_when_api_has_no_result(self) -> None:
+        """qiospay.site is NXDOMAIN; an empty API result must reach yt-dlp."""
         client = FakeLegacyClient(get=FakeResponse({"status": False, "result": None}))
         self.with_client(client, youtube_api_key="KEY")
-        update, context = self.invoke("/cyt https://youtube.com/watch?v=abc", ["https://youtube.com/watch?v=abc"])
-        await legacy.cyt(update, context)
-        self.assertEqual(update.effective_message.replies, ["tidak ditemukan"])
+        calls: list[tuple] = []
+
+        async def fake_ytdlp(update, context, url):
+            calls.append(url)
+
+        update, context = self.invoke(
+            "/cyt https://youtube.com/watch?v=abc", ["https://youtube.com/watch?v=abc"]
+        )
+        with patch.object(legacy, "_ytdlp_download", side_effect=fake_ytdlp):
+            await legacy.cyt(update, context)
+        self.assertEqual(calls, ["https://youtube.com/watch?v=abc"])
+
+    async def test_cyt_api_error_falls_back_to_ytdlp(self) -> None:
+        self.h.runtime.integrations.legacy = SimpleNamespace(
+            client=SimpleNamespace(get=AsyncMock(side_effect=OSError("NXDOMAIN")))
+        )
+        self.h.runtime.settings = replace(self.h.runtime.settings, youtube_api_key="KEY")
+        calls: list[str] = []
+
+        async def fake_ytdlp(update, context, url):
+            calls.append(url)
+
+        update, context = self.invoke(
+            "/cyt https://youtu.be/abc", ["https://youtu.be/abc"]
+        )
+        with patch.object(legacy, "_ytdlp_download", side_effect=fake_ytdlp):
+            await legacy.cyt(update, context)
+        self.assertEqual(calls, ["https://youtu.be/abc"])
+
+    async def test_cyt_without_api_key_goes_straight_to_ytdlp(self) -> None:
+        calls: list[str] = []
+
+        async def fake_ytdlp(update, context, url):
+            calls.append(url)
+
+        update, context = self.invoke(
+            "/cyt https://www.youtube.com/watch?v=abc", ["https://www.youtube.com/watch?v=abc"]
+        )
+        with patch.object(legacy, "_ytdlp_download", side_effect=fake_ytdlp):
+            await legacy.cyt(update, context)
+        self.assertEqual(calls, ["https://www.youtube.com/watch?v=abc"])
+
+    async def test_cyt_ignores_non_youtube_links(self) -> None:
+        calls: list[str] = []
+
+        async def fake_ytdlp(update, context, url):
+            calls.append(url)
+
+        update, context = self.invoke(
+            "/cyt https://example.com/watch?v=abc", ["https://example.com/watch?v=abc"]
+        )
+        with patch.object(legacy, "_ytdlp_download", side_effect=fake_ytdlp):
+            await legacy.cyt(update, context)
+        self.assertEqual(calls, [])
 
     # --- /usmedia -----------------------------------------------------------
     async def test_usmedia_updates_saved_media(self) -> None:
