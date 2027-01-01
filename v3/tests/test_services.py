@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime
 import unittest
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -102,6 +103,46 @@ class LoggingTests(unittest.TestCase):
         logger = setup_logging(settings)  # type: ignore[arg-type]
         self.assertIs(logger, logging.getLogger())
         self.assertTrue(logging.getLogger().handlers)
+
+    def test_log_stays_one_file_when_the_cap_is_reached(self) -> None:
+        """Overwrite the same file instead of creating .1/.2 backups."""
+        import logging as _logging
+
+        from timerbot.logging_setup import CappedFileHandler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "srabat.log"
+            handler = CappedFileHandler(str(log), max_bytes=200, encoding="utf-8")
+            logger = _logging.getLogger("capped-test")
+            logger.handlers = [handler]
+            logger.setLevel(_logging.INFO)
+            logger.propagate = False
+            try:
+                for i in range(50):
+                    logger.info("line %03d %s", i, "x" * 20)
+            finally:
+                handler.close()
+            names = sorted(p.name for p in Path(tmp).iterdir())
+            self.assertEqual(names, ["srabat.log"])
+            self.assertLessEqual(log.stat().st_size, 400)
+            body = log.read_text()
+            self.assertIn("line 049", body)
+
+    def test_rotated_backups_are_removed_on_setup(self) -> None:
+        from timerbot.logging_setup import _remove_rotated_backups
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "srabat.log"
+            base.write_text("x")
+            for n in (1, 2, 5):
+                (Path(tmp) / f"srabat.log.{n}").write_text("old")
+            (Path(tmp) / "other.log.1").write_text("keep")
+            _remove_rotated_backups(base)
+            names = sorted(p.name for p in Path(tmp).iterdir())
+        self.assertIn("srabat.log", names)
+        self.assertNotIn("srabat.log.1", names)
+        self.assertNotIn("srabat.log.5", names)
+        self.assertIn("other.log.1", names)
 
 
 class CompatTests(unittest.TestCase):
