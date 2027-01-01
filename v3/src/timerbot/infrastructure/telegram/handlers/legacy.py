@@ -556,7 +556,6 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     kept in the ``bot_config`` table). A new upload replaces the old file.
     """
     runtime = get_runtime(context)
-    settings = runtime.settings
     message = update.effective_message
     if message is None:
         return
@@ -583,7 +582,23 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not _is_youtube(url):
         await message.reply_text("link bukan YouTube — pakai `/cyt <url youtube>`", parse_mode="Markdown")
         return
-    logger.info("/cyt start url=%s chat=%s user=%s", url, message.chat.id, _user_id(update))
+    user_id = _user_id(update)
+    lock_key = ("cmd", message.chat.id, user_id, url)
+    lock = _yt_lock(lock_key)
+    if lock.locked():
+        await message.reply_text("⏳ Masih mengunduh video ini, tunggu selesai...")
+        return
+    try:
+        async with lock:
+            await _cyt_dispatch(update, context, runtime, message, url, user_id)
+    finally:
+        _drop_yt_lock(lock_key)
+
+
+async def _cyt_dispatch(update, context, runtime, message, url: str, user_id: int | None) -> None:
+    """Run the qiospay attempt then fall back to yt-dlp for one /cyt call."""
+    logger.info("/cyt start url=%s chat=%s user=%s", url, message.chat.id, user_id)
+    settings = runtime.settings
     api_key = settings.youtube_api_key
     if api_key:
         api_url = f"https://qiospay.site/download/ytdl?apikey={api_key}&url={url}"
@@ -782,8 +797,42 @@ def _markup_object(markup: dict):
     return InlineKeyboardMarkup(rows)
 
 
+#: Per-(chat, user) download locks for /cyt and its inline buttons.
+#: An ``asyncio.Lock`` per key means a second tap awaits/drops instead of
+#: starting a second concurrent download (an ``asyncio.Lock`` cannot be
+#: released from another task, so the owner of the lock is the caller).
+_YT_LOCKS: dict[tuple, asyncio.Lock] = {}
+
+
+def _yt_lock(key: tuple) -> asyncio.Lock:
+    """Return (creating if needed) the asyncio.Lock for ``key``.
+
+    No await between the get and the set: the event loop is single-threaded,
+    so a plain dict access is enough and no module-level guard lock (which
+    would bind to the first event loop that contends on it) is needed.
+    """
+    lock = _YT_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _YT_LOCKS[key] = lock
+    return lock
+
+
+def _drop_yt_lock(key: tuple) -> None:
+    """Remove an idle lock so the dict does not grow without bound."""
+    lock = _YT_LOCKS.get(key)
+    if lock is not None and not lock.locked():
+        _YT_LOCKS.pop(key, None)
+
+
 async def yt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle the ``yt|...`` inline buttons: fetch the chosen audio/video format."""
+    """Handle the ``yt|...`` inline buttons: fetch the chosen audio/video format.
+
+    The keyboard belongs to the user who ran ``/cyt`` (``callback_data`` carries
+    the owner id); another user gets an alert and nothing is downloaded. An
+    ``asyncio.Lock`` per (chat, user, video) drops repeated taps while one
+    download is running (``locked()`` → answer "masih mengunduh" and return).
+    """
     from timerbot.infrastructure.integrations import youtube
 
     query = update.callback_query
@@ -793,7 +842,35 @@ async def yt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if parsed is None:
         await query.answer()
         return
-    kind, video_id, value, _uid = parsed
+    kind, video_id, value, owner = parsed
+    from_user = getattr(query, "from_user", None)
+    clicker_id = getattr(from_user, "id", None)
+    if owner and str(clicker_id) != owner:
+        await query.answer(
+            "Tombol ini milik pemilik perintah /cyt. Jalankan /cyt sendiri.",
+            show_alert=True,
+        )
+        return
+    chat_id = getattr(getattr(query.message, "chat", None), "id", None)
+    lock_key = (chat_id, clicker_id, video_id)
+    lock = _yt_lock(lock_key)
+    if lock.locked():
+        await query.answer("Masih mengunduh, tunggu selesai...", show_alert=False)
+        return
+    # ``locked()`` + ``async with`` cannot be atomic on its own, but this
+    # coroutine holds no await between the check and acquisition: acquiring an
+    # unlocked asyncio.Lock does not suspend, so no other task can slip in.
+    try:
+        async with lock:
+            await _yt_callback_body(update, context, query, kind, video_id, value)
+    finally:
+        _drop_yt_lock(lock_key)
+
+
+async def _yt_callback_body(update, context, query, kind: str, video_id: str, value: str) -> None:
+    """The actual download for a validated callback click."""
+    from timerbot.infrastructure.integrations import youtube
+
     url = youtube.watch_url(video_id)
     label = value.upper() if kind == "audio" else f"{value}p"
     await query.answer(f"Mengunduh {label}...")
@@ -865,7 +942,10 @@ async def yt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             audio_format=value,
             height=None if kind == "audio" else int(value),
         )
-        markup = youtube.build_keyboard(video_id, download.webpage_url or url, None)
+        markup = youtube.build_keyboard(
+            video_id, download.webpage_url or url,
+            getattr(getattr(query, "from_user", None), "id", None),
+        )
         await _send_youtube_media(
             context, message, download.path, caption, markup, thumbnail,
             duration=download.duration, audio=kind == "audio",

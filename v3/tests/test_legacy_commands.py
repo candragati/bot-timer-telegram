@@ -434,6 +434,7 @@ class YtCallbackTests(unittest.IsolatedAsyncioTestCase):
             query = SimpleNamespace(
                 data="yt|audio|abc12345678|mp3|42",
                 answer=answer,
+                from_user=SimpleNamespace(id=42),
                 message=SimpleNamespace(message_id=9, chat=SimpleNamespace(id=-100)),
             )
             update = SimpleNamespace(callback_query=query, effective_message=None)
@@ -453,6 +454,80 @@ class YtCallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(audio_call["title"], "Song")
         self.assertIn("reply_markup", audio_call)
 
+    async def test_other_user_cannot_press_the_button(self) -> None:
+        from types import SimpleNamespace
+
+        answered: list[dict] = []
+
+        async def answer(text=None, **kwargs):
+            answered.append({"text": text, **kwargs})
+
+        query = SimpleNamespace(
+            data="yt|audio|abc12345678|mp3|42",
+            answer=answer,
+            from_user=SimpleNamespace(id=999),
+            message=SimpleNamespace(message_id=9, chat=SimpleNamespace(id=-100)),
+        )
+        update = SimpleNamespace(callback_query=query, effective_message=None)
+        before = len(self.h.bot.calls)
+        with patch.object(youtube, "download_sync") as dl:
+            await legacy.yt_callback(update, self.h.context())
+        self.assertEqual(dl.call_count, 0)
+        self.assertTrue(answered and answered[0].get("show_alert"))
+        self.assertIn("milik pemilik", answered[0]["text"])
+        self.assertEqual(len(self.h.bot.calls), before)
+
+    async def test_double_tap_is_dropped_while_a_download_runs(self) -> None:
+        import asyncio as _asyncio
+        from types import SimpleNamespace
+        from tempfile import TemporaryDirectory
+
+        answered: list = []
+        started = _asyncio.Event()
+        release = _asyncio.Event()
+        calls: list[str] = []
+
+        async def answer(text=None, **kwargs):
+            answered.append(text)
+
+        with TemporaryDirectory() as tmp:
+            video_file = Path(tmp) / "v.mp4"
+            video_file.write_bytes(b"v" * 16)
+            download = youtube.Download(
+                path=video_file, title="V", duration=30, resolution="1280x720",
+                video_id="abc12345678", filesize=2048,
+                webpage_url="https://www.youtube.com/watch?v=abc12345678",
+            )
+
+            def fake_download(*args, **kwargs):
+                calls.append("dl")
+                return download
+
+            async def slow_send(*args, **kwargs):
+                started.set()
+                await release.wait()
+
+            query = SimpleNamespace(
+                data="yt|video|abc12345678|720", answer=answer,
+                from_user=SimpleNamespace(id=42),
+                message=SimpleNamespace(message_id=9, chat=SimpleNamespace(id=-100)),
+            )
+            update = SimpleNamespace(callback_query=query, effective_message=None)
+            with patch.object(youtube, "available", return_value=True), patch.object(
+                youtube, "download_sync", side_effect=fake_download
+            ), patch.object(youtube, "thumbnail_sync", return_value=None), patch.object(
+                legacy, "_send_youtube_media", side_effect=slow_send
+            ):
+                first = _asyncio.create_task(legacy.yt_callback(update, self.h.context()))
+                await _asyncio.wait_for(started.wait(), 5)
+                await legacy.yt_callback(update, self.h.context())
+                release.set()
+                await _asyncio.wait_for(first, 10)
+        self.assertEqual(calls, ["dl"])
+        self.assertIn("Masih mengunduh", " ".join(str(a) for a in answered))
+        self.assertFalse(legacy._YT_LOCKS.get((-100, 42, "abc12345678")) is not None and
+                         legacy._YT_LOCKS[(-100, 42, "abc12345678")].locked())
+
     async def test_callback_downloads_requested_resolution(self) -> None:
         from types import SimpleNamespace
         from tempfile import TemporaryDirectory
@@ -471,6 +546,7 @@ class YtCallbackTests(unittest.IsolatedAsyncioTestCase):
             query = SimpleNamespace(
                 data="yt|video|abc12345678|720",
                 answer=answer,
+                from_user=SimpleNamespace(id=42),
                 message=SimpleNamespace(message_id=9, chat=SimpleNamespace(id=-100)),
             )
             update = SimpleNamespace(callback_query=query, effective_message=None)

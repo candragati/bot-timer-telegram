@@ -1530,6 +1530,11 @@ def hint_error(message: str) -> str:
     return message
 
 
+#: Telegram Bot API thumbnail limit: JPEG/PNG at most 320 px on the longest
+#: side (and <= 200 KB). Larger thumbnails are dropped for videos.
+_THUMB_MAX = 320
+
+
 def thumbnail_sync(url: str, out_dir: Path, *, video_id: str = "", cookies: str | None = None) -> Path | None:
     """Download a JPEG thumbnail for the media preview (``None`` when unavailable).
 
@@ -1585,21 +1590,26 @@ def thumbnail_sync(url: str, out_dir: Path, *, video_id: str = "", cookies: str 
         return None
     if not data:
         return None
+    # YouTube returns a 1280x720 JPEG/WebP here; Telegram silently drops a
+    # video thumbnail that is not <= 320 px on the longest side, so always
+    # convert+scale through ffmpeg (even when the source is already JPEG).
     source = out / (stem + ".webp")
     source.write_bytes(data)
-    if data[:2] == b"\xff\xd8":  # already JPEG
-        jpg = out / (stem + ".jpg")
-        source.rename(jpg)
-        return jpg
-    if data[:8] == b"\x89PNG\r\n\x1a\n":  # PNG is accepted by Telegram as-is
-        return source
     location = ffmpeg_location()
     if not location:
         return None
     jpg = out / (stem + ".jpg")
+    # Telegram's Bot API rejects/ignores video thumbnails larger than 320 px on
+    # the longest side (a 1280x720 JPEG made send_video drop the thumbnail,
+    # while send_audio still accepted it). Scale down to fit 320x320.
     try:
         subprocess.run(
-            [location, "-y", "-loglevel", "error", "-i", str(source), "-frames:v", "1", str(jpg)],
+            [
+                location, "-y", "-loglevel", "error", "-i", str(source),
+                "-frames:v", "1",
+                "-vf", f"scale={_THUMB_MAX}:{_THUMB_MAX}:force_original_aspect_ratio=decrease",
+                str(jpg),
+            ],
             capture_output=True,
             timeout=30,
             check=False,

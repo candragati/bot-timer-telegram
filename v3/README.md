@@ -181,7 +181,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (467 tests)
+└── tests/                             offline unittest suite (469 tests)
 ```
 
 ### Layers and dependency rule
@@ -466,7 +466,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **467 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **469 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -590,7 +590,16 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   `storage/ffmpeg`, chmod 755) and `_missing_file_error()` detects fragments +
   missing ffmpeg and says so (`ffmpeg tidak terpasang — video+audio tidak bisa
   di-merge`). `ffmpeg_location()` now also looks in `storage/ffmpeg` and the
-  bundled tools dir. The failure hint ends
+  bundled tools dir. Thumbnails are scaled to <= 320 px (Telegram drops a
+  video thumbnail above that; audio still accepted 1280x720).
+- **Per-user buttons + click lock** (`legacy.py`): ``callback_data`` carries the
+  ``/cyt`` caller id (``yt|kind|id|value|uid``); another user pressing it gets a
+  ``show_alert`` "Tombol ini milik pemilik perintah /cyt" and nothing is
+  downloaded. ``_YT_LOCKS`` maps ``(chat, user, video)`` to an
+  ``asyncio.Lock``; a second tap while one download runs is answered
+  "Masih mengunduh, tunggu selesai..." and dropped (the lock is removed after
+  the run so the dict stays bounded). ``/cyt`` itself is locked per
+  ``(chat, user, url)``. The failure hint ends
   with a `🔧` diagnostic line naming the chosen runtime and any rejected ones
   (`ditolak: node 18.19.0 @ /path (butuh >= 22.0.0)`). The lookup resolves
   against the package `BASE_DIR`, not the process cwd (PM2 starts the bot from
