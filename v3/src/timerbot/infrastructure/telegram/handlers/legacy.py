@@ -60,15 +60,24 @@ async def _send_media_chunks(bot, chat_id: int, medias: list, reply_to: int | No
         return
     sem = asyncio.Semaphore(MEDIA_SEND_WORKERS)
 
+    # Telegram downloads remote URLs server-side before answering; the default 5 s
+    # read timeout is far too short and a retry after a timeout duplicates the album.
+    call_kwargs = {"read_timeout": 120, "write_timeout": 120}
+
     async def _send(chunk: list) -> None:
         async with sem:
             try:
-                await bot.send_media_group(chat_id, media=chunk, reply_to_message_id=reply_to)
+                await bot.send_media_group(
+                    chat_id, media=chunk, reply_to_message_id=reply_to, **call_kwargs
+                )
             except RetryAfter as exc:
                 await asyncio.sleep(float(exc.retry_after))
-                await bot.send_media_group(chat_id, media=chunk, reply_to_message_id=reply_to)
+                await bot.send_media_group(
+                    chat_id, media=chunk, reply_to_message_id=reply_to, **call_kwargs
+                )
             except TimedOut:
-                await bot.send_media_group(chat_id, media=chunk, reply_to_message_id=reply_to)
+                # The request may already have been accepted server-side; never retry here.
+                logger.warning("send_media_group timed out; skipping retry to avoid duplicate media")
 
     await asyncio.gather(*(_send(chunk) for chunk in chunks))
 

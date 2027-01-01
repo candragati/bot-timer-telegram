@@ -114,6 +114,20 @@ class LegacyCommandTests(unittest.IsolatedAsyncioTestCase):
         await legacy.cm(update, context)
         self.assertEqual(update.effective_message.replies_to[0].edits, ["cap"])
 
+    async def test_send_media_chunks_does_not_retry_on_timeout(self) -> None:
+        from telegram.error import TimedOut
+
+        calls: list[dict] = []
+
+        class _Bot:
+            async def send_media_group(self, *args, **kwargs):
+                calls.append(kwargs)
+                raise TimedOut()
+
+        await legacy._send_media_chunks(_Bot(), 1, ["m"], None)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].get("read_timeout"), 120)
+
     # --- /cyt ---------------------------------------------------------------
     async def test_cyt_success_sends_video(self) -> None:
         client = FakeLegacyClient(
