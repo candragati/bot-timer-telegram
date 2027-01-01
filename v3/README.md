@@ -391,7 +391,7 @@ These are bugs in master that would crash or misbehave; feature intent is kept:
   database, optional `NGROK_AUTH_TOKEN` exposes it through ngrok when `pyngrok`
   is installed; `PORT` defaults to 5000). `scripts/flask_web.py` is a compat alias.
 * **Restart from chat:** `/restart_pull` (SUDO) shows the active branch in every
-  status edit (`Branch aktif: \`<branch>\``, plus `→ target: \`<branch>\`` when the
+  status edit (`Branch aktif: <branch>`, plus `→ target: <branch>` when the
   resolved pull target differs), fetches, AST-checks changed `.py`
   files with `domain.safety.check_code_safety`, pulls, writes
   `/tmp/bot_restart_info.json` and `os.execl`s the process; `post_init` reports
