@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from telegram import Message, Update
-from telegram.error import BadRequest
+from telegram.error import BadRequest, NetworkError, RetryAfter, TimedOut
 from telegram.ext import ContextTypes
 
 from timerbot.application.admin import (
@@ -52,6 +52,13 @@ async def _reply(update: Update, text: str, **kwargs: Any) -> Message | None:
 
 
 async def _edit(message: Message | None, text: str, **kwargs: Any) -> None:
+    """Edit a status message; never let a Telegram hiccup abort the flow.
+
+    ``/restart_pull`` edits the status message a dozen times. A single
+    ``TimedOut``/``RetryAfter`` there used to bubble up into the catch-all
+    handler, report a scary "Terjadi kesalahan" traceback, and skip the actual
+    git pull — the operation had not failed, only the status edit did.
+    """
     if message is None:
         return
     try:
@@ -59,10 +66,28 @@ async def _edit(message: Message | None, text: str, **kwargs: Any) -> None:
     except BadRequest:
         with contextlib.suppress(Exception):
             await message.edit_text(escape_markdown_v2(text))
+    except RetryAfter as exc:
+        await asyncio.sleep(float(getattr(exc, "retry_after", 1) or 1) + 0.5)
+        with contextlib.suppress(Exception):
+            await message.edit_text(text, **kwargs)
+    except (TimedOut, NetworkError) as exc:
+        logger.warning("status edit skipped (%s): %s", type(exc).__name__, text[:60])
 
 
 def _read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
+
+
+async def _safe_send(message: Message, text: str, **kwargs: Any) -> None:
+    """``reply_text`` that survives Telegram timeouts/rate limits in error paths."""
+    try:
+        await message.reply_text(text, **kwargs)
+    except RetryAfter as exc:
+        await asyncio.sleep(float(getattr(exc, "retry_after", 1) or 1) + 0.5)
+        with contextlib.suppress(Exception):
+            await message.reply_text(text, **kwargs)
+    except (TimedOut, NetworkError) as exc:
+        logger.warning("error reply skipped (%s): %s", type(exc).__name__, text[:60])
 
 
 def _read_bytes(path: Path) -> bytes:
@@ -616,12 +641,12 @@ async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                     f"❌ Terjadi kesalahan saat pembaruan/restart:\n"
                     f"Error type: `{type(exc).__name__}`\nError message: `{exc}`"
                 )
-                await message.reply_text(short, parse_mode="Markdown")
+                await _safe_send(message, short, parse_mode="Markdown")
                 await message.reply_document(
                     document=io.BytesIO(error_message.encode()),
                     filename=f"error_{timestamp}.txt", caption="📁 Log detail error",
                 )
             else:
-                await message.reply_text(error_message, parse_mode="Markdown")
+                await _safe_send(message, error_message, parse_mode="Markdown")
         except Exception:
             logger.exception("restart_pull error reporting failed")
