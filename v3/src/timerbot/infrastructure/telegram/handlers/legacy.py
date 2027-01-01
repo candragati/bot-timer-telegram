@@ -437,6 +437,33 @@ async def _ensure_runtime(context, status) -> None:
     logger.info("/cyt js runtime bootstrap installed=%s", installed)
 
 
+async def _ensure_ytdlp(context, status) -> None:
+    """Install the standalone yt-dlp binary when the Python module is unusable.
+
+    yt-dlp >= 2026.10.26 needs Python >= 3.11; a bot on Python 3.10 is stuck
+    on 2026.10.21, a build that cannot list a single YouTube format. In that
+    case the official self-contained ``yt-dlp_linux`` is downloaded once to
+    ``<base_dir>/storage/yt-dlp`` and used for every subsequent download.
+    """
+    from timerbot.infrastructure.integrations import youtube
+
+    if youtube.python_ytdlp_usable():
+        return
+    if youtube.ytdlp_binary():
+        return
+    runtime = get_runtime(context)
+    version = youtube.ytdlp_version() or "tidak ada"
+    await _edit_status_text(
+        context, status,
+        f"⏳ yt-dlp {version} tidak bisa dipakai di Python ini "
+        "(butuh >= 2026.11.23 / Python 3.11) — mengunduh yt-dlp_linux sekali...",
+    )
+    installed = await asyncio.to_thread(
+        youtube.ensure_ytdlp_binary, runtime.settings.base_dir
+    )
+    logger.info("/cyt yt-dlp binary bootstrap installed=%s", installed)
+
+
 async def _edit_status_text(context, status, text: str) -> None:
     """Edit the status message; fall back to another edit call then a reply."""
     try:
@@ -545,20 +572,23 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
     user = update.effective_user
     if message is None:
         return
-    if not youtube.available():
-        logger.warning("/cyt: yt-dlp is not installed")
-        await message.reply_text(
-            "yt-dlp belum terpasang. Jalankan `/bash pip install yt-dlp` di server bot."
-        )
-        return
     status = await message.reply_text("⏳ Mengunduh video...")
     from timerbot.infrastructure.integrations import youtube_cookies
 
     await _ensure_runtime(context, status)
+    await _ensure_ytdlp(context, status)
+    if not youtube.available() and not youtube.ytdlp_binary():
+        logger.warning("/cyt: yt-dlp is not installed")
+        await _edit_status_text(
+            context, status,
+            "yt-dlp belum terpasang. Jalankan `/bash pip install yt-dlp` di server bot.",
+        )
+        return
     stored_cookies = await _stored_cookies(get_runtime(context))
     logger.info(
-        "/cyt runtime=%s cookies=%s yt_dlp=%s",
-        youtube.js_runtime(), bool(stored_cookies), youtube.available(),
+        "/cyt runtime=%s cookies=%s yt_dlp=%s backend=%s",
+        youtube.js_runtime(), bool(stored_cookies), youtube.ytdlp_version(),
+        "binary" if youtube.use_binary() else "python",
     )
     with tempfile.TemporaryDirectory() as temp_dir:
         out_dir = Path(temp_dir)
@@ -707,9 +737,6 @@ async def yt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     message = query.message
     if message is None:
         return
-    if not youtube.available():
-        await query.answer("yt-dlp belum terpasang", show_alert=True)
-        return
     status = await context.bot.send_message(
         chat_id=message.chat.id, text=f"⏳ Mengunduh {label}...",
         reply_to_message_id=getattr(message, "message_id", None),
@@ -717,6 +744,10 @@ async def yt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     from timerbot.infrastructure.integrations import youtube_cookies
 
     await _ensure_runtime(context, status)
+    await _ensure_ytdlp(context, status)
+    if not youtube.available() and not youtube.ytdlp_binary():
+        await _edit_status_text(context, status, "yt-dlp belum terpasang")
+        return
     stored_cookies = await _stored_cookies(get_runtime(context))
     with tempfile.TemporaryDirectory() as temp_dir:
         out_dir = Path(temp_dir)

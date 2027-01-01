@@ -178,6 +178,8 @@ def runtime_diagnostic() -> str:
     ]
     if ytdlp_broken():
         parts.append("VERSI RUSAK (2026.10.21/26) — upgrade ke >= 2026.11.23")
+    if use_binary():
+        parts.append("backend binary yt-dlp_linux")
     rejected = rejected_runtimes()
     if rejected:
         parts.append("ditolak: " + "; ".join(rejected[:3]))
@@ -477,6 +479,277 @@ def js_runtime() -> dict | None:
     return None
 
 
+# --------------------------------------------------------------------------
+# Standalone yt-dlp binary backend
+# --------------------------------------------------------------------------
+#
+# yt-dlp >= 2026.10.26 requires Python >= 3.11. A bot running on Python 3.10
+# can never pip-upgrade past 2026.10.21, and that build cannot list a single
+# YouTube format (#18131). The official ``yt-dlp_linux`` self-contained binary
+# has no such limit, so when the Python module is missing/too old/broken (or
+# YTDLP_BINARY is set) the helpers shell out to that binary instead.
+#
+# The binary is auto-downloaded once to <project>/storage/yt-dlp (chmod 755),
+# exactly like the deno runtime.
+
+YTDLP_STORE_DIR = "storage"
+YTDLP_BINARY_NAME = "yt-dlp"
+YTDLP_BINARY_URLS = {
+    "x86_64": "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux",
+    "aarch64": "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64",
+    "armv7l": "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_armv7l",
+}
+
+
+def _ytdlp_binary_candidates() -> list[Path]:
+    """Where a standalone yt-dlp binary may live (env, BASE_DIR, cwd)."""
+    paths: list[Path] = []
+    configured = os.environ.get("YTDLP_BINARY")
+    if configured:
+        paths.append(Path(configured).expanduser())
+    for base in _deno_candidates_base():
+        for name in (YTDLP_BINARY_NAME, "ytdlp"):
+            candidate = base / YTDLP_STORE_DIR / name
+            if candidate not in paths:
+                paths.append(candidate)
+    return paths
+
+
+def _ytdlp_binary_base() -> Path:
+    """Canonical directory for the auto-installed binary (first base)."""
+    bases = _deno_candidates_base()
+    return bases[0]
+
+
+def _deno_candidates_base() -> list[Path]:
+    """Project roots to check, most authoritative first (BASE_DIR, env, cwd)."""
+    bases: list[Path] = []
+    env_base = os.environ.get("TIMERBOT_BASE_DIR")
+    if env_base:
+        bases.append(Path(env_base))
+    try:
+        from timerbot.config import BASE_DIR as _base
+
+        bases.append(Path(_base))
+    except Exception:  # pragma: no cover - odd import contexts
+        pass
+    cwd = Path.cwd()
+    bases.extend([cwd, cwd / "v3"])
+    unique: list[Path] = []
+    for base in bases:
+        if base not in unique:
+            unique.append(base)
+    return unique
+
+
+def ytdlp_binary() -> str | None:
+    """Path to a usable standalone yt-dlp binary, or ``None``.
+
+    A binary is usable when it runs and reports a version that is neither too
+    old for ``js_runtimes`` nor in the broken 2026.10.21/26 window.
+    """
+    for candidate in _ytdlp_binary_candidates():
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            version = _binary_version(candidate)
+            if version and _usable_version(version):
+                return str(candidate)
+    return None
+
+
+def _binary_version(path: Path) -> str:
+    try:
+        completed = subprocess.run(  # noqa: S603 - fixed argv
+            [str(path), "--version"], capture_output=True, text=True, timeout=30
+        )
+    except Exception:
+        return ""
+    for line in (completed.stdout or "").splitlines():
+        line = line.strip()
+        if line and line[0].isdigit():
+            return line.split()[0]
+    return ""
+
+
+def _usable_version(version: str) -> bool:
+    """True when ``version`` supports js_runtimes and is not a broken build."""
+    parsed = _version_tuple(version)
+    if not parsed or parsed < MIN_YTDLP:
+        return False
+    return not (BROKEN_YTDLP_WINDOW[0] <= parsed < BROKEN_YTDLP_WINDOW[1])
+
+
+def ensure_ytdlp_binary(base_dir: Path | None = None) -> str | None:
+    """Make sure a usable yt-dlp exists; auto-install the official binary.
+
+    Only called when the Python module is unusable (old Python, broken build,
+    or not installed). Downloads the self-contained ``yt-dlp_linux`` once into
+    ``<base_dir>/storage/yt-dlp`` (chmod 755). Blocking: use to_thread.
+    Returns the binary path (or ``"python"`` when the module is fine).
+    """
+    if python_ytdlp_usable():
+        return "python"
+    existing = ytdlp_binary()
+    if existing:
+        return existing
+    import platform
+    import urllib.request
+
+    target = (Path(base_dir) if base_dir is not None else _ytdlp_binary_base()) / YTDLP_STORE_DIR / YTDLP_BINARY_NAME
+    url = YTDLP_BINARY_URLS.get(platform.machine().lower())
+    if not url:
+        return None
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": "timerbot"})
+        with urllib.request.urlopen(request, timeout=300) as response:  # noqa: S310
+            payload = response.read()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload)
+        os.chmod(target, 0o755)
+        logger.info("installed standalone yt-dlp binary at %s", target)
+        return str(target)
+    except Exception as exc:  # pragma: no cover - network/disk failure
+        logger.warning("yt-dlp binary auto-install failed: %s", exc)
+        return None
+
+
+def _binary_common_args(cookies: str | None) -> list[str]:
+    """Common CLI flags mirroring :func:`_base_options`."""
+    args: list[str] = ["--no-warnings", "--no-progress", "--no-playlist", "--socket-timeout", "30", "--retries", "3"]
+    location = ffmpeg_location()
+    if location:
+        args += ["--ffmpeg-location", location]
+    runtime = js_runtime()
+    if runtime:
+        name, options = next(iter(runtime.items()))
+        args += ["--js-runtimes", f"{name}:{options.get('path')}" if options.get("path") else name]
+        args += ["--remote-components", "ejs:github"]
+    if cookies:
+        args += ["--cookies", cookies]
+    return args
+
+
+def _run_binary(args: list[str], timeout: float = 900.0) -> tuple[bool, str, str]:
+    """Run the standalone binary; returns (ok, stdout, stderr)."""
+    binary = ytdlp_binary()
+    if not binary:
+        return False, "", "yt-dlp binary tidak tersedia"
+    try:
+        completed = subprocess.run(  # noqa: S603 - argv list, no shell
+            [binary, *args], capture_output=True, text=True, timeout=timeout
+        )
+    except subprocess.TimeoutExpired:
+        return False, "", "yt-dlp time-out"
+    except Exception as exc:
+        return False, "", str(exc)
+    return completed.returncode == 0, completed.stdout or "", completed.stderr or ""
+
+
+def _binary_info(args: list[str]) -> tuple[dict | None, str]:
+    """Run the binary with ``--print-json`` and parse the last JSON line."""
+    import json
+
+    ok, stdout, stderr = _run_binary(args)
+    lines = [line for line in stdout.splitlines() if line.strip().startswith("{")]
+    if not lines:
+        message = stderr.strip().splitlines()[-1] if stderr.strip() else "tidak ada keluaran yt-dlp"
+        return None, message
+    try:
+        info = json.loads(lines[-1])
+    except Exception as exc:
+        return None, f"gagal parse JSON yt-dlp: {exc}"
+    if not ok and not info.get("id"):
+        return None, stderr.strip()[-500:] or "yt-dlp gagal"
+    return info, ""
+
+
+def probe_binary(url: str, *, cookies: str | None = None) -> VideoInfo:
+    """Metadata probe through the standalone binary."""
+    args = ["--skip-download", "--print-json", *_binary_common_args(cookies), url]
+    info, error = _binary_info(args)
+    if info is None:
+        return VideoInfo(error=hint_error(error))
+    return VideoInfo(**_metadata(info))
+
+
+def download_binary(
+    url: str,
+    *,
+    out_dir: Path,
+    max_height: int = DEFAULT_MAX_HEIGHT,
+    max_filesize: int = MAX_UPLOAD_BYTES,
+    cookies: str | None = None,
+    audio_only: bool = False,
+    audio_format: str = "mp3",
+) -> Download:
+    """Download via the standalone binary; returns a :class:`Download`."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    args = [
+        "--no-simulate",
+        "--print-json",
+        "-o",
+        str(out_dir / "%(title).120s [%(id)s].%(ext)s"),
+        "--restrict-filenames",
+        *_binary_common_args(cookies),
+    ]
+    if max_filesize:
+        args += ["--max-filesize", str(max_filesize)]
+    codec = AUDIO_FORMATS.get(audio_format, audio_format)
+    if audio_only:
+        args += ["-f", "bestaudio/best", "-x", "--audio-format", codec, "--audio-quality", "192"]
+    else:
+        args += ["-f", _format_for(max_height), "--merge-output-format", "mp4"]
+    args.append(url)
+    info, error = _binary_info(args)
+    if info is None:
+        return Download(path=None, error=hint_error(error))
+    downloaded = info.get("_filename") or info.get("filename") or ""
+    path = Path(downloaded) if downloaded else None
+    if path is not None and not path.exists() and audio_only:
+        extension = "ogg" if codec == "vorbis" else ("m4a" if codec == "aac" else codec)
+        alternate = path.with_suffix("." + extension)
+        if alternate.exists():
+            path = alternate
+    if path is None or not path.exists():
+        return Download(path=None, title=str(info.get("title") or ""), error="file hasil download tidak ditemukan")
+    size = path.stat().st_size
+    if max_filesize and size > max_filesize:
+        path.unlink(missing_ok=True)
+        return Download(path=None, title=str(info.get("title") or ""), error=f"ukuran file melebihi batas ({size} byte)")
+    meta = _metadata(info)
+    return Download(
+        path=path,
+        title=meta["title"],
+        duration=meta["duration"],
+        resolution=str(info.get("resolution") or ""),
+        video_id=meta["video_id"],
+        channel=meta["channel"],
+        upload_date=meta["upload_date"],
+        view_count=meta["view_count"],
+        filesize=size,
+        audio_only=audio_only,
+        audio_format=audio_format if audio_only else "",
+        webpage_url=meta["webpage_url"] or url,
+    )
+
+
+def python_ytdlp_usable() -> bool:
+    """True when the imported yt-dlp module can actually list YouTube formats."""
+    return available() and ytdlp_supports_js_runtime() and not ytdlp_broken()
+
+
+def use_binary() -> bool:
+    """True when the helpers should shell out to the standalone binary.
+
+    The Python module wins when it is usable (fast, no subprocess). When it is
+    missing, too old (Python 3.10 caps it at 2026.10.21) or a broken build and
+    a standalone binary is present, the binary takes over.
+    """
+    if not python_ytdlp_usable() and ytdlp_binary():
+        return True
+    return False
+
+
 def _base_options(out_dir: Path | None = None) -> dict:
     options: dict = {
         "quiet": True,
@@ -525,6 +798,11 @@ def _metadata(info: dict) -> dict:
 
 def probe_sync(url: str, *, cookies: str | None = None) -> VideoInfo:
     """Fetch metadata without downloading; never raises."""
+    if use_binary():
+        try:
+            return probe_binary(url, cookies=cookies)
+        except Exception as exc:  # pragma: no cover - binary failure
+            return VideoInfo(error=hint_error(str(exc)))
     try:
         from yt_dlp import YoutubeDL
         from yt_dlp.utils import DownloadError
@@ -561,6 +839,19 @@ def download_sync(
     audio_format: str = "mp3",
 ) -> Download:
     """Download ``url`` with yt-dlp; returns a :class:`Download` (never raises)."""
+    if use_binary():
+        try:
+            return download_binary(
+                url,
+                out_dir=out_dir,
+                max_height=max_height,
+                max_filesize=max_filesize,
+                cookies=cookies,
+                audio_only=audio_only,
+                audio_format=audio_format,
+            )
+        except Exception as exc:  # pragma: no cover - binary failure
+            return Download(path=None, error=hint_error(str(exc)))
     try:
         from yt_dlp import YoutubeDL
         from yt_dlp.utils import DownloadError
@@ -701,22 +992,35 @@ def thumbnail_sync(url: str, out_dir: Path, *, video_id: str = "", cookies: str 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     thumb_url = ""
-    try:
-        from yt_dlp import YoutubeDL
-
-        options = _base_options()
-        if cookies:
-            options["cookiefile"] = cookies
-        with YoutubeDL(options) as ydl:
-            info = ydl.extract_info(url, download=False) or {}
+    if use_binary():
+        info, _err = _binary_info(
+            ["--skip-download", "--print-json", *_binary_common_args(cookies), url]
+        )
+        info = info or {}
         thumb_url = str(info.get("thumbnail") or "")
         if not thumb_url:
             thumbnails = info.get("thumbnails") or []
             if thumbnails:
                 thumb_url = str((thumbnails[-1] or {}).get("url") or "")
-    except Exception as exc:  # pragma: no cover - network failures
-        logger.info("thumbnail metadata failed: %s", exc)
-        return None
+        if not thumb_url:
+            return None
+    else:
+        try:
+            from yt_dlp import YoutubeDL
+
+            options = _base_options()
+            if cookies:
+                options["cookiefile"] = cookies
+            with YoutubeDL(options) as ydl:
+                info = ydl.extract_info(url, download=False) or {}
+            thumb_url = str(info.get("thumbnail") or "")
+            if not thumb_url:
+                thumbnails = info.get("thumbnails") or []
+                if thumbnails:
+                    thumb_url = str((thumbnails[-1] or {}).get("url") or "")
+        except Exception as exc:  # pragma: no cover - network failures
+            logger.info("thumbnail metadata failed: %s", exc)
+            return None
     if not thumb_url:
         return None
     stem = f"thumb_{video_id}" if video_id else "thumb"

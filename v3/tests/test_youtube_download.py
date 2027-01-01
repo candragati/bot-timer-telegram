@@ -7,6 +7,7 @@ can be asserted offline. One opt-in live probe is skipped unless
 """
 from __future__ import annotations
 
+import json
 import os
 import unittest
 from pathlib import Path
@@ -174,6 +175,173 @@ class ErrorHintTests(unittest.TestCase):
             "timerbot.infrastructure.integrations.youtube.shutil.which", return_value=None
         ), patch.object(youtube, "_runtime_candidates", return_value=[]):
             self.assertIsNone(youtube.js_runtime())
+
+
+class BinaryBackendTests(unittest.TestCase):
+    """Python 3.10 cannot pip-upgrade past the broken 2026.10.21 build; the
+    standalone yt-dlp_linux binary takes over (no Python version limit)."""
+
+    def test_binary_is_chosen_when_python_module_is_broken(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(youtube, "available", return_value=True), patch.object(
+            youtube, "ytdlp_version", return_value="2026.10.21"
+        ), patch.object(youtube, "ytdlp_binary", return_value="/x/storage/yt-dlp"):
+            self.assertFalse(youtube.python_ytdlp_usable())
+            self.assertTrue(youtube.use_binary())
+
+    def test_python_module_wins_when_usable(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(youtube, "available", return_value=True), patch.object(
+            youtube, "ytdlp_version", return_value="2026.12.12"
+        ), patch.object(youtube, "ytdlp_binary", return_value="/x/storage/yt-dlp"):
+            self.assertTrue(youtube.python_ytdlp_usable())
+            self.assertFalse(youtube.use_binary())
+
+    def test_no_backend_available_when_nothing_usable(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(youtube, "ytdlp_version", return_value="2026.10.21"), patch.object(
+            youtube, "ytdlp_binary", return_value=None
+        ):
+            self.assertFalse(youtube.use_binary())
+
+    def test_usable_version_rejects_the_broken_window(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        self.assertTrue(youtube._usable_version("2026.12.12"))
+        self.assertFalse(youtube._usable_version("2026.10.21"))
+        self.assertFalse(youtube._usable_version("2026.01.29"))
+        self.assertFalse(youtube._usable_version(""))
+
+    def test_binary_version_is_read_from_stdout(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        completed = SimpleNamespace(stdout="2026.12.12\n", stderr="")
+        with patch("subprocess.run", return_value=completed):
+            self.assertEqual(youtube._binary_version(Path("/x/yt-dlp")), "2026.12.12")
+
+    def test_binary_common_args_carry_cookies_runtime_and_ejs(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(
+            youtube, "js_runtime", return_value={"node": {"path": "/usr/bin/node"}}
+        ), patch.object(youtube, "ffmpeg_location", return_value=None):
+            args = youtube._binary_common_args("/tmp/cookies.txt")
+        self.assertIn("--cookies", args)
+        self.assertIn("/tmp/cookies.txt", args)
+        self.assertEqual(args[args.index("--js-runtimes") + 1], "node:/usr/bin/node")
+        self.assertEqual(args[args.index("--remote-components") + 1], "ejs:github")
+        self.assertIn("--no-playlist", args)
+
+    def test_download_binary_parses_filename_and_size(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            media = out / "Video [abc].mp4"
+            media.write_bytes(b"x" * 1024)
+            info = {
+                "id": "abc",
+                "title": "Video",
+                "uploader": "Channel",
+                "duration": 10,
+                "resolution": "640x360",
+                "_filename": str(media),
+            }
+
+            def fake_run(argv, **kwargs):
+                return SimpleNamespace(
+                    returncode=0, stdout=json.dumps(info) + "\n", stderr=""
+                )
+
+            with patch.object(
+                youtube, "ytdlp_binary", return_value="/bin/yt-dlp"
+            ), patch.object(
+                youtube, "js_runtime", return_value=None
+            ), patch.object(
+                youtube, "ffmpeg_location", return_value=None
+            ), patch("subprocess.run", side_effect=fake_run):
+                result = youtube.download_binary(
+                    "https://youtu.be/abc", out_dir=out, max_height=360
+                )
+            self.assertTrue(result.ok, result.error)
+            self.assertEqual(result.path, media)
+            self.assertEqual(result.filesize, 1024)
+            self.assertEqual(result.resolution, "640x360")
+            self.assertEqual(result.video_id, "abc")
+
+    def test_download_binary_reports_the_last_stderr_line(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp:
+            def fake_run(argv, **kwargs):
+                return SimpleNamespace(
+                    returncode=1,
+                    stdout="",
+                    stderr="ERROR: [youtube] abc: Requested format is not available\n",
+                )
+
+            with patch.object(youtube, "ytdlp_binary", return_value="/bin/yt-dlp"), patch.object(
+                youtube, "js_runtime", return_value=None
+            ), patch.object(youtube, "ffmpeg_location", return_value=None), patch(
+                "subprocess.run", side_effect=fake_run
+            ):
+                result = youtube.download_binary("https://youtu.be/abc", out_dir=Path(tmp))
+            self.assertFalse(result.ok)
+            self.assertIn("Requested format is not available", result.error)
+
+    def test_probe_sync_uses_the_binary_when_configured(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(youtube, "use_binary", return_value=True), patch.object(
+            youtube, "probe_binary", return_value=youtube.VideoInfo(title="T", video_id="abc")
+        ) as probe:
+            info = youtube.probe_sync("https://youtu.be/abc", cookies=None)
+        probe.assert_called_once()
+        self.assertEqual(info.title, "T")
+
+    def test_ensure_ytdlp_binary_downloads_when_missing(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"#!/bin/sh\necho 2026.12.12\n"
+
+        with TemporaryDirectory() as tmp, patch.object(
+            youtube, "python_ytdlp_usable", return_value=False
+        ), patch.object(youtube, "ytdlp_binary", return_value=None), patch(
+            "urllib.request.urlopen", return_value=FakeResponse()
+        ), patch.object(youtube, "YTDLP_BINARY_URLS", {"x86_64": "https://x/yt-dlp_linux"}), patch(
+            "platform.machine", return_value="x86_64"
+        ):
+            result = youtube.ensure_ytdlp_binary(Path(tmp))
+            target = Path(tmp) / "storage" / "yt-dlp"
+            self.assertEqual(result, str(target))
+            self.assertTrue(target.is_file())
+            self.assertEqual(target.stat().st_mode & 0o777, 0o755)
+
+    def test_ensure_ytdlp_binary_skips_when_python_is_fine(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(youtube, "python_ytdlp_usable", return_value=True):
+            self.assertEqual(youtube.ensure_ytdlp_binary(), "python")
+
+    def test_diagnostic_names_the_binary_backend(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(youtube, "use_binary", return_value=True), patch.object(
+            youtube, "ytdlp_version", return_value="2026.10.21"
+        ), patch.object(youtube, "js_runtime", return_value=None):
+            text = youtube.runtime_diagnostic()
+        self.assertIn("backend binary yt-dlp_linux", text)
 
 
 class BrokenYtdlpTests(unittest.TestCase):
@@ -524,9 +692,17 @@ class CytHandlerTests(unittest.IsolatedAsyncioTestCase):
         update, context = self.h.invoke(
             "/cyt https://youtu.be/x", ["https://youtu.be/x"]
         )
-        with patch.object(youtube, "available", return_value=False):
+        with patch.object(youtube, "available", return_value=False), patch.object(
+            youtube, "ytdlp_binary", return_value=None
+        ), patch.object(youtube, "python_ytdlp_usable", return_value=False):
             await legacy.cyt(update, context)
-        self.assertIn("yt-dlp belum terpasang", update.effective_message.replies[0])
+        message = update.effective_message
+        self.assertTrue(message.replies)
+        status = message.replies_to[0]
+        self.assertTrue(
+            any("yt-dlp belum terpasang" in text for text in status.edits),
+            status.edits,
+        )
 
     async def test_download_failure_is_reported(self) -> None:
         update, context = self.h.invoke(

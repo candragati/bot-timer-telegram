@@ -137,7 +137,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (420 tests)
+└── tests/                             offline unittest suite (432 tests)
 ```
 
 ### Layers and dependency rule
@@ -422,7 +422,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **420 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **432 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -493,7 +493,14 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   builds 2026.10.21/2026.10.26 list **zero** YouTube formats (the `web` client
   was temporarily removed, #18131); `ytdlp_broken()` flags that window and the
   failure hint tells the user to run `/bash pip install -U yt-dlp`
-  (verified: 2026.10.21/26 fail, 2026.11.23 -> 31 formats). The failure hint ends
+  (verified: 2026.10.21/26 fail, 2026.11.23 -> 31 formats). yt-dlp >= 2026.10.26
+  also requires **Python >= 3.11**, so a bot on Python 3.10 can never pip-upgrade
+  past the broken build: when the Python module is unusable, `/cyt` downloads the
+  self-contained `yt-dlp_linux` binary once to `<project>/storage/yt-dlp`
+  (`ensure_ytdlp_binary`, `use_binary()`, `YTDLP_BINARY` overrides) and probes,
+  downloads and thumbnails through it (`--print-json`, `--js-runtimes`,
+  `--remote-components ejs:github`). The `🔧` line then says
+  `backend binary yt-dlp_linux`. The failure hint ends
   with a `🔧` diagnostic line naming the chosen runtime and any rejected ones
   (`ditolak: node 18.19.0 @ /path (butuh >= 22.0.0)`). The lookup resolves
   against the package `BASE_DIR`, not the process cwd (PM2 starts the bot from
