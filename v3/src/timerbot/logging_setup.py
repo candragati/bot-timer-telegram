@@ -3,9 +3,10 @@
 The log stays ONE file. ``RotatingFileHandler`` with ``backupCount=5`` produced
 ``srabat.log.1`` … ``srabat.log.5`` beside the main log: ``/log -show`` listed
 them, ``/log -purge`` had to clean them, and the chat flooded with rotated
-backups. This handler overwrites the log from the top once it reaches
-``max_bytes`` (``mode="w"`` after the cap) instead of renaming it, so the
-directory always holds exactly one log file.
+backups. This handler keeps the newest HALF of the file once it reaches
+``max_bytes`` (drops the oldest lines from the middle downwards) instead of
+renaming or wiping it, so the directory always holds exactly one log file and
+recent lines survive every trim.
 """
 from __future__ import annotations
 
@@ -18,17 +19,19 @@ from .config import Settings
 LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
-#: Size at which the log file is restarted from the beginning (overwrite).
+#: Size at which the oldest half of the log is dropped (newest lines kept).
 LOG_MAX_BYTES = 10 * 1024 * 1024
 
 
 class CappedFileHandler(FileHandler):
-    """Append to ONE log file; restart it (overwrite) past ``max_bytes``.
+    """Append to ONE log file; drop the OLDEST HALF when it reaches ``max_bytes``.
 
     ``FileHandler`` in ``"a"`` mode never renames and never multiplies files.
-    When the file reaches ``max_bytes`` the handler closes it, reopens in
-    ``"w"`` mode (truncating) and keeps appending — one file, capped size, no
-    ``.1``/``.2`` backups.
+    When the file reaches ``max_bytes`` the handler keeps the newest half of the
+    content (from the middle line boundary to the end) and rewrites the file in
+    place, then keeps appending — one file, capped size, no ``.1``/``.2``
+    backups, and the most recent lines are never lost (a full truncate used to
+    wipe the whole history the moment the cap was hit).
     """
 
     def __init__(self, filename, max_bytes: int = LOG_MAX_BYTES, encoding: str = "utf-8",
@@ -38,14 +41,14 @@ class CappedFileHandler(FileHandler):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            self._truncate_when_full()
+            self._trim_when_full()
         except Exception:
             self.handleError(record)
             return
         super().emit(record)
 
-    def _truncate_when_full(self) -> None:
-        """Truncate the file once its size reached the cap."""
+    def _trim_when_full(self) -> None:
+        """Keep the newest half of the file once it reached the cap."""
         if self.stream is None or self.max_bytes <= 0:
             return
         self.stream.flush()
@@ -56,9 +59,25 @@ class CappedFileHandler(FileHandler):
         if size < self.max_bytes:
             return
         self.stream.close()
-        self.mode = "w"  # FileHandler._open() truncates when mode is "w"
+        path = Path(self.baseFilename)
+        try:
+            data = path.read_bytes()
+        except OSError:
+            data = b""
+        half = len(data) // 2
+        # Start the kept part on a line boundary so no partial line remains.
+        cut = data.find(b"\n", half)
+        kept = data[cut + 1:] if cut != -1 else data[half:]
+        try:
+            with path.open("wb") as handle:
+                handle.write(kept)
+        except OSError:
+            pass
         self.stream = self._open()
-        self.mode = "a"
+        try:
+            self.stream.seek(0, 2)  # append position after the rewrite
+        except (OSError, ValueError):  # pragma: no cover - non-seekable
+            pass
 
 
 def _remove_rotated_backups(log_file: Path) -> None:

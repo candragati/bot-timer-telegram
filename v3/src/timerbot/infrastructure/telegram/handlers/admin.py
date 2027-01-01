@@ -29,9 +29,11 @@ from telegram.ext import ContextTypes
 from timerbot.application.admin import (
     DANGEROUS_EVAL_PATTERNS,
     TEXT_LIMIT,
+    apply_log_pipeline,
     build_eval_namespace,
     capture_output,
     extract_and_reload_modules,
+    parse_log_pipeline,
     resolve_log_file,
     run_shell_streaming,
 )
@@ -106,6 +108,7 @@ async def get_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "**Usage:**\n"
             "`/log`                       - Send main log\n"
             "`/log -cut N [file]`         - Send last N lines\n"
+            "`/log -cut N | grep kata`    - Pipe the lines through shell filters\n"
             "`/log <file>`                - Send a specific log\n"
             "`/log -show`                 - List log files + size (rich)\n"
             "`/log -purge`                - Delete every file in logs/\n"
@@ -154,8 +157,16 @@ async def get_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     text = message.text or ""
-    cut_match = re.search(r"\d+", text) if "-cut" in text else None
+    # ``/log -cut 20 | grep foo`` : the head keeps the flags, everything after
+    # the first ``|`` is a shell filter pipeline applied to the log content.
+    head_text, pipeline = parse_log_pipeline(text)
+    cut_match = re.search(r"\d+", head_text) if "-cut" in head_text else None
     cut = int(cut_match.group()) if cut_match else 100
+    if pipeline:
+        # The pipeline words are not flags/file names (``grep`` used to be read
+        # as the log name -> "Log file not found"). Rebuild args from the head
+        # before the first ``|`` only.
+        args = head_text.split()[1:]
     # /log targets exactly ONE file: an explicit name (``/log srabat``) or the
     # main log. The old loop sent every file in logs/ (including rotated
     # backups), which flooded the chat with one message per file.
@@ -171,9 +182,20 @@ async def get_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await _reply(update, "Log file not found")
             return
         file_path = selected[0]
-        if "-cut" in text:
+        if "-cut" in head_text or pipeline:
             lines = (await asyncio.to_thread(_read_text, file_path)).splitlines()
             last_lines = "\n".join(lines[-cut:])
+            if pipeline:
+                ok, filtered = await asyncio.to_thread(
+                    apply_log_pipeline, last_lines, pipeline
+                )
+                if not ok:
+                    await _reply(update, f"Filter gagal: {filtered}")
+                    return
+                last_lines = filtered
+                if not last_lines.strip():
+                    await _reply(update, f"Tidak ada baris cocok ({' | '.join(pipeline)}).")
+                    return
             if len(last_lines) > TEXT_LIMIT:
                 await message.reply_document(
                     document=io.BytesIO(last_lines.encode()),

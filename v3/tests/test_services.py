@@ -126,7 +126,10 @@ class LoggingTests(unittest.TestCase):
             self.assertEqual(names, ["srabat.log"])
             self.assertLessEqual(log.stat().st_size, 400)
             body = log.read_text()
+            # newest line survives; the oldest lines were dropped (half trim)
             self.assertIn("line 049", body)
+            self.assertNotIn("line 000", body)
+            self.assertLess(len(body.splitlines()), 50)
 
     def test_rotated_backups_are_removed_on_setup(self) -> None:
         from timerbot.logging_setup import _remove_rotated_backups

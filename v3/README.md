@@ -415,11 +415,14 @@ These are bugs in master that would crash or misbehave; feature intent is kept:
     in-memory outputs instead of temp files in the working directory. `/bash`
     streams output into a rich status message (throttled to one edit per 3 s,
     forced final render, 32 768-char rich ceiling) and `/log` sends exactly one
-    file instead of every file in `logs/`. `/log -show` renders a rich table of
+    file instead of every file in `logs/`. `/log -cut 20 | grep kata` pipes the
+    selected lines through shell filters (`grep`, `tail`, `wc -l`, ...).
+    `/log -show` renders a rich table of
     the log files with readable sizes; `/log -purge` truncates the active log
     (unlinking it would orphan the open file descriptor).
     Logging now keeps **one file**: `CappedFileHandler` appends to `srabat.log`
-    and overwrites it from the top once it reaches `LOG_MAX_BYTES` (10 MB);
+    and, once it reaches `LOG_MAX_BYTES` (10 MB), drops the **oldest half** of
+    the content from the middle line boundary and keeps the newest lines;
     `RotatingFileHandler`'s `srabat.log.1..5` backups are gone and any leftovers
     are deleted at startup (`_remove_rotated_backups`).
 14. `/corstat` charts are drawn with Pillow (600×400 PNG) instead of

@@ -15,6 +15,7 @@ import io
 import json
 import logging
 import re
+import subprocess
 import sys
 import traceback
 from pathlib import Path
@@ -41,6 +42,43 @@ def resolve_log_file(args: list[str], base_dir: Path) -> Path:
     if not str(full_path).startswith(str(logs_dir)):
         raise ValueError("Invalid file path")
     return full_path
+
+
+def parse_log_pipeline(text: str) -> tuple[str, list[str]]:
+    """Split ``/log -cut 20 | grep foo | head`` into (head, [stages]).
+
+    The head is the part before the first ``|`` (flags like ``-cut``/file name);
+    the rest is a list of shell filter stages the log content is piped through.
+    """
+    parts = text.split("|")
+    return parts[0], [part.strip() for part in parts[1:] if part.strip()]
+
+
+def apply_log_pipeline(content: str, stages: list[str], timeout: float = 15.0) -> tuple[bool, str]:
+    """Pipe ``content`` through shell filter stages (``grep``/``head``/...).
+
+    Executed by ``bash -c`` with the log text on stdin; sudo-only, like
+    ``/bash``. ``grep`` uses exit status 1 for "no line matched", which is not
+    an error here. Returns ``(ok, output)``.
+    """
+    if not stages:
+        return True, content
+    command = " | ".join(stages)
+    try:
+        completed = subprocess.run(  # noqa: S603 - sudo-only admin helper
+            ["bash", "-c", command],
+            input=content,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"pipeline time-out ({timeout:.0f} dtk)"
+    except Exception as exc:  # pragma: no cover - missing bash etc.
+        return False, f"pipeline gagal: {exc}"
+    if completed.returncode not in (0, 1):
+        return False, (completed.stderr or completed.stdout or f"exit {completed.returncode}").strip()
+    return True, completed.stdout
 
 
 async def run_shell(cmd: str, timeout: float = 120.0) -> tuple[bool, str]:

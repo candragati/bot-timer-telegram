@@ -576,6 +576,42 @@ class LogSingleFileTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(admin._named_log_arg(["-cut", "5", "srabat"]), "srabat")
         self.assertEqual(admin._named_log_arg(["srabat"]), "srabat")
 
+    async def test_log_cut_with_grep_pipeline_filters_lines(self) -> None:
+        (self.log_dir / "srabat.log").write_text(
+            "\n".join(
+                f"line {i} upload limit=1900000000" if i % 10 == 0 else f"line {i} noise"
+                for i in range(100)
+            ),
+            encoding="utf-8",
+        )
+        update, context = self.h.invoke(
+            '/log -cut 20 | grep "upload limit"',
+            ["-cut", "20", "|", "grep", '"upload', 'limit"'],
+        )
+        await admin.get_log(update, context)
+        joined = "\n".join(update.effective_message.replies)
+        self.assertIn("upload limit=1900000000", joined)
+        self.assertNotIn("noise", joined)
+
+    async def test_log_pipeline_with_no_match_says_so(self) -> None:
+        (self.log_dir / "srabat.log").write_text("alpha\nbeta\n", encoding="utf-8")
+        update, context = self.h.invoke(
+            "/log -cut 5 | grep zzz", ["-cut", "5", "|", "grep", "zzz"]
+        )
+        await admin.get_log(update, context)
+        joined = "\n".join(update.effective_message.replies)
+        self.assertIn("Tidak ada baris cocok", joined)
+
+    async def test_log_pipeline_does_not_look_for_a_file_called_grep(self) -> None:
+        (self.log_dir / "srabat.log").write_text("alpha\nbeta\n", encoding="utf-8")
+        update, context = self.h.invoke(
+            "/log -cut 5 | grep beta", ["-cut", "5", "|", "grep", "beta"]
+        )
+        await admin.get_log(update, context)
+        joined = "\n".join(update.effective_message.replies)
+        self.assertNotIn("Log file not found", joined)
+        self.assertIn("beta", joined)
+
     async def test_log_cut_document_for_long_output(self) -> None:
         (self.log_dir / "srabat.log").write_text(
             "\n".join(f"line {i} " + "x" * 200 for i in range(1, 60)), encoding="utf-8"
