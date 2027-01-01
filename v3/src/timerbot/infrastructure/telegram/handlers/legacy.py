@@ -188,12 +188,12 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     url = _first_url(message)
     if not url:
-        await message.reply_text("pakai: /cm <link sosmed> (Instagram/TikTok/Facebook/Twitter)")
+        await message.reply_text("pakai: /cm <link sosmed> (Instagram/TikTok/Facebook/Twitter/Reddit)")
         return
     parsed = urlparse(url)
     sosmed = detect_social_endpoint(parsed.hostname)
     if sosmed is None:
-        await message.reply_text("link sosmed tidak dikenali (Instagram/TikTok/Facebook/Twitter)")
+        await message.reply_text("link sosmed tidak dikenali (Instagram/TikTok/Facebook/Twitter/Reddit)")
         return
     base = settings.api_socmed_base
     if not base:
