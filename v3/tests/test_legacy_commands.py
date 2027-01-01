@@ -195,6 +195,38 @@ class LegacyCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]["url"], "https://youtu.be/abc")
         self.assertEqual(calls[0]["audio_format"], "opus")
 
+    def test_cyt_video_flag_parsing(self) -> None:
+        self.assertIsNone(legacy._cyt_video_height([]))
+        self.assertIsNone(legacy._cyt_video_height(["https://youtu.be/x"]))
+        self.assertEqual(legacy._cyt_video_height(["--video", "1080"]), 1080)
+        self.assertEqual(legacy._cyt_video_height(["--video=480"]), 480)
+        self.assertIsNone(legacy._cyt_video_height(["--video", "abc"]))
+        self.assertIsNone(legacy._cyt_video_height(["--video", "99999"]))
+
+    async def test_cyt_flags_after_url_are_parsed(self) -> None:
+        calls: list[dict] = []
+
+        async def fake_ytdlp(update, context, url, **kwargs):
+            calls.append({"url": url, **kwargs})
+
+        update, context = self.invoke(
+            "/cyt https://youtu.be/abc --video 1080", ["https://youtu.be/abc", "--video", "1080"]
+        )
+        with patch.object(legacy, "_ytdlp_download", side_effect=fake_ytdlp):
+            await legacy.cyt(update, context)
+        self.assertEqual(calls[0]["url"], "https://youtu.be/abc")
+        self.assertEqual(calls[0]["max_height"], 1080)
+        self.assertIsNone(calls[0]["audio_format"])
+
+        calls.clear()
+        update, context = self.invoke(
+            "/cyt https://youtu.be/abc --audio mp3", ["https://youtu.be/abc", "--audio", "mp3"]
+        )
+        with patch.object(legacy, "_ytdlp_download", side_effect=fake_ytdlp):
+            await legacy.cyt(update, context)
+        self.assertEqual(calls[0]["audio_format"], "mp3")
+        self.assertIsNone(calls[0]["max_height"])
+
     # --- /cyt ---------------------------------------------------------------
     async def test_cyt_success_sends_video(self) -> None:
         client = FakeLegacyClient(

@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import os
 import re
 import tempfile
 import time
@@ -41,6 +42,10 @@ logger = logging.getLogger(__name__)
 
 MEDIA_CHUNK_SIZE = 10
 MEDIA_SEND_WORKERS = 16
+
+#: Hard ceiling for one yt-dlp download (probe 90 s) so /cyt can never hang forever.
+YTDLP_TIMEOUT_SECONDS = float(os.environ.get("CYT_TIMEOUT", "900"))
+YTDLP_PROBE_TIMEOUT_SECONDS = 90.0
 
 
 def _first_url(message) -> str | None:
@@ -777,6 +782,7 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not any(_is_youtube(url) for url in _all_urls(message)):
             return
     audio_format = _cyt_audio_format(args)
+    max_height = _cyt_video_height(args)
     url = _first_url(message)
     if not url:
         url = next((item for item in _all_urls(message) if _is_youtube(item)), None)
@@ -784,7 +790,8 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await message.reply_text(
             "**Pakai:**\n"
             "`/cyt <url youtube>` — unduh video\n"
-            "`/cyt --audio [mp3|aac|flac|wav|opus|ogg] <url>` — unduh audio (default opus)\n"
+            "`/cyt <url> --video 1080` — pilih resolusi (144-1080)\n"
+            "`/cyt <url> --audio [mp3|aac|flac|wav|opus|ogg]` — unduh audio (default opus)\n"
             "`/cyt --cookies <url>` — simpan cookies\n"
             "`/cyt --cookies` (reply ke file cookies)",
             parse_mode="Markdown",
@@ -801,7 +808,9 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     try:
         async with lock:
-            await _cyt_dispatch(update, context, runtime, message, url, user_id, audio_format)
+            await _cyt_dispatch(
+                update, context, runtime, message, url, user_id, audio_format, max_height
+            )
     finally:
         _drop_yt_lock(lock_key)
 
@@ -820,8 +829,26 @@ def _cyt_audio_format(args: list[str]) -> str | None:
     return None
 
 
+def _cyt_video_height(args: list[str]) -> int | None:
+    """``--video <height>`` flag (144-2160); ``None`` when absent or invalid."""
+    for index, arg in enumerate(args):
+        value = None
+        if arg == "--video" and index + 1 < len(args):
+            value = args[index + 1]
+        elif arg.lower().startswith("--video="):
+            value = arg.split("=", 1)[1]
+        if value is None:
+            continue
+        try:
+            height = int(value)
+        except ValueError:
+            return None
+        return height if 144 <= height <= 2160 else None
+    return None
+
+
 async def _cyt_dispatch(update, context, runtime, message, url: str, user_id: int | None,
-                        audio_format: str | None = None) -> None:
+                        audio_format: str | None = None, max_height: int | None = None) -> None:
     """Run the qiospay attempt then fall back to yt-dlp for one /cyt call."""
     logger.info("/cyt start url=%s chat=%s user=%s", url, message.chat.id, user_id)
     settings = runtime.settings
@@ -844,7 +871,7 @@ async def _cyt_dispatch(update, context, runtime, message, url: str, user_id: in
         except Exception:
             # qiospay.site is NXDOMAIN since 2025: fall through to yt-dlp.
             logger.info("qiospay ytdl unavailable, falling back to yt-dlp")
-    await _ytdlp_download(update, context, url, audio_format=audio_format)
+    await _ytdlp_download(update, context, url, audio_format=audio_format, max_height=max_height)
 
 
 def _user_id(update: Update) -> int | None:
@@ -853,7 +880,7 @@ def _user_id(update: Update) -> int | None:
 
 
 async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, url: str,
-                          audio_format: str | None = None) -> None:
+                          audio_format: str | None = None, max_height: int | None = None) -> None:
     """Download a YouTube video (or audio with ``--audio``) and send the card."""
     from timerbot.infrastructure.integrations import youtube
 
@@ -861,7 +888,7 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
     user = update.effective_user
     if message is None:
         return
-    label = audio_format.upper() if audio_format else "video"
+    label = audio_format.upper() if audio_format else (f"{max_height}p" if max_height else "video")
     status = await message.reply_text(f"⏳ Mengunduh {label.lower()}...")
     from timerbot.infrastructure.integrations import youtube_cookies
 
@@ -897,25 +924,38 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
         started = time.monotonic()
         timeout_tick = asyncio.create_task(_tick_status(live, started, label))
         try:
-            info = await asyncio.to_thread(youtube.probe_sync, url, cookies=cookie_arg)
+            info = await asyncio.wait_for(
+                asyncio.to_thread(youtube.probe_sync, url, cookies=cookie_arg),
+                timeout=YTDLP_PROBE_TIMEOUT_SECONDS,
+            )
             if info.title:
                 live.update(
                     youtube.render_download_status(label, None, title=info.title),
                     force=True,
                 )
-            download = await asyncio.to_thread(
-                youtube.download_sync, url, out_dir=out_dir, cookies=cookie_arg,
-                max_filesize=limit,
-                audio_only=bool(audio_format),
-                audio_format=audio_format or "opus",
-                on_progress=lambda sample: live.update(
-                    youtube.render_download_status(
-                        label, sample, title=info.title or sample.title,
-                        elapsed=time.monotonic() - started,
+            download = await asyncio.wait_for(
+                asyncio.to_thread(
+                    youtube.download_sync, url, out_dir=out_dir, cookies=cookie_arg,
+                    max_filesize=limit,
+                    max_height=max_height or youtube.DEFAULT_MAX_HEIGHT,
+                    audio_only=bool(audio_format),
+                    audio_format=audio_format or "opus",
+                    on_progress=lambda sample: live.update(
+                        youtube.render_download_status(
+                            label, sample, title=info.title or sample.title,
+                            elapsed=time.monotonic() - started,
+                        ),
+                        progress=not sample.status.startswith("stage:"),
                     ),
-                    progress=not sample.status.startswith("stage:"),
                 ),
+                timeout=YTDLP_TIMEOUT_SECONDS,
             )
+        except asyncio.TimeoutError:
+            logger.warning("/cyt timeout url=%s after %.0fs", url, YTDLP_TIMEOUT_SECONDS)
+            await live.flush(
+                f"❌ Timeout: unduhan melebihi {int(YTDLP_TIMEOUT_SECONDS)} detik"
+            )
+            return
         except Exception as exc:  # yt-dlp/youtube must never raise, but guard anyway
             tb = traceback.format_exc()
             globals()["LAST_FAILURE_TRACEBACK"] = tb
@@ -1241,19 +1281,25 @@ async def _yt_callback_body(update, context, query, kind: str, video_id: str, va
         title_hint = [""]
         try:
             if kind == "audio":
-                download = await asyncio.to_thread(
-                    youtube.download_sync, url, out_dir=out_dir,
-                    audio_only=True, audio_format=value, cookies=cookie_arg,
-                    max_filesize=limit, on_progress=on_progress,
+                download = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        youtube.download_sync, url, out_dir=out_dir,
+                        audio_only=True, audio_format=value, cookies=cookie_arg,
+                        max_filesize=limit, on_progress=on_progress,
+                    ),
+                    timeout=YTDLP_TIMEOUT_SECONDS,
                 )
             else:
                 try:
                     height = int(value)
                 except ValueError:
                     height = youtube.DEFAULT_MAX_HEIGHT
-                download = await asyncio.to_thread(
-                    youtube.download_sync, url, out_dir=out_dir, max_height=height,
-                    cookies=cookie_arg, max_filesize=limit, on_progress=on_progress,
+                download = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        youtube.download_sync, url, out_dir=out_dir, max_height=height,
+                        cookies=cookie_arg, max_filesize=limit, on_progress=on_progress,
+                    ),
+                    timeout=YTDLP_TIMEOUT_SECONDS,
                 )
             if not download.ok or download.path is None:
                 tb = youtube.LAST_FAILURE_TRACEBACK
@@ -1267,6 +1313,12 @@ async def _yt_callback_body(update, context, query, kind: str, video_id: str, va
                 youtube.thumbnail_sync, url, out_dir, video_id=video_id,
                 cookies=cookie_arg,
             )
+        except asyncio.TimeoutError:
+            logger.warning("/cyt button timeout url=%s after %.0fs", url, YTDLP_TIMEOUT_SECONDS)
+            await live.flush(
+                f"❌ Timeout: unduhan melebihi {int(YTDLP_TIMEOUT_SECONDS)} detik"
+            )
+            return
         finally:
             timeout_tick.cancel()
             if temp_cookies is not None:
