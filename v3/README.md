@@ -254,12 +254,14 @@ Handlers obtain it with `get_runtime(context)` from `bot_data[RUNTIME_KEY]`.
   awaited and serialised with an `asyncio.Lock` so `execute`/`commit` cannot
   interleave. No sync `sqlite3` in request paths — only `integrations/backup.py`
   (inside `asyncio.to_thread`); the standalone viewer uses `aiosqlite` too.
-* **HTTP:** every integration owns a lazily-created, reused `httpx.AsyncClient`
-  (`SholatService`, `CoronaService`, `LanguageDetector`, `NewsClient`,
-  `IceTeaBridge`, `LegacyHttpClient`) and an `aclose()`; `Runtime.aclose()`
-  closes them on `post_shutdown`. The opt-in legacy commands (`/cm` `/cyt`
-  `/itungin`) share the `LegacyHttpClient` client instead of creating one per
-  request.
+* **HTTP:** one `httpx.AsyncClient` is created at startup
+  (`integrations/shared_http.create_shared_client()`) and injected into
+  `SholatService`, `CoronaService`, `LanguageDetector`, `NewsClient`,
+  `IceTeaBridge` and `LegacyHttpClient`; services never close it — `Runtime.aclose()`
+  closes the single pool on `post_shutdown`. TLS verification is disabled globally:
+  `timerbot._httpx_defaults` patches `httpx.Client`/`AsyncClient` defaults to
+  `verify=False` on package import, and `build_application` passes
+  `HTTPXRequest(httpx_kwargs={"verify": False})` to PTB (Bot API requests).
 * **CPU / blocking work in `asyncio.to_thread`:** ReportLab PDF rendering
   (`PdfService` fetches rows async, renders in a thread), Pillow chart rendering
   (`CoronaService.render_chart_async`), NudeDetector inference
@@ -519,7 +521,11 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   mocked, but cannot be validated against the live service.
 * The legacy `/cm` social downloader, `/cyt` and `/itungin` remain opt-in and
   less tested than the always-on commands; their parsing helpers are covered by
-  unit tests. `/cyt` no longer depends on the dead qiospay API: it downloads
+  unit tests. `/cm <link>` calls the socmed Worker (`API_SOCMED` +
+  `API_SOCMED_TOKEN`) for Instagram/TikTok/Facebook/X/Reddit, sends a
+  `⏳ processing…` placeholder (edited on error/no media, deleted after the media
+  is sent) and builds captions as link + `@username (Full Name)` + caption text,
+  trimmed to 1024 chars with `...`. `/cyt` no longer depends on the dead qiospay API: it downloads
   with `yt-dlp` (optional `pip install yt-dlp`; `QKEY` is used only when set)
   and sends a metadata card: video/audio with a caption (title, channel,
   uploaded, duration, views, format, size), a JPEG thumbnail, and an inline

@@ -95,7 +95,9 @@ See [`v3/.env.example`](v3/.env.example) for the annotated list.
 | `GITHUB_WEBHOOK_SECRET` | none | HMAC secret for the GitHub push webhook (enables the receiver together with the port below) |
 | `GITHUB_WEBHOOK_PORT` | none | Port the bot listens on for `POST /api/git_webhook` |
 | `GITHUB_NOTIFY_CHAT_ID` | `BOT_CHAT_ID` | Chat that receives GitHub push notifications |
-| `ICETEA`, `API_SOCMED`, `QKEY`, `MATHPIX_APP_ID`, `MATHPIX_APP_KEY`, `WOLFRAM_APP_ID`, `MEDIA_TARGET_CHAT_ID` | none | Optional integrations |
+| `API_SOCMED` | none | Base URL of the socmed downloader Worker used by `/cm` (e.g. `https://streamer-socmed.ymahessa.workers.dev`) |
+| `API_SOCMED_TOKEN` | none | Token sent as `x-api-token` to the socmed Worker (needed for `/api/tiktok`, `/api/ig`, …) |
+| `ICETEA`, `QKEY`, `MATHPIX_APP_ID`, `MATHPIX_APP_KEY`, `WOLFRAM_APP_ID`, `MEDIA_TARGET_CHAT_ID` | none | Optional integrations |
 
 ## Command reference
 
@@ -152,7 +154,7 @@ timers. `/agenda` shows ids so members can copy the id they want to remove.
 | ASL | `/lupaUmur`, `/setUmur <umur>` |
 | Misc | `/berita [id\|en] [kata kunci]`, `/cor <provinsi\|sub\|unsub>`, `/corstat <provinsi>`, `/status`, `/spam` (reply) |
 | Admin (SUDO) | `/log [name]`, `/log -cut N [name]`, `/log -show` (rich file list + sizes), `/log -purge`, `/log -trun [name]`, `/bash <cmd>` (live rich edit, throttled), `/eval <python>`, `/restart`, `/restart_pull` |
-| Legacy (opt-in) | `/cm`, `/cyt` (video card + format buttons), `/usmedia`, `/umedia`, `/itungin` |
+| Legacy (opt-in) | `/cm <link>` (Instagram/TikTok/Facebook/X/Reddit via the socmed Worker; sends `⏳ processing…`, edits it on error, deletes it after the media), `/cyt` (video card + format buttons), `/usmedia`, `/umedia`, `/itungin` |
 
 Automatic behaviour (message handler groups, unchanged from master):
 new members get the ASL prompt (group 0), mentions/replies to AFK members are
@@ -251,6 +253,8 @@ group and job assertions.
   [`v3/README.md`](v3/README.md#deliberate-behaviour-fixes-vs-master).
 * **Legacy commands** (`/cm`, `/cyt` via yt-dlp, `/usmedia`, `/umedia`, `/itungin`) stay opt-in
   via `ENABLE_LEGACY_COMMANDS=true`.
+* **HTTP:** one shared `httpx.AsyncClient` is created at startup and injected into every
+  integration; TLS verification is disabled process-wide (`verify=False`, Bot API included).
 
 ## TODO
 
