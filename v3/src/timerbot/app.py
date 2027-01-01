@@ -9,7 +9,6 @@ import json
 import logging
 import os
 import platform
-from dataclasses import replace
 from zoneinfo import ZoneInfo
 
 from telegram import Update
@@ -246,9 +245,6 @@ def main() -> None:
     """Load settings, configure logging and start long polling."""
     settings = load_settings()
     setup_logging(settings)
-    # Use BOT_API_URL when reachable, otherwise fall back to the official API.
-    chosen = pick_bot_api(settings)
-    settings = replace(settings, bot_api_url=None if chosen == OFFICIAL_BOT_API else chosen)
     application = build_application(settings)
     logger.info(
         "Starting bot in timezone %s (timer poll every 1s, %d handlers)",
