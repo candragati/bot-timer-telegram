@@ -130,13 +130,14 @@ v3/
 │           └── handlers/              thin presentation layer (17 modules)
 │               ├── __init__.py        register_handlers() — 42 commands + message groups 1-8
 │               ├── timer.py           /start /set /repeat /hitung /agenda /hapus + prayer
-│               ├── admin.py           /log /eval /bash /restart /restart_pull
+│               ├── admin.py           /log (one file) /eval /bash (live rich stream) /restart /restart_pull
+│               └── ../live.py          LiveRichMessage: throttled rich edit for long commands
 │               ├── status.py          /status process-first report: pm2 list columns + /proc detail
 │               ├── qotd.py, media.py, rekam.py, afk.py, me.py, reputasi.py, setting.py
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (320 tests)
+└── tests/                             offline unittest suite (341 tests)
 ```
 
 ### Layers and dependency rule
@@ -367,7 +368,10 @@ These are bugs in master that would crash or misbehave; feature intent is kept:
 12. Timers/ASL prompts use `asyncio.sleep` + background delete tasks instead of
     a blocking `time.sleep(5)` with a shared global list.
 13. `/xqotd` exports to an in-memory XLSX (`BytesIO`); `/bash` and `/eval` attach
-    in-memory outputs instead of temp files in the working directory.
+    in-memory outputs instead of temp files in the working directory. `/bash`
+    streams output into a rich status message (throttled to one edit per 3 s,
+    forced final render, 32 768-char rich ceiling) and `/log` sends exactly one
+    file instead of every file in `logs/`.
 14. `/corstat` charts are drawn with Pillow (600×400 PNG) instead of
     pygal+svglib+reportlab renderPM (which needs the optional `rlPyCairo`/cairo
     system library in modern ReportLab).
@@ -415,7 +419,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **320 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **341 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -457,6 +461,9 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   uploaded, duration, views, format, size), a JPEG thumbnail, and an inline
   keyboard (MP3/AAC/FLAC/WAV/OPUS/OGG, 144p-1080p, Watch on YouTube). The
   buttons call back into `yt|kind|video_id|value` (`yt_callback`).
+  Install the optional deps on the server once with
+  `/bash pip install yt-dlp` (ffmpeg must already be on PATH; the bot passes
+  `ffmpeg_location` automatically).
 * `scripts/web_viewer.py` reads channel id `-1001162202776` by default
   (`MEDIA_CHAT_ID` env overrides) and uses `templates/` relative to the project
   root.

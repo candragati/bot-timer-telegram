@@ -33,12 +33,13 @@ from timerbot.application.admin import (
     capture_output,
     extract_and_reload_modules,
     resolve_log_file,
-    run_shell,
+    run_shell_streaming,
 )
 from timerbot import __version__
 from timerbot.domain.escaping import escape_markdown_v2
 from timerbot.domain.safety import check_code_safety
 from timerbot.infrastructure.telegram.decorators import sudo_only
+from timerbot.infrastructure.telegram.live import LiveRichMessage, code_block
 from timerbot.infrastructure.telegram.runtime import get_runtime
 
 logger = logging.getLogger(__name__)
@@ -145,43 +146,77 @@ async def get_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = message.text or ""
     cut_match = re.search(r"\d+", text) if "-cut" in text else None
     cut = int(cut_match.group()) if cut_match else 100
-    for file_path in files:
-        if not file_path.is_file():
-            continue
-        try:
-            if "-cut" in text:
-                lines = (await asyncio.to_thread(_read_text, file_path)).splitlines()
-                last_lines = "\n".join(lines[-cut:])
-                if len(last_lines) > TEXT_LIMIT:
-                    await message.reply_document(
-                        document=io.BytesIO(last_lines.encode()),
-                        filename=f"{file_path.name}_last_{cut}_lines.txt",
-                        caption=f"Last {cut} lines of {file_path.name}",
-                    )
-                else:
-                    await message.reply_text(last_lines, parse_mode=None)
-            else:
-                content = await asyncio.to_thread(_read_bytes, file_path)
+    # /log targets exactly ONE file: an explicit name (``/log srabat``) or the
+    # main log. The old loop sent every file in logs/ (including rotated
+    # backups), which flooded the chat with one message per file.
+    named = _named_log_arg(args)
+    candidates = [path for path in files if path.is_file()]
+    if named:
+        selected = [path for path in candidates if path.name == named or path.stem == named]
+    else:
+        main_log = settings.log_file
+        selected = [path for path in candidates if path == main_log] or candidates[:1]
+    try:
+        if not selected:
+            await _reply(update, "Log file not found")
+            return
+        file_path = selected[0]
+        if "-cut" in text:
+            lines = (await asyncio.to_thread(_read_text, file_path)).splitlines()
+            last_lines = "\n".join(lines[-cut:])
+            if len(last_lines) > TEXT_LIMIT:
                 await message.reply_document(
-                    document=io.BytesIO(content), filename=file_path.name,
-                    caption=f"Full log file: {file_path.name}",
+                    document=io.BytesIO(last_lines.encode()),
+                    filename=f"{file_path.name}_last_{cut}_lines.txt",
+                    caption=f"Last {cut} lines of {file_path.name}",
                 )
-        except Exception as exc:
-            await _reply(update, f"Failed to send log file '{file_path.name}': {exc}")
+            else:
+                await message.reply_text(last_lines, parse_mode=None)
+        else:
+            content = await asyncio.to_thread(_read_bytes, file_path)
+            await message.reply_document(
+                document=io.BytesIO(content), filename=file_path.name,
+                caption=f"Full log file: {file_path.name}",
+            )
+    except Exception as exc:
+        await _reply(update, f"Failed to send log file: {exc}")
     with contextlib.suppress(Exception):
         await wait_msg.delete()
+
+
+def _named_log_arg(args: list[str]) -> str:
+    """Optional log name from ``/log <name>`` or ``/log -cut N <name>``."""
+    skip_next = False
+    for arg in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg in {"-cut", "-trun"}:
+            skip_next = arg == "-cut"
+            continue
+        if arg.startswith("-") or arg.isdigit():
+            continue
+        return arg
+    return ""
 
 
 # --------------------------------------------------------------------- /bash
 @sudo_only("⚠️ You don't have permission to use this command.", parse_mode="Markdown")
 async def handle_bash(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """``/bash command`` — execute a shell command as a superuser."""
+    """``/bash command`` — execute a shell command as a superuser.
+
+    The status message is a Bot API 10.1 rich message edited in place while the
+    command runs: output is streamed into the message tail (32 768-char limit
+    instead of 4096) and edits are throttled by :class:`LiveRichMessage` so a
+    chatty command cannot trigger Telegram flood limits. The final render is
+    always forced.
+    """
     try:
         args = list(context.args or [])
         if not args:
             await _reply(
                 update,
-                "**Usage:**\n`/bash command`\n\n**Example:**\n`/bash pip install psutil`",
+                "**Usage:**\n`/bash command`\n\n**Example:**\n`/bash pip install yt-dlp`",
                 parse_mode="Markdown",
             )
             return
@@ -189,32 +224,64 @@ async def handle_bash(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if message is None:
             return
         cmd = " ".join(args)
+        live = LiveRichMessage(
+            context, message.chat.id, reply_to=message.message_id, anchor=message
+        )
+        header = f"**$ {cmd}**\n\n"
+        await live.start(header + "_menjalankan..._")
+
+        async def on_output(accumulated: str) -> None:
+            await live.update(header + _bash_preview(accumulated))
+
         if cmd.startswith("pip install"):
-            msg = await message.reply_text("**Installing module...**", parse_mode="Markdown")
-            success, output = await run_shell(f"{sys.executable} -m {cmd}")
+            pip_cmd = f"{sys.executable} -m {cmd}"
+            success, output = await run_shell_streaming(pip_cmd, on_output)
+            note = ""
             if success:
                 _, reloaded = await asyncio.to_thread(extract_and_reload_modules, output)
                 if reloaded:
-                    await _edit(msg, f"Reloaded modules: {', '.join(reloaded)}")
-            else:
-                await _edit(msg, f"**Installation failed!**\n\n```\n{output}```", parse_mode="Markdown")
+                    note = f"\n\n♻️ Reloaded: {', '.join(reloaded)}"
+            tail = output[-8000:]
+            body = "✅ **Installed**" if success else "❌ **Installation failed!**"
+            await live.finish(f"{header}{body}\n{code_block(tail) or '_(no output)_'}{note}")
             return
-        msg = await message.reply_text("**Executing...**", parse_mode="Markdown")
-        success, output = await run_shell(cmd)
+
+        success, output = await run_shell_streaming(cmd, on_output)
         if success:
-            if len(output) > TEXT_LIMIT:
+            if len(output) > live_limit():
+                # Too big even for a rich message: keep the live view short and
+                # attach the full output as a document instead of flooding chat.
+                await live.finish(header + _bash_preview(output) + "\n\n📄 _lengkap di dokumen_")
                 await message.reply_document(
-                    document=io.BytesIO(output.encode()), filename="output_bash.txt",
-                    caption="**Bash Output**", parse_mode="Markdown",
+                    document=io.BytesIO(output.encode()),
+                    filename="output_bash.txt",
+                    caption="**Bash Output**",
+                    parse_mode="Markdown",
                 )
-                with contextlib.suppress(Exception):
-                    await msg.delete()
             else:
-                await _edit(msg, f"**Output:**\n```\n{output}```", parse_mode="Markdown")
+                await live.finish(header + _bash_preview(output))
         else:
-            await _edit(msg, f"**Error:**\n```\n{output}```", parse_mode="Markdown")
+            await live.finish(
+                f"{header}❌ **Exit non-zero**\n{_bash_preview(output)}"
+            )
     except Exception as exc:
         await _reply(update, f"**Error executing command:**\n```\n{exc}```", parse_mode="Markdown")
+
+
+def live_limit() -> int:
+    """Characters a live rich view may use before falling back to a document."""
+    from timerbot.infrastructure.telegram.live import DEFAULT_VISIBLE_CHARS
+
+    return DEFAULT_VISIBLE_CHARS
+
+
+def _bash_preview(output: str) -> str:
+    """Code-fenced tail of ``output`` sized for a rich message."""
+    from timerbot.infrastructure.telegram.live import code_block, tail_text
+
+    if not output.strip():
+        return "_(no output)_"
+    return code_block(tail_text(output))
 
 
 # --------------------------------------------------------------------- /eval

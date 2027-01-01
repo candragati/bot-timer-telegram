@@ -59,6 +59,72 @@ async def run_shell(cmd: str, timeout: float = 120.0) -> tuple[bool, str]:
     return success, output.decode(errors="replace").strip()
 
 
+async def run_shell_streaming(
+    cmd: str,
+    on_output: Any,
+    *,
+    timeout: float = 600.0,
+    chunk_size: int = 4096,
+) -> tuple[bool, str]:
+    """Run ``cmd`` and stream combined stdout/stderr to ``on_output(text)``.
+
+    ``on_output`` is awaited with the accumulated output every time a chunk
+    arrives (the caller throttles the Telegram edits). Returns
+    ``(success, full_output)``; on timeout the process is killed and whatever
+    was captured is still returned.
+    """
+    process = await asyncio.create_subprocess_shell(
+        cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        start_new_session=True,
+    )
+    assert process.stdout is not None
+    buffer = bytearray()
+    timed_out = False
+
+    async def _pump() -> None:
+        while True:
+            chunk = await process.stdout.read(chunk_size)
+            if not chunk:
+                break
+            buffer.extend(chunk)
+            await on_output(buffer.decode(errors="replace"))
+
+    try:
+        await asyncio.wait_for(_pump(), timeout)
+    except (TimeoutError, asyncio.TimeoutError):
+        # Python 3.11+ merges asyncio.TimeoutError into the builtin; 3.10 does not.
+        timed_out = True
+        _kill_process_group(process)
+    await process.wait()
+    output = buffer.decode(errors="replace").strip()
+    if timed_out:
+        output = (output + "\ncommand timed out").strip()
+        return False, output
+    return process.returncode == 0, output
+
+
+def _kill_process_group(process: "asyncio.subprocess.Process") -> None:
+    """Kill a shell and every child it spawned.
+
+    ``process.kill()`` only signals the shell; grandchildren (``sleep 30`` in
+    ``/bash sh -c '...; sleep 30'``) keep the stdout pipe open and the event
+    loop waits for them at shutdown. The shell runs in its own session
+    (``start_new_session=True``), so the whole group can be signalled.
+    """
+    import os
+    import signal
+
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+
+
 def extract_and_reload_modules(stdout: str) -> tuple[list[str], list[str]]:
     """Find pip-installed modules in output and reload those already imported."""
     module_names: list[str] = []
