@@ -146,6 +146,72 @@ class RestartPullFlowTests(unittest.IsolatedAsyncioTestCase):
         text = "\n".join(status_msg.edits)
         self.assertIn("Pemeriksaan sintaks berhasil", text)
 
+    async def test_untracked_files_do_not_trigger_stash(self) -> None:
+        """__pycache__/.env/logs show up in `git status --porcelain` but are not
+        stashed by `git stash save`; the old code then failed on `stash pop`
+        with 'No stash entries found'."""
+        calls: list[tuple] = []
+
+        async def fake_git(*args, cwd):
+            calls.append(args)
+            if args[:3] == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return 0, "refactor/solid-async-ptb\n"
+            if args[:2] == ("rev-parse", "--verify"):
+                return 0, ""
+            if args[0] == "fetch":
+                return 0, ""
+            if args[0] == "diff":
+                return 0, "v3/app.py\n"
+            if args[0] == "show":
+                return 0, "print('ok')\n"
+            if args[0] == "status":
+                return 0, ""
+            if args[0] == "pull":
+                return 0, "Fast-forward\n"
+            return 0, ""
+
+        update, context = self.h.invoke("/restart_pull")
+        with patch.object(admin, "_git", side_effect=fake_git), patch.object(
+            admin.os, "execl"
+        ):
+            await admin.restart_pull(update, context)
+        status = "\n".join(update.effective_message.replies_to[0].edits)
+        self.assertNotIn("gagal mengembalikan", status)
+        self.assertIn("Pembaruan berhasil", status)
+        self.assertNotIn("stash", " ".join(args[0] for args in calls))
+
+    async def test_no_stash_entry_means_nothing_to_restore(self) -> None:
+        """`stash save` can exit 0 without creating refs/stash."""
+        stash_refs = set()
+
+        async def fake_git(*args, cwd):
+            if args[:3] == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return 0, "refactor/solid-async-ptb\n"
+            if args[:2] == ("rev-parse", "--verify") and "refs/stash" in args:
+                return (0, "abc123\n") if stash_refs else (128, "")
+            if args[0] == "fetch":
+                return 0, ""
+            if args[0] == "diff":
+                return 0, "v3/app.py\n"
+            if args[0] == "show":
+                return 0, "print('ok')\n"
+            if args[0] == "status":
+                return 0, " M v3/app.py\n"
+            if args[0] == "stash":
+                return 0, "No local changes to save\n"
+            if args[0] == "pull":
+                return 0, "Fast-forward\n"
+            return 0, ""
+
+        update, context = self.h.invoke("/restart_pull")
+        with patch.object(admin, "_git", side_effect=fake_git), patch.object(
+            admin.os, "execl"
+        ):
+            await admin.restart_pull(update, context)
+        status = "\n".join(update.effective_message.replies_to[0].edits)
+        self.assertNotIn("gagal mengembalikan", status)
+        self.assertIn("Pembaruan berhasil", status)
+
     async def test_unsafe_remote_py_file_blocks_pull(self) -> None:
         async def fake_git(*args, cwd):
             if args[0] == "show":

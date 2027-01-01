@@ -512,13 +512,21 @@ async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             f"✅ Pemeriksaan sintaks berhasil.\n🔄 Mengambil pembaruan...\n{_branch_line(active, branch)}",
             parse_mode="Markdown",
         )
-        _, status_out = await _git("status", "--porcelain", cwd=settings.base_dir)
+        # Untracked files (logs, .env, __pycache__, ...) are NOT stashed by
+        # ``git stash save`` without -u; they must not trigger the auto-stash
+        # path, or ``stash pop`` then fails with "No stash entries found".
+        _, status_out = await _git(
+            "status", "--porcelain", "--untracked-files=no", cwd=settings.base_dir
+        )
         stashed = bool(status_out.strip())
         if stashed:
             await _edit(
                 status,
                 f"📝 Ditemukan perubahan lokal, mencoba auto-stash...\n{_branch_line(active, branch)}",
                 parse_mode="Markdown",
+            )
+            _, before_ref = await _git(
+                "rev-parse", "--verify", "--quiet", "refs/stash", cwd=settings.base_dir
             )
             code, stash_out = await _git(
                 "stash", "save", f"Auto stash before pull at {datetime.datetime.now()}",
@@ -531,6 +539,13 @@ async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                     parse_mode="Markdown",
                 )
                 return
+            _, after_ref = await _git(
+                "rev-parse", "--verify", "--quiet", "refs/stash", cwd=settings.base_dir
+            )
+            # "No local changes to save" still exits 0 without creating a stash.
+            stashed = bool(after_ref.strip()) and after_ref.strip() != before_ref.strip()
+            if not stashed:
+                logger.info("stash save produced no entry: %s", stash_out.strip())
         code, pull_output = await _git("pull", "origin", branch, cwd=settings.base_dir)
         if code != 0:
             await _edit(
@@ -540,12 +555,14 @@ async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             )
             return
         if stashed:
-            code, _ = await _git("stash", "pop", cwd=settings.base_dir)
+            code, stash_pop = await _git("stash", "pop", cwd=settings.base_dir)
             if code != 0:
                 await _edit(
                     status,
                     "⚠️ Berhasil pull tapi gagal mengembalikan perubahan lokal. Silakan cek git stash list.\n"
-                    + _branch_line(active, branch),
+                    + _branch_line(active, branch)
+                    + f"\n```\n{stash_pop}```",
+                    parse_mode="Markdown",
                 )
                 return
         prev_msg = (
