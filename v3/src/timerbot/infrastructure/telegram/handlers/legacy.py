@@ -788,11 +788,13 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
             "yt-dlp belum terpasang. Jalankan `/bash pip install yt-dlp` di server bot.",
         )
         return
-    stored_cookies = await _stored_cookies(get_runtime(context))
+    runtime = get_runtime(context)
+    stored_cookies = await _stored_cookies(runtime)
+    limit = youtube.upload_limit(runtime.settings.bot_api_url)
     logger.info(
-        "/cyt runtime=%s cookies=%s yt_dlp=%s backend=%s",
+        "/cyt runtime=%s cookies=%s yt_dlp=%s backend=%s limit=%d",
         youtube.js_runtime(), bool(stored_cookies), youtube.ytdlp_version(),
-        "binary" if youtube.use_binary() else "python",
+        "binary" if youtube.use_binary() else "python", limit,
     )
     with tempfile.TemporaryDirectory() as temp_dir:
         out_dir = Path(temp_dir)
@@ -815,6 +817,7 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
                 )
             download = await asyncio.to_thread(
                 youtube.download_sync, url, out_dir=out_dir, cookies=cookie_arg,
+                max_filesize=limit,
                 on_progress=lambda sample: live.update(
                     youtube.render_download_status(
                         "video", sample, title=info.title or sample.title,
@@ -1117,7 +1120,9 @@ async def _yt_callback_body(update, context, query, kind: str, video_id: str, va
     if not youtube.available() and not youtube.ytdlp_binary():
         await _edit_status_text(context, status, "yt-dlp belum terpasang")
         return
-    stored_cookies = await _stored_cookies(get_runtime(context))
+    runtime = get_runtime(context)
+    stored_cookies = await _stored_cookies(runtime)
+    limit = youtube.upload_limit(runtime.settings.bot_api_url)
     with tempfile.TemporaryDirectory() as temp_dir:
         out_dir = Path(temp_dir)
         temp_cookies: Path | None = None
@@ -1145,7 +1150,7 @@ async def _yt_callback_body(update, context, query, kind: str, video_id: str, va
                 download = await asyncio.to_thread(
                     youtube.download_sync, url, out_dir=out_dir,
                     audio_only=True, audio_format=value, cookies=cookie_arg,
-                    on_progress=on_progress,
+                    max_filesize=limit, on_progress=on_progress,
                 )
             else:
                 try:
@@ -1154,7 +1159,7 @@ async def _yt_callback_body(update, context, query, kind: str, video_id: str, va
                     height = youtube.DEFAULT_MAX_HEIGHT
                 download = await asyncio.to_thread(
                     youtube.download_sync, url, out_dir=out_dir, max_height=height,
-                    cookies=cookie_arg, on_progress=on_progress,
+                    cookies=cookie_arg, max_filesize=limit, on_progress=on_progress,
                 )
             if not download.ok or download.path is None:
                 tb = youtube.LAST_FAILURE_TRACEBACK

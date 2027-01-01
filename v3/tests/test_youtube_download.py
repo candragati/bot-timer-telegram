@@ -1201,6 +1201,41 @@ class StatusEditFallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(edits, ["100%"])
 
 
+class UploadLimitTests(unittest.TestCase):
+    """ceiling follows the active Bot API: 50 MB official, 2000 MB local."""
+
+    def test_official_api_is_50_mb(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.dict("os.environ", {"YTDLP_MAX_FILESIZE_MB": ""}):
+            self.assertEqual(youtube.upload_limit(None), 50 * 1024 * 1024)
+            self.assertEqual(youtube.upload_limit(""), 50 * 1024 * 1024)
+            self.assertEqual(youtube.upload_limit("official"), 50 * 1024 * 1024)
+            self.assertEqual(youtube.upload_limit("none"), 50 * 1024 * 1024)
+
+    def test_local_bot_api_is_2000_mb_decimal(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.dict("os.environ", {"YTDLP_MAX_FILESIZE_MB": ""}):
+            limit = youtube.upload_limit("http://127.0.0.1:8082/")
+        self.assertEqual(limit, 2_000_000_000)
+        # must stay BELOW 2 GiB (2147483648) — the documented "up to 2000 MB"
+        self.assertLess(limit, 2 * 1024 * 1024 * 1024)
+
+    def test_env_override_wins(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.dict("os.environ", {"YTDLP_MAX_FILESIZE_MB": "500"}):
+            self.assertEqual(youtube.upload_limit("http://127.0.0.1:8082/"), 500_000_000)
+        with patch.dict("os.environ", {"YTDLP_MAX_FILESIZE_MB": "abc"}):
+            self.assertEqual(youtube.upload_limit(None), 50 * 1024 * 1024)
+
+    def test_default_constant_is_local_ceiling(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        self.assertEqual(youtube.MAX_UPLOAD_BYTES, youtube.LOCAL_UPLOAD_LIMIT)
+
+
 class ThumbnailFastPathTests(unittest.TestCase):
     """Static i.ytimg.com JPEGs avoid a 3.5 s extraction; 320 px limit kept."""
 

@@ -181,7 +181,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (494 tests)
+└── tests/                             offline unittest suite (498 tests)
 ```
 
 ### Layers and dependency rule
@@ -466,7 +466,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **494 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **498 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -627,6 +627,12 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   `i.ytimg.com/vi/<id>/{maxres,hq,mq}default.jpg` directly (0.06 s, no yt-dlp
   extraction, no cookies/JS runtime) and only falls back to the extractor URL
   when those fail; every thumbnail is scaled to <= 320 px.
+- **Upload ceiling** (`youtube.upload_limit`): 50 MB on the official Bot API,
+  2000 MB (decimal, 2 000 000 000 B — below 2 GiB so it never exceeds the
+  documented "up to 2000 MB") when ``BOT_API_URL`` points at a local Bot API
+  server running ``--local``; ``YTDLP_MAX_FILESIZE_MB`` overrides, e.g. 1900 to
+  leave headroom. Both ``/cyt`` and the button callback pass it as
+  ``max_filesize`` so yt-dlp aborts oversized streams before the upload.
 - **Throttle fixes** (`_LiveStatus`): (1) a sample inside the 1.5 s window used
   to be dropped forever — yt-dlp emits its whole sample burst in ~0.2 s, so the
   message stayed at the first text ("0.0%", "10 dtk berjalan"); now the newest

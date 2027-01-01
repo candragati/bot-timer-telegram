@@ -29,10 +29,35 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-#: Telegram's bot upload ceiling is 50 MB (2 GB with a local Bot API server).
-MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
+#: Upload ceilings. The public Bot API rejects > 50 MB; a local Bot API server
+#: running with ``--local`` allows "up to 2000 MB" (telegram-bot-api README /
+#: core.telegram.org/bots/api) — 2000 MB decimal, NOT 2 GiB (2 147 483 648 B),
+#: which would be over the documented limit and get rejected after the upload.
 OFFICIAL_UPLOAD_LIMIT = 50 * 1024 * 1024
+LOCAL_UPLOAD_LIMIT = 2000 * 1000 * 1000
+MAX_UPLOAD_BYTES = LOCAL_UPLOAD_LIMIT
 DEFAULT_MAX_HEIGHT = 720
+
+
+def upload_limit(bot_api_url: str | None = None) -> int:
+    """Max upload size for the active Bot API endpoint.
+
+    A configured, non-official ``BOT_API_URL`` (local Bot API ``--local``)
+    raises the ceiling to 2000 MB; without it the documented 50 MB applies.
+    ``YTDLP_MAX_FILESIZE_MB`` overrides both (e.g. a stricter self-imposed cap).
+    """
+    override = os.environ.get("YTDLP_MAX_FILESIZE_MB", "").strip()
+    if override:
+        try:
+            value = float(override)
+            if value > 0:
+                return int(value * 1000 * 1000)
+        except ValueError:
+            pass
+    cleaned = (bot_api_url or "").strip()
+    if cleaned and cleaned.lower() not in {"none", "official", "default"}:
+        return LOCAL_UPLOAD_LIMIT
+    return OFFICIAL_UPLOAD_LIMIT
 
 #: Audio formats offered as buttons -> yt-dlp FFmpegExtractAudio codec.
 AUDIO_FORMATS: dict[str, str] = {
