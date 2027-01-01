@@ -181,7 +181,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (487 tests)
+└── tests/                             offline unittest suite (491 tests)
 ```
 
 ### Layers and dependency rule
@@ -466,7 +466,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **487 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **491 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -627,6 +627,14 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   `i.ytimg.com/vi/<id>/{maxres,hq,mq}default.jpg` directly (0.06 s, no yt-dlp
   extraction, no cookies/JS runtime) and only falls back to the extractor URL
   when those fail; every thumbnail is scaled to <= 320 px.
+- **Throttle fixes** (`_LiveStatus`): (1) a sample inside the 1.5 s window used
+  to be dropped forever — yt-dlp emits its whole sample burst in ~0.2 s, so the
+  message stayed at the first text ("0.0%", "10 dtk berjalan"); now the newest
+  text is flushed with a trailing timer (``call_later``) and a burst collapses
+  into one edit with the final values; (2) the idle ``_tick_status`` (5 s
+  "X dtk berjalan" line) overwrote the live bar because it passed
+  ``progress=None``; ``_LiveStatus.update(progress=True)`` records the sample
+  time and the ticker skips while a sample arrived in the last 10 s.
   Pressing a format button removes that button from the source message
   (``edit_message_reply_markup`` rebuilt without it, ``_drop_button``) and
   ``build_keyboard(exclude="audio|mp3")`` omits it from the keyboard of the

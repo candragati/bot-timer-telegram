@@ -7,10 +7,12 @@ can be asserted offline. One opt-in live probe is skipped unless
 """
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import os
 import subprocess
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -1042,6 +1044,98 @@ class TracebackReportingTests(unittest.TestCase):
             self.assertIsNone(youtube.ensure_js_runtime(Path(tmp)))
         self.assertIn("smoke test", youtube.LAST_INSTALL_ERROR)
         self.assertIn("deno", youtube.LAST_INSTALL_TRACEBACK)
+
+
+class LiveStatusThrottleTests(unittest.IsolatedAsyncioTestCase):
+    """The throttle must flush the trailing sample and never let the idle
+    ticker overwrite a live progress bar (the "only a timer" bug)."""
+
+    async def test_trailing_sample_is_flushed(self) -> None:
+        from types import SimpleNamespace
+
+        from timerbot.infrastructure.telegram.handlers import legacy
+
+        edits: list[str] = []
+
+        class Status:
+            async def edit_text(self, text):
+                edits.append(text)
+
+        live = legacy._LiveStatus(SimpleNamespace(), Status(), interval=1.5)
+        for i in range(10):
+            live.update(f"sample {i}")
+        await asyncio.sleep(1.8)
+        # The first update schedules a flush task; by the time it runs the
+        # newest text is already #9, so the burst collapses to one edit.
+        self.assertEqual(edits, ["sample 9"])
+
+    async def test_burst_collapses_into_the_last_sample(self) -> None:
+        from types import SimpleNamespace
+
+        from timerbot.infrastructure.telegram.handlers import legacy
+
+        edits: list[str] = []
+
+        class Status:
+            async def edit_text(self, text):
+                edits.append(text)
+
+        live = legacy._LiveStatus(SimpleNamespace(), Status(), interval=1.0)
+        for i in range(50):
+            live.update(f"burst {i}")
+        await asyncio.sleep(1.2)
+        self.assertEqual(len(edits), 1)
+        self.assertEqual(edits[-1], "burst 49")
+
+    async def test_idle_ticker_does_not_overwrite_progress(self) -> None:
+        from types import SimpleNamespace
+
+        from timerbot.infrastructure.telegram.handlers import legacy
+        from timerbot.infrastructure.integrations import youtube
+
+        edits: list[str] = []
+
+        class Status:
+            async def edit_text(self, text):
+                edits.append(text)
+
+        live = legacy._LiveStatus(SimpleNamespace(), Status(), interval=0.05)
+        live.update(
+            youtube.render_download_status(
+                "video", youtube.Progress(status="downloading", downloaded=50, total=100),
+                title="T",
+            ),
+            progress=True,
+        )
+        await asyncio.sleep(0.1)
+        started = time.monotonic()
+        ticker = asyncio.create_task(legacy._tick_status(live, started, "video"))
+        await asyncio.sleep(0.3)
+        ticker.cancel()
+        try:
+            await ticker
+        except asyncio.CancelledError:
+            pass
+        self.assertIn("50.0%", edits[-1])
+        self.assertNotIn("berjalan", edits[-1].replace("dtk", ""))
+
+    async def test_upload_status_reaches_100_percent(self) -> None:
+        from types import SimpleNamespace
+
+        from timerbot.infrastructure.telegram.handlers import legacy
+        from timerbot.infrastructure.integrations import youtube
+
+        edits: list[str] = []
+
+        class Status:
+            async def edit_text(self, text):
+                edits.append(text)
+
+        live = legacy._LiveStatus(SimpleNamespace(), Status(), interval=0.05)
+        live.update(youtube.render_upload_status("AAC", 0, 1000, title="T"), force=True)
+        live.update(youtube.render_upload_status("AAC", 1000, 1000, title="T"), progress=True)
+        await asyncio.sleep(0.2)
+        self.assertIn("100.0%", edits[-1])
 
 
 class ThumbnailFastPathTests(unittest.TestCase):

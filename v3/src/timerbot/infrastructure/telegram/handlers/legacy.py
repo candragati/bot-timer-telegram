@@ -519,6 +519,9 @@ class _LiveStatus:
     edits (and each edit is an HTTP round-trip), so samples are coalesced and
     the newest text is flushed at ``interval`` seconds — or immediately when
     ``force`` is set (title change, phase change).
+
+    ``progress_at`` records when a real progress sample last arrived so the
+    idle ticker never overwrites a live percentage bar with a bare timer.
     """
 
     def __init__(self, context, status, interval: float = 1.5) -> None:
@@ -529,6 +532,8 @@ class _LiveStatus:
         self._last_text = ""
         self._pending: str | None = None
         self._task: asyncio.Task | None = None
+        self._timer: asyncio.TimerHandle | None = None
+        self.progress_at = 0.0
         # Progress callbacks arrive from the ``asyncio.to_thread`` worker, so
         # the flush must be scheduled thread-safely on the bot's loop.
         try:
@@ -536,34 +541,56 @@ class _LiveStatus:
         except RuntimeError:
             self._loop = None
 
-    def update(self, text: str, *, force: bool = False) -> None:
-        """Queue ``text``; flush now when enough time passed (or ``force``).
+    def update(self, text: str, *, force: bool = False, progress: bool = False) -> None:
+        """Queue ``text``; flush now when due, else schedule a trailing flush.
 
         Safe from the worker thread: the actual edit is scheduled on the loop.
+        A sample that arrives inside the throttle window used to be dropped
+        (the download loop emits everything in a burst, so only the first
+        status ever landed and the message stayed at "0.0%"). Now the newest
+        text is flushed when the window closes (trailing edge).
+        ``progress=True`` marks a real download/upload sample (not the idle
+        elapsed ticker), so the ticker knows the bar is up to date.
         """
+        if progress:
+            self.progress_at = time.monotonic()
         if text == self._last_text and not force:
             return
         self._pending = text
-        now = time.monotonic()
-        if not (force or now - self._last_edit >= self.interval):
-            return
         loop = self._loop
         if loop is None:
             return
+        now = time.monotonic()
+        wait = 0.0 if force else (self.interval - (now - self._last_edit))
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:
             running = None
-        if running is loop:
+        if running is not loop:
+            # Called from the thread pool: hand the work to the loop.
+            try:
+                loop.call_soon_threadsafe(lambda: self._schedule(wait))
+            except RuntimeError:  # loop closed (bot shutting down)
+                pass
+            return
+        self._schedule(wait)
+
+    def _schedule(self, wait: float) -> None:
+        """Flush now when ``wait <= 0``; otherwise arm one trailing timer."""
+        if wait <= 0:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
             self._task = asyncio.create_task(self._flush())
             return
-        # Called from the thread pool: hand the flush to the loop.
-        try:
-            loop.call_soon_threadsafe(
-                lambda: setattr(self, "_task", asyncio.create_task(self._flush()))
-            )
-        except RuntimeError:  # loop closed (bot shutting down)
-            pass
+        if self._timer is not None:
+            # A trailing flush is already armed; it will read the newest text.
+            return
+        self._timer = self._loop.call_later(wait, self._fire_timer)
+
+    def _fire_timer(self) -> None:
+        self._timer = None
+        self._task = asyncio.create_task(self._flush())
 
     async def _flush(self) -> None:
         text = self._pending
@@ -578,6 +605,9 @@ class _LiveStatus:
         """Apply the final text right away (cancels a pending timer flush)."""
         if text is not None:
             self._pending = text
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
         task = self._task
         self._task = None
         if task is not None and not task.done():
@@ -586,12 +616,19 @@ class _LiveStatus:
 
 
 async def _tick_status(live: "_LiveStatus", started: float, label: str) -> None:
-    """Keep an elapsed-time line moving while a slow phase has no samples."""
+    """Keep an elapsed-time line moving while a slow phase has no samples.
+
+    Only ticks while no real progress sample arrived recently: a timer-only
+    text used to overwrite the download bar (percent/speed/ETA) every 5 s,
+    which is why the chat showed "⏱ 10 dtk berjalan..." instead of progress.
+    """
     from timerbot.infrastructure.integrations import youtube as _yt
 
     try:
         while True:
             await asyncio.sleep(5)
+            if time.monotonic() - live.progress_at < 10:
+                continue
             live.update(
                 _yt.render_download_status(label, None, elapsed=time.monotonic() - started)
             )
@@ -767,7 +804,8 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
                     youtube.render_download_status(
                         "video", sample, title=info.title or sample.title,
                         elapsed=time.monotonic() - started,
-                    )
+                    ),
+                    progress=not sample.status.startswith("stage:"),
                 ),
             )
         except Exception as exc:  # yt-dlp/youtube must never raise, but guard anyway
@@ -903,7 +941,10 @@ async def _send_youtube_media(
         def sample(sent: int, size: int, _title: str = title) -> None:
             from timerbot.infrastructure.integrations import youtube as _yt
 
-            tracker.update(_yt.render_upload_status(label or "file", sent, size, title=_title))
+            tracker.update(
+                _yt.render_upload_status(label or "file", sent, size, title=_title),
+                progress=True,
+            )
 
         upload_wrapper = _UploadTracker(handle, total, sample)
     try:
@@ -1078,7 +1119,8 @@ async def _yt_callback_body(update, context, query, kind: str, video_id: str, va
                 youtube.render_download_status(
                     label, sample, title=sample.title or title_hint[0],
                     elapsed=time.monotonic() - started,
-                )
+                ),
+                progress=not sample.status.startswith("stage:"),
             )
 
         title_hint = [""]
