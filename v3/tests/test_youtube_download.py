@@ -254,6 +254,34 @@ class JsRuntimeBootstrapTests(unittest.TestCase):
                 self.assertEqual(youtube.js_runtime(), {"deno": {"path": str(target)}})
 
 
+class DenoTargetTests(unittest.TestCase):
+    """The deno store path must not depend on the process cwd (PM2 starts elsewhere)."""
+
+    def test_target_is_under_the_project_base_dir(self) -> None:
+        from timerbot.config import BASE_DIR
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.dict("os.environ", {}, clear=False):
+            os.environ.pop("TIMERBOT_BASE_DIR", None)
+            with TemporaryDirectory() as other:
+                old = os.getcwd()
+                os.chdir(other)
+                try:
+                    self.assertEqual(
+                        youtube._deno_target(), BASE_DIR / "storage" / "deno"
+                    )
+                finally:
+                    os.chdir(old)
+
+    def test_env_override_wins(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.dict("os.environ", {"TIMERBOT_BASE_DIR": "/opt/timerbot"}):
+            self.assertEqual(
+                youtube._deno_target(), Path("/opt/timerbot/storage/deno")
+            )
+
+
 class CytHandlerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.h = await BotHarness().start()

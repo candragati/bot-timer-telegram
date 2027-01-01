@@ -181,7 +181,19 @@ _DENO_URLS = {
 
 
 def _deno_target() -> Path:
-    base = os.environ.get("TIMERBOT_BASE_DIR") or os.getcwd()
+    """Canonical location of a self-installed deno binary.
+
+    ``TIMERBOT_BASE_DIR`` wins; otherwise the v3 project folder (``BASE_DIR``
+    from the package, not the cwd — PM2 may start the process elsewhere).
+    """
+    base = os.environ.get("TIMERBOT_BASE_DIR")
+    if not base:
+        try:
+            from timerbot.config import BASE_DIR as _base
+
+            base = str(_base)
+        except Exception:  # pragma: no cover - odd import contexts
+            base = os.getcwd()
     return Path(base) / DENO_STORE_DIR / DENO_BINARY
 
 
