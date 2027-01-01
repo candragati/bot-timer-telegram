@@ -31,7 +31,51 @@ additive migration (`daftar_timer.repeat_seconds`) applied on connect.
 `.gitignore` ignores a top-level `config.py`; the legacy `v3/config.py` path
 remains as a compatibility shim and `v3/src/timerbot/config.py` is negated.
 
-## Python version compatibility
+## Requirements and installation
+
+### Python packages (required)
+
+```bash
+cd v3
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt      # pinned: PTB 22.8, aiosqlite, httpx, feedparser, ...
+```
+
+`requirements.txt` pins every version verified together and selects alternatives
+for Python 3.10 via markers (Pillow, python-bidi, reportlab, pyflakes). Optional
+extras:
+
+```bash
+pip install -e ".[viewer]"   # quart async media viewer (needs Python 3.13+)
+pip install -e ".[nsfw]"     # nudenet NSFW filter (downloads an ONNX model)
+pip install -e ".[heic]"     # pillow-heif for HEIC thumbnails (/cm)
+pip install -e ".[youtube]"  # yt-dlp (also usable through the standalone binary)
+```
+
+### System tools
+
+| Tool | Needed for | Install / fallback |
+| --- | --- | --- |
+| **ffmpeg** | merging video+audio (`bv*+ba`), audio extraction (mp3/flac/…), thumbnails | autodownloaded once to `v3/storage/ffmpeg` by `/cyt`; manual: `apt install ffmpeg`, or static build from [yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds/releases) → `v3/storage/ffmpeg` (chmod 755) |
+| **yt-dlp** | `/cyt` YouTube downloads | `pip install yt-dlp`; if Python < 3.11 or the installed version is unusable, `/cyt` downloads the standalone `yt-dlp_linux` binary to `v3/storage/yt-dlp` |
+| **deno** (or node >= 22) | YouTube JS challenge (`n`/signature) for yt-dlp | autodownloaded once to `v3/storage/deno`; override with `YTDLP_JS_RUNTIME=node:/path/to/node` or `deno:/path/to/deno` |
+| **SQLite** | bot database (`v3/database`) | bundled with Python (`sqlite3`); nothing to install |
+| **Telegram Bot API server** (optional) | >50 MB uploads, local file access (`BOT_API_URL`) | official `telegram-bot-api` binary + `--local`; leave `BOT_API_URL` empty to use `api.telegram.org` |
+
+The three auto-downloads (`storage/deno`, `storage/yt-dlp`, `storage/ffmpeg`) are
+version-checked and smoke-tested before use, live next to the project
+(`settings.base_dir`), and are ignored by git. They only run when `/cyt` needs
+them; blocked GitHub access on the server is the usual reason they fail, so
+installing `ffmpeg` and `yt-dlp` through the package manager is the more
+predictable route:
+
+```bash
+sudo apt-get update && sudo apt-get install -y ffmpeg
+pip install -U yt-dlp            # needs Python >= 3.11 for the recent releases
+/path/to/server/storage/deno --version   # or: curl -fsSL https://deno.land/install.sh | sh
+```
+
+### Python version compatibility
 
 * **Tested:** CPython **3.10.22** (Windows target, marker-selected pins) and **3.13** (Linux x86_64) — the full 230-test offline suite passes on both. 3.11/3.12 use the same pins as 3.13; 3.14 and PyPy are untested.
 * `requirements.txt` / `pyproject.toml` use `python_version` markers: on **3.10** → `Pillow==12.3.0`, `python-bidi==0.6.12`, `reportlab==5.1.0`, `pyflakes==4.0.3`; on **3.11+** → `Pillow==13.0.0`, `python-bidi==0.7.0`, `reportlab==5.2.0`, `pyflakes==4.1.0` (reportlab 5.2.0 requires `pillow>=13`).
@@ -137,7 +181,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (462 tests)
+└── tests/                             offline unittest suite (467 tests)
 ```
 
 ### Layers and dependency rule
@@ -422,7 +466,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **462 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **467 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -538,7 +582,15 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   longer a bare string: `_missing_file_error()` reports the path yt-dlp
   claimed (`_filename`), the path checked, the temp `out_dir`, its directory
   listing, `ext`/`format_id`/`id`, and writes a `LAST_FAILURE_TRACEBACK` block
-  that the chat shows. The failure hint ends
+  that the chat shows.
+- **ffmpeg bootstrap**: merging `bv*+ba` needs ffmpeg; without it yt-dlp leaves
+  `.fNNN.mp4`/`.fNNN.webm` fragments and reports the merged file name that never
+  exists (reproduced locally with a bogus `--ffmpeg-location`). `/cyt` therefore
+  calls `ensure_ffmpeg()` (static build from yt-dlp/FFmpeg-Builds into
+  `storage/ffmpeg`, chmod 755) and `_missing_file_error()` detects fragments +
+  missing ffmpeg and says so (`ffmpeg tidak terpasang — video+audio tidak bisa
+  di-merge`). `ffmpeg_location()` now also looks in `storage/ffmpeg` and the
+  bundled tools dir. The failure hint ends
   with a `🔧` diagnostic line naming the chosen runtime and any rejected ones
   (`ditolak: node 18.19.0 @ /path (butuh >= 22.0.0)`). The lookup resolves
   against the package `BASE_DIR`, not the process cwd (PM2 starts the bot from

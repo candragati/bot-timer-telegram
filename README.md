@@ -209,7 +209,7 @@ bot-timer-telegram/
     │           ├── jobs.py         timer-poll, timer-purge, corona-poll, daily-backup
     │           ├── compat.py       forward_origin helpers
     │           └── handlers/       thin presentation layer (17 modules)
-    └── tests/                      unittest suite (offline, 462 tests)
+    └── tests/                      unittest suite (offline, 467 tests)
 ```
 
 Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
@@ -220,7 +220,7 @@ runtime container and render the result.
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t . -v   # stdlib unittest (462 tests, offline)
+python -m unittest discover -s tests -t . -v   # stdlib unittest (467 tests, offline)
 python -m compileall -q src scripts            # syntax check
 python -m pyflakes src scripts tests           # lint
 # with dev extras (pip install -e ".[dev]"):
@@ -261,12 +261,37 @@ group and job assertions.
 - [x] hapus timer — `/hapus <id>` and `/hapus all` (confirm with `/hapus all ya`); ids shown in `/agenda`; ownership enforced by chat + user; works for pending, done and repeating rows
 - [x] repeated timer — `/repeat <durasi|HH:MM:SS> <pesan>`; fires and reschedules itself; interval stored in `daftar_timer.repeat_seconds` (auto-migrated); min 5 s, max 10 active repeats per user per chat; `/hapus <id>` stops it; `/agenda` marks repeats with `[ulang tiap …]`
 
-## Requirements
+## Requirements and installation
 
-python-telegram-bot[job-queue]==22.8, python-dotenv, aiosqlite, httpx,
-feedparser, openpyxl, reportlab, python-bidi, arabic-reshaper, emoji,
-Pillow, python-dateutil; optional: quart (async media viewer), nudenet (NSFW filter),
-pillow-heif (HEIC thumbnails). See `v3/requirements.txt`.
+### Python packages
+
+```bash
+cd v3
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Pinned: `python-telegram-bot[job-queue]==22.8`, `apscheduler==3.11.4`,
+`python-dotenv`, `aiosqlite`, `httpx`, `feedparser`, `openpyxl`, `reportlab`,
+`python-bidi`, `arabic-reshaper`, `emoji`, `Pillow`, `python-dateutil`
+(python_version markers keep Python 3.10 usable). Optional extras:
+`.[viewer]` (quart, Python 3.13+), `.[nsfw]` (nudenet), `.[heic]`
+(pillow-heif), `.[youtube]` (yt-dlp). Full list: `v3/requirements.txt`.
+
+### System tools
+
+| Tool | Needed for | Install / fallback |
+| --- | --- | --- |
+| **ffmpeg** | merge video+audio, mp3/flac extraction, thumbnails | auto-downloaded to `v3/storage/ffmpeg`; manual: `sudo apt-get install -y ffmpeg` |
+| **yt-dlp** | `/cyt` YouTube download | `pip install yt-dlp` (needs Python ≥ 3.11); else `/cyt` fetches the standalone `yt-dlp_linux` into `v3/storage/yt-dlp` |
+| **deno** or **node ≥ 22** | YouTube JS challenge | auto-downloaded to `v3/storage/deno`; override `YTDLP_JS_RUNTIME=deno:/path` |
+| **SQLite** | `v3/database` | built into Python, nothing to install |
+| **telegram-bot-api** (optional) | >50 MB uploads via local Bot API (`BOT_API_URL`) | official binary, run with `--local --http-port=8082` |
+
+`/cyt` bootstraps ffmpeg, yt-dlp and deno on first use (one download each,
+smoke-tested, stored under `settings.base_dir/storage/`, git-ignored). If the
+server cannot reach GitHub, install ffmpeg/yt-dlp through the package manager
+instead. See `v3/README.md#requirements-and-installation` for the full commands.
 
 ## Change log
 

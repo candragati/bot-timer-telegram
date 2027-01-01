@@ -455,6 +455,35 @@ async def _ensure_runtime(context, status) -> None:
     return True
 
 
+async def _ensure_ffmpeg(context, status) -> None:
+    """Download a static ffmpeg when missing (needed to merge video+audio).
+
+    Without ffmpeg yt-dlp writes ``.fNNN`` fragments only and no final file.
+    """
+    from timerbot.infrastructure.integrations import youtube
+
+    if youtube.ffmpeg_location():
+        return
+    runtime = get_runtime(context)
+    base_dir = runtime.settings.base_dir
+    target = Path(base_dir) / youtube.FFMPEG_STORE_DIR / youtube.FFMPEG_BINARY
+    await _edit_status_text(
+        context, status,
+        f"⏳ ffmpeg belum ada (perlu untuk merge video+audio) — "
+        f"mengunduh ffmpeg statis ke `{target}`...",
+    )
+    installed = await asyncio.to_thread(youtube.ensure_ffmpeg, base_dir)
+    logger.info("/cyt ffmpeg bootstrap installed=%s", installed)
+    if installed is None:
+        await _edit_status_text(
+            context, status,
+            "❌ Gagal menyiapkan ffmpeg: unduhan gagal.\n"
+            f"Target: `{target}`\n"
+            "Video bisa diunduh tanpa merge, tapi hasilnya tanpa suara — "
+            "pasang ffmpeg atau ulangi `/cyt`.",
+        )
+
+
 async def _ensure_ytdlp(context, status) -> None:
     """Install the standalone yt-dlp binary when the Python module is unusable.
 
@@ -596,6 +625,7 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
     if not await _ensure_runtime(context, status):
         return
     await _ensure_ytdlp(context, status)
+    await _ensure_ffmpeg(context, status)
     if not youtube.available() and not youtube.ytdlp_binary():
         logger.warning("/cyt: yt-dlp is not installed")
         await _edit_status_text(
@@ -779,6 +809,7 @@ async def yt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not await _ensure_runtime(context, status):
         return
     await _ensure_ytdlp(context, status)
+    await _ensure_ffmpeg(context, status)
     if not youtube.available() and not youtube.ytdlp_binary():
         await _edit_status_text(context, status, "yt-dlp belum terpasang")
         return

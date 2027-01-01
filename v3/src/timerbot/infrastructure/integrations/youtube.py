@@ -190,11 +190,116 @@ def runtime_diagnostic() -> str:
 
 
 def ffmpeg_location() -> str | None:
-    """Path to ffmpeg for yt-dlp post-processing (``None`` when missing)."""
+    """Path to ffmpeg for yt-dlp post-processing (``None`` when missing).
+
+    Order: explicit env override, PATH, then the self-installed copy in
+    ``<project>/storage/ffmpeg`` (and the bundled Hermes tools dir). Without
+    ffmpeg yt-dlp cannot merge ``bv*+ba`` and only leaves ``.fNNN.mp4`` /
+    ``.fNNN.webm`` fragments on disk — which used to surface as the confusing
+    "file hasil download tidak ditemukan".
+    """
     configured = os.environ.get("FFMPEG_LOCATION") or os.environ.get("YTDLP_FFMPEG")
     if configured and Path(configured).exists():
         return configured
-    return shutil.which("ffmpeg")
+    on_path = shutil.which("ffmpeg")
+    if on_path:
+        return on_path
+    for root in project_roots():
+        candidate = root / FFMPEG_STORE_DIR / FFMPEG_BINARY
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    for candidate in _extra_ffmpeg_dirs():
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+#: Where a self-installed ffmpeg lives (relative to a project root).
+FFMPEG_STORE_DIR = "storage"
+FFMPEG_BINARY = "ffmpeg"
+#: Static ffmpeg build (yt-dlp's own FFmpeg-Builds project, linux gpl).
+FFMPEG_URLS = {
+    "x86_64": "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/"
+    "ffmpeg-master-latest-linux64-gpl.tar.xz",
+    "aarch64": "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/"
+    "ffmpeg-master-latest-linuxarm64-gpl.tar.xz",
+}
+
+
+def _extra_ffmpeg_dirs() -> list[Path]:
+    """Known bundled locations (Hermes tools, /usr/local/bin)."""
+    import glob
+
+    candidates: list[Path] = []
+    for pattern in (
+        "~/.hermes/tools/ffmpeg-*/bin/ffmpeg",
+        "/usr/local/bin/ffmpeg",
+        "/opt/ffmpeg/bin/ffmpeg",
+    ):
+        for match in sorted(glob.glob(os.path.expanduser(pattern))):
+            candidates.append(Path(match))
+    return candidates
+
+
+def ensure_ffmpeg(base_dir: Path | None = None) -> str | None:
+    """Make sure ffmpeg exists; download the static build once when missing.
+
+    Merging video+audio (``bv*+ba``) needs ffmpeg; without it yt-dlp writes
+    separate ``.fNNN`` fragments and the download looks "missing". Blocking
+    network call: run via ``asyncio.to_thread``. Returns the ffmpeg path.
+    """
+    import platform
+    import tarfile
+
+    existing = ffmpeg_location()
+    if existing:
+        return existing
+    target = (Path(base_dir) if base_dir is not None else project_roots()[0]) / FFMPEG_STORE_DIR / FFMPEG_BINARY
+    url = FFMPEG_URLS.get(platform.machine().lower())
+    if not url:
+        logger.warning("ffmpeg auto-install: architecture %s not supported", platform.machine())
+        return None
+    try:
+        import urllib.request
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        archive = target.parent / "ffmpeg.tar.xz"
+        request = urllib.request.Request(url, headers={"User-Agent": "timerbot"})
+        with urllib.request.urlopen(request, timeout=600) as response:  # noqa: S310
+            expected = response.headers.get("Content-Length")
+            size = 0
+            with archive.open("wb") as handle:
+                while True:
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                    size += len(chunk)
+        if expected and expected.isdigit() and size != int(expected):
+            archive.unlink(missing_ok=True)
+            logger.warning("ffmpeg download incomplete (%s of %s)", size, expected)
+            return None
+        with tarfile.open(archive) as tar:
+            member = next(
+                (m for m in tar.getmembers()
+                 if m.name.endswith("/bin/ffmpeg") or m.name == "ffmpeg"),
+                None,
+            )
+            if member is None:
+                logger.warning("ffmpeg archive has no ffmpeg binary")
+                archive.unlink(missing_ok=True)
+                return None
+            extracted = tar.extractfile(member)
+            if extracted is None:
+                return None
+            target.write_bytes(extracted.read())
+        archive.unlink(missing_ok=True)
+        os.chmod(target, 0o755)
+        logger.info("installed ffmpeg at %s (%d byte)", target, target.stat().st_size)
+        return str(target)
+    except Exception as exc:  # pragma: no cover - network/disk failure
+        logger.warning("ffmpeg auto-install failed (target %s): %s", target, exc)
+        return None
 
 
 def _format_for(max_height: int) -> str:
@@ -999,18 +1104,52 @@ def probe_binary(url: str, *, cookies: str | None = None) -> VideoInfo:
     return VideoInfo(**_metadata(info))
 
 
+#: yt-dlp's per-format fragment suffix (``.f398.mp4``) — what is left when
+#: ffmpeg cannot merge.
+_FRAGMENT_RE = None
+
+
+def _fragment_files(out_dir: Path) -> list[Path]:
+    """``.fNNN.<ext>`` fragments left when the merge could not run."""
+    global _FRAGMENT_RE
+    if _FRAGMENT_RE is None:
+        import re as _re
+
+        _FRAGMENT_RE = _re.compile(r"\.f\d+\.[A-Za-z0-9]+$")
+    try:
+        return sorted(p for p in Path(out_dir).iterdir() if _FRAGMENT_RE.search(p.name))
+    except OSError:
+        return []
+
+
 def _missing_file_error(path: Path | None, out_dir: Path, info: dict) -> str:
     """Detailed message when yt-dlp reported success but no file exists.
 
     Also records a traceback in ``LAST_FAILURE_TRACEBACK`` so the chat shows
-    *where* the check failed — this error used to be a bare string.
+    *where* the check failed — this error used to be a bare string. When only
+    ``.fNNN`` fragments exist the real cause is a missing ffmpeg (merge did
+    not run), and the message says so.
     """
+    fragments = _fragment_files(out_dir)
     try:
         files = sorted(
             f"{item.name} ({_file_size(item)} B)" for item in Path(out_dir).iterdir()
         )[:10]
     except OSError:
         files = []
+    if fragments and not ffmpeg_location():
+        globals()["LAST_FAILURE_TRACEBACK"] = (
+            "ffmpeg tidak ada — yt-dlp tidak bisa merge bv*+ba, hanya meninggalkan fragmen\n"
+            f"  out_dir : {out_dir}\n"
+            f"  fragmen : {[f.name for f in fragments]}\n"
+            "  perbaiki: pasang ffmpeg atau jalankan /cyt lagi (bot akan mengunduh ffmpeg statis)"
+        )
+        logger.warning("download left fragments and ffmpeg is missing: %s", [f.name for f in fragments])
+        return (
+            "ffmpeg tidak terpasang — video+audio tidak bisa di-merge "
+            f"(tinggal {len(fragments)} fragmen .fNNN di {out_dir}).\n"
+            "Jalankan `/cyt` lagi: bot akan mengunduh ffmpeg statis otomatis."
+        )
     requested = info.get("_filename") or info.get("filename") or "(kosong)"
     detail = (
         "file hasil download tidak ditemukan\n"

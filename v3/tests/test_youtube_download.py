@@ -795,6 +795,98 @@ class JsRuntimeBootstrapTests(unittest.TestCase):
                 self.assertEqual(youtube.js_runtime(), {"deno": {"path": str(target)}})
 
 
+class FfmpegBootstrapTests(unittest.TestCase):
+    """Without ffmpeg yt-dlp leaves .fNNN fragments; /cyt must fetch ffmpeg."""
+
+    def test_fragment_detection(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "Video [id].f398.mp4").write_bytes(b"v")
+            (out / "Video [id].f251.webm").write_bytes(b"a")
+            (out / "Video [id].mp4").write_bytes(b"m")
+            names = [p.name for p in youtube._fragment_files(out)]
+        self.assertEqual(len(names), 2)
+        self.assertTrue(all(".f" in n for n in names))
+
+    def test_missing_file_error_explains_missing_ffmpeg(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "V [id].f398.mp4").write_bytes(b"v")
+            (out / "V [id].f251.webm").write_bytes(b"a")
+            with patch.object(youtube, "ffmpeg_location", return_value=None):
+                error = youtube._missing_file_error(out / "V [id].mp4", out, {"id": "id"})
+        self.assertIn("ffmpeg", error)
+        self.assertIn("fragmen", error)
+        self.assertIn("ffmpeg", youtube.LAST_FAILURE_TRACEBACK)
+
+    def test_ffmpeg_auto_install_extracts_the_binary(self) -> None:
+        import io
+        import tarfile
+
+        from timerbot.infrastructure.integrations import youtube
+
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:xz") as tar:
+            data = b"#!/bin/sh\necho 'ffmpeg version test'\n"
+            info = tarfile.TarInfo("ffmpeg-build/bin/ffmpeg")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        payload = buffer.getvalue()
+
+        class Response:
+            headers = {"Content-Length": str(len(payload))}
+            _pos = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self, n=-1):
+                chunk = payload[self._pos : self._pos + (n if n and n > 0 else len(payload))]
+                self._pos += len(chunk)
+                return chunk
+
+        with TemporaryDirectory() as tmp, patch.object(
+            youtube, "ffmpeg_location", return_value=None
+        ), patch("urllib.request.urlopen", return_value=Response()), patch.object(
+            youtube, "FFMPEG_URLS", {"x86_64": "https://x/ffmpeg.tar.xz"}
+        ), patch("platform.machine", return_value="x86_64"):
+            result = youtube.ensure_ffmpeg(Path(tmp))
+            target = Path(tmp) / "storage" / "ffmpeg"
+            self.assertEqual(result, str(target))
+            self.assertTrue(target.is_file())
+            self.assertEqual(target.stat().st_mode & 0o777, 0o755)
+            self.assertFalse((Path(tmp) / "storage" / "ffmpeg.tar.xz").exists())
+
+    def test_ffmpeg_skips_download_when_present(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.object(youtube, "ffmpeg_location", return_value="/usr/bin/ffmpeg"):
+            self.assertEqual(youtube.ensure_ffmpeg(), "/usr/bin/ffmpeg")
+
+    def test_ffmpeg_location_finds_the_stored_copy(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / "storage" / "ffmpeg"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(DENO_STUB)
+            target.chmod(0o755)
+            with patch.dict("os.environ", {"TIMERBOT_BASE_DIR": tmp}), patch(
+                "timerbot.infrastructure.integrations.youtube.shutil.which",
+                return_value=None,
+            ), patch.object(youtube, "project_roots", return_value=[Path(tmp)]), patch.object(
+                youtube, "_extra_ffmpeg_dirs", return_value=[]
+            ):
+                self.assertEqual(youtube.ffmpeg_location(), str(target))
+
+
 class MissingFileDiagnosticTests(unittest.TestCase):
     """A missing output file must explain itself (reported vs real contents)."""
 
