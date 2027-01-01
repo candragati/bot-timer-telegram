@@ -180,21 +180,45 @@ _DENO_URLS = {
 }
 
 
-def _deno_target() -> Path:
-    """Canonical location of a self-installed deno binary.
+def _deno_candidates() -> list[Path]:
+    """Every place a manually or self-installed deno may live, in priority order.
 
-    ``TIMERBOT_BASE_DIR`` wins; otherwise the v3 project folder (``BASE_DIR``
-    from the package, not the cwd — PM2 may start the process elsewhere).
+    A shell command typed in chat runs in the bot's cwd, which is not always
+    the project root (PM2 may start elsewhere), so ``v3/storage/deno`` relative
+    to the cwd and to the package BASE_DIR are both checked.
     """
-    base = os.environ.get("TIMERBOT_BASE_DIR")
-    if not base:
-        try:
-            from timerbot.config import BASE_DIR as _base
+    bases: list[Path] = []
+    env_base = os.environ.get("TIMERBOT_BASE_DIR")
+    if env_base:
+        bases.append(Path(env_base))
+    try:
+        from timerbot.config import BASE_DIR as _base
 
-            base = str(_base)
-        except Exception:  # pragma: no cover - odd import contexts
-            base = os.getcwd()
-    return Path(base) / DENO_STORE_DIR / DENO_BINARY
+        bases.append(Path(_base))
+    except Exception:  # pragma: no cover - odd import contexts
+        pass
+    cwd = Path.cwd()
+    bases.extend([cwd, cwd / "v3", cwd.parent])
+    candidates: list[Path] = []
+    for base in bases:
+        candidate = base / DENO_STORE_DIR / DENO_BINARY
+        if candidate not in candidates:
+            candidates.append(candidate)
+    return candidates
+
+
+def _deno_target() -> Path:
+    """Location of a self-installed deno binary (an existing one wins).
+
+    ``TIMERBOT_BASE_DIR`` then the package ``BASE_DIR`` come first; if neither
+    has the file, an existing binary in any other candidate is returned, and
+    otherwise the canonical (first) path is used for a fresh install.
+    """
+    candidates = _deno_candidates()
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return candidates[0]
 
 
 def ensure_js_runtime(base_dir: Path | None = None) -> str | None:

@@ -281,6 +281,36 @@ class DenoTargetTests(unittest.TestCase):
                 youtube._deno_target(), Path("/opt/timerbot/storage/deno")
             )
 
+    def test_cwd_relative_install_is_found(self) -> None:
+        """`/bash` runs in the bot cwd: v3/storage/deno there must be found."""
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / "v3" / "storage" / "deno"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"#!/bin/sh\n")
+            target.chmod(0o755)
+            old = os.getcwd()
+            os.chdir(tmp)
+            try:
+                with patch.dict("os.environ", {}, clear=False):
+                    os.environ.pop("TIMERBOT_BASE_DIR", None)
+                    with patch.object(
+                        youtube, "_runtime_candidates", return_value=[]
+                    ), patch(
+                        "timerbot.infrastructure.integrations.youtube.shutil.which",
+                        return_value=None,
+                    ):
+                        self.assertEqual(youtube.js_runtime(), {"deno": {"path": str(target)}})
+            finally:
+                os.chdir(old)
+
+    def test_candidates_include_cwd_variants(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        candidates = [str(p) for p in youtube._deno_candidates()]
+        self.assertTrue(any(p.endswith("v3/storage/deno") for p in candidates))
+
 
 class CytHandlerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
