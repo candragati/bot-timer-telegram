@@ -7,6 +7,7 @@ can be asserted offline. One opt-in live probe is skipped unless
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -274,18 +275,16 @@ class BinaryBackendTests(unittest.TestCase):
                 "_filename": str(media),
             }
 
-            def fake_run(argv, **kwargs):
-                return SimpleNamespace(
-                    returncode=0, stdout=json.dumps(info) + "\n", stderr=""
-                )
-
             with patch.object(
                 youtube, "ytdlp_binary", return_value="/bin/yt-dlp"
             ), patch.object(
                 youtube, "js_runtime", return_value=None
             ), patch.object(
                 youtube, "ffmpeg_location", return_value=None
-            ), patch("subprocess.run", side_effect=fake_run):
+            ), patch.object(
+                youtube, "_run_binary",
+                return_value=(True, json.dumps(info) + "\n", ""),
+            ):
                 result = youtube.download_binary(
                     "https://youtu.be/abc", out_dir=out, max_height=360
                 )
@@ -299,17 +298,11 @@ class BinaryBackendTests(unittest.TestCase):
         from timerbot.infrastructure.integrations import youtube
 
         with TemporaryDirectory() as tmp:
-            def fake_run(argv, **kwargs):
-                return SimpleNamespace(
-                    returncode=1,
-                    stdout="",
-                    stderr="ERROR: [youtube] abc: Requested format is not available\n",
-                )
-
             with patch.object(youtube, "ytdlp_binary", return_value="/bin/yt-dlp"), patch.object(
                 youtube, "js_runtime", return_value=None
-            ), patch.object(youtube, "ffmpeg_location", return_value=None), patch(
-                "subprocess.run", side_effect=fake_run
+            ), patch.object(youtube, "ffmpeg_location", return_value=None), patch.object(
+                youtube, "_run_binary",
+                return_value=(False, "", "ERROR: [youtube] abc: Requested format is not available\n"),
             ):
                 result = youtube.download_binary("https://youtu.be/abc", out_dir=Path(tmp))
             self.assertFalse(result.ok)
@@ -423,7 +416,7 @@ class RuntimeRetryTests(unittest.TestCase):
 
         seen: list[str] = []
 
-        def fake_info(args):
+        def fake_info(args, on_progress=None):
             runtime = args[args.index("--js-runtimes") + 1] if "--js-runtimes" in args else ""
             seen.append(runtime)
             if runtime.startswith("node:"):
@@ -447,7 +440,7 @@ class RuntimeRetryTests(unittest.TestCase):
 
         calls: list[int] = []
 
-        def fake_info(args):
+        def fake_info(args, on_progress=None):
             calls.append(1)
             return None, "ERROR: [youtube] x: Video unavailable"
 
@@ -1051,6 +1044,132 @@ class TracebackReportingTests(unittest.TestCase):
         self.assertIn("deno", youtube.LAST_INSTALL_TRACEBACK)
 
 
+class ProgressTests(unittest.TestCase):
+    """Progress parsing and the live status text (speed, ETA, percent)."""
+
+    def test_parse_progress_reads_every_field(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        sample = youtube.parse_progress(
+            "__TB__ downloading|2048|3706724|NA|524288.0|7|BLACKPINK Tally"
+        )
+        self.assertEqual(sample.status, "downloading")
+        self.assertEqual(sample.downloaded, 2048)
+        self.assertEqual(sample.total, 3706724)
+        self.assertEqual(sample.speed, 524288.0)
+        self.assertEqual(sample.eta, 7)
+        self.assertEqual(sample.title, "BLACKPINK Tally")
+        self.assertAlmostEqual(sample.fraction, 2048 / 3706724)
+
+    def test_parse_progress_accepts_estimate_total_and_na(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        sample = youtube.parse_progress("__TB__ downloading|1024|NA|1058685|NA|NA")
+        self.assertEqual(sample.total, 1058685)
+        self.assertIsNone(sample.eta)
+        self.assertEqual(sample.speed, 0.0)
+
+    def test_parse_progress_ignores_other_lines(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        self.assertIsNone(youtube.parse_progress("WARNING: something"))
+        self.assertIsNone(youtube.parse_progress("__TB__ broken"))
+
+    def test_render_download_status_shows_speed_eta_and_bar(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        sample = youtube.Progress(
+            status="downloading", downloaded=500_000, total=3_706_724,
+            speed=512 * 1024, eta=7, title="BLACKPINK Tally",
+        )
+        text = youtube.render_download_status("video", sample, title="BLACKPINK Tally")
+        self.assertIn("BLACKPINK Tally", text)
+        self.assertIn("13.5%", text)
+        self.assertIn("█", text)
+        self.assertIn("512 KB/s", text)
+        self.assertIn("ETA 7 dtk", text)
+        self.assertIn("3.5 MB", text)
+
+    def test_render_download_status_without_samples_shows_elapsed(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        text = youtube.render_download_status("video", None, elapsed=12)
+        self.assertIn("Mengunduh video", text)
+        self.assertIn("12 dtk", text)
+
+    def test_render_upload_status_reports_byte_progress(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        text = youtube.render_upload_status("video", 512 * 1024, 1024 * 1024)
+        self.assertIn("Mengunggah video", text)
+        self.assertIn("50.0%", text)
+        self.assertIn("512 KB", text)
+
+    def test_format_eta_compact_units(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        self.assertEqual(youtube.format_eta(7), "7 dtk")
+        self.assertEqual(youtube.format_eta(65), "1m05s")
+        self.assertEqual(youtube.format_eta(3600), "1j00m")
+        self.assertEqual(youtube.format_eta(None), "N/A")
+
+    def test_binary_download_passes_progress_flags(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        captured: dict = {}
+
+        def fake_run(args, timeout=900.0, on_progress=None):
+            captured["args"] = args
+            return False, "", "x"
+
+        with patch.object(youtube, "_run_binary", side_effect=fake_run):
+            youtube.download_binary("https://youtu.be/abc", out_dir=Path("/tmp/__p"))
+        args = captured["args"]
+        self.assertIn("--progress", args)
+        self.assertIn("--newline", args)
+        self.assertIn("--progress-template", args)
+        self.assertNotIn("--no-progress", args)
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("yt_dlp") is not None, "yt_dlp not installed"
+    )
+    def test_python_download_installs_a_progress_hook(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        options_seen: dict = {}
+
+        class FakeYDL:
+            def __init__(self, options):
+                options_seen.update(options)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def extract_info(self, url, download=True):
+                return {"id": "abc", "title": "T", "requested_downloads": []}
+
+            def prepare_filename(self, info):
+                return "/tmp/__p/abc.mp4"
+
+        with patch.object(youtube, "use_binary", return_value=False), patch(
+            "yt_dlp.YoutubeDL", FakeYDL
+        ), patch.object(youtube, "available", return_value=True):
+            youtube.download_sync(
+                "https://youtu.be/abc", out_dir=Path("/tmp/__p"),
+                on_progress=lambda sample: None,
+            )
+        self.assertIn("progress_hooks", options_seen)
+        self.assertTrue(callable(options_seen["progress_hooks"][0]))
+        hook = options_seen["progress_hooks"][0]
+        hook({
+            "status": "downloading", "downloaded_bytes": 10, "total_bytes": 100,
+            "speed": 50.0, "eta": 2, "info_dict": {"title": "T"},
+        })
+
+
 class SmokeTestRobustnessTests(unittest.TestCase):
     """A slow first deno start must not be mistaken for a broken binary."""
 
@@ -1276,6 +1395,39 @@ class CytHandlerTests(unittest.IsolatedAsyncioTestCase):
             await legacy.cyt(update, context)
         status = update.effective_message.replies_to[0]
         self.assertIn("video unavailable", "\n".join(status.edits))
+
+    async def test_live_progress_edits_the_status_while_downloading(self) -> None:
+        with TemporaryDirectory() as tmp:
+            video = Path(tmp) / "v.mp4"
+
+            def fake_download(url, *, out_dir, on_progress=None, **kwargs):
+                video.write_bytes(b"x" * 64)
+                if on_progress is not None:
+                    on_progress(youtube.Progress(
+                        status="downloading", downloaded=1024, total=4096,
+                        speed=256 * 1024, eta=3, title="Judul",
+                    ))
+                return youtube.Download(
+                    path=video, title="Judul", filesize=64, video_id="dQw4w9WgXcQ",
+                    duration=10, resolution="640x360",
+                )
+
+            update, context = self.h.invoke(
+                "/cyt https://youtu.be/dQw4w9WgXcQ", ["https://youtu.be/dQw4w9WgXcQ"]
+            )
+            with patch.object(youtube, "available", return_value=True), patch.object(
+                youtube, "download_sync", side_effect=fake_download
+            ), patch.object(youtube, "probe_sync", return_value=youtube.VideoInfo(title="Judul")), patch.object(
+                youtube, "thumbnail_sync", return_value=None
+            ), patch.object(legacy, "_ensure_runtime", return_value=True), patch.object(
+                legacy, "_ensure_ytdlp", return_value=None
+            ), patch.object(legacy, "_ensure_ffmpeg", return_value=None), patch.object(
+                legacy, "_stored_cookies", return_value=None
+            ):
+                await legacy.cyt(update, context)
+        status = update.effective_message.replies_to[0]
+        joined = "\n".join(status.edits)
+        self.assertIn("Mengunduh video", joined)
 
     async def test_success_sends_video_with_title_and_duration(self) -> None:
         with TemporaryDirectory() as tmp:

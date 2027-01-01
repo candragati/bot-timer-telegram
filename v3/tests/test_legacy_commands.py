@@ -528,6 +528,56 @@ class YtCallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(legacy._YT_LOCKS.get((-100, 42, "abc12345678")) is not None and
                          legacy._YT_LOCKS[(-100, 42, "abc12345678")].locked())
 
+    async def test_pressed_button_is_removed_from_both_keyboards(self) -> None:
+        from types import SimpleNamespace
+        from tempfile import TemporaryDirectory
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+        async def answer(text=None, **kwargs):
+            pass
+
+        markup = InlineKeyboardMarkup([[
+            InlineKeyboardButton("MP3", callback_data="yt|audio|abc12345678|mp3|42"),
+            InlineKeyboardButton("AAC", callback_data="yt|audio|abc12345678|aac|42"),
+        ]])
+        with TemporaryDirectory() as tmp:
+            audio_file = Path(tmp) / "song.mp3"
+            audio_file.write_bytes(b"mp3" * 16)
+            download = youtube.Download(
+                path=audio_file, title="Song", duration=60, video_id="abc12345678",
+                audio_only=True, audio_format="mp3", filesize=1024,
+                webpage_url="https://www.youtube.com/watch?v=abc12345678",
+            )
+            query = SimpleNamespace(
+                data="yt|audio|abc12345678|mp3|42", answer=answer,
+                from_user=SimpleNamespace(id=42),
+                message=SimpleNamespace(
+                    message_id=9, chat=SimpleNamespace(id=-100), reply_markup=markup,
+                ),
+            )
+            update = SimpleNamespace(callback_query=query, effective_message=None)
+            before = len(self.h.bot.calls)
+            with patch.object(youtube, "available", return_value=True), patch.object(
+                youtube, "download_sync", return_value=download
+            ), patch.object(youtube, "thumbnail_sync", return_value=None):
+                await legacy.yt_callback(update, self.h.context())
+        markup_calls = [
+            k for n, _a, k in self.h.bot.calls[before:] if n == "edit_message_reply_markup"
+        ]
+        self.assertEqual(len(markup_calls), 1)
+        edited = markup_calls[0]["reply_markup"]
+        labels = [b.text for row in edited.inline_keyboard for b in row]
+        self.assertNotIn("MP3", labels)
+        self.assertIn("AAC", labels)
+        audio_call = next(
+            k for n, _a, k in self.h.bot.calls[before:] if n == "send_audio"
+        )
+        sent_labels = [
+            b.text for row in audio_call["reply_markup"].inline_keyboard for b in row
+        ]
+        self.assertNotIn("🎵 MP3", sent_labels)
+        self.assertIn("🎵 AAC", sent_labels)
+
     async def test_callback_downloads_requested_resolution(self) -> None:
         from types import SimpleNamespace
         from tempfile import TemporaryDirectory

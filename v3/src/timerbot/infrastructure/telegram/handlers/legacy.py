@@ -15,6 +15,7 @@ import base64
 import logging
 import re
 import tempfile
+import time
 import traceback
 from pathlib import Path
 from urllib.parse import urlparse
@@ -511,6 +512,93 @@ async def _ensure_ytdlp(context, status) -> None:
     logger.info("/cyt yt-dlp binary bootstrap installed=%s", installed)
 
 
+class _LiveStatus:
+    """Edits a Telegram status message at most once per interval.
+
+    yt-dlp emits dozens of progress samples per second; Telegram rate-limits
+    edits (and each edit is an HTTP round-trip), so samples are coalesced and
+    the newest text is flushed at ``interval`` seconds — or immediately when
+    ``force`` is set (title change, phase change).
+    """
+
+    def __init__(self, context, status, interval: float = 1.5) -> None:
+        self.context = context
+        self.status = status
+        self.interval = interval
+        self._last_edit = 0.0
+        self._last_text = ""
+        self._pending: str | None = None
+        self._task: asyncio.Task | None = None
+        # Progress callbacks arrive from the ``asyncio.to_thread`` worker, so
+        # the flush must be scheduled thread-safely on the bot's loop.
+        try:
+            self._loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            self._loop = None
+
+    def update(self, text: str, *, force: bool = False) -> None:
+        """Queue ``text``; flush now when enough time passed (or ``force``).
+
+        Safe from the worker thread: the actual edit is scheduled on the loop.
+        """
+        if text == self._last_text and not force:
+            return
+        self._pending = text
+        now = time.monotonic()
+        if not (force or now - self._last_edit >= self.interval):
+            return
+        loop = self._loop
+        if loop is None:
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            self._task = asyncio.create_task(self._flush())
+            return
+        # Called from the thread pool: hand the flush to the loop.
+        try:
+            loop.call_soon_threadsafe(
+                lambda: setattr(self, "_task", asyncio.create_task(self._flush()))
+            )
+        except RuntimeError:  # loop closed (bot shutting down)
+            pass
+
+    async def _flush(self) -> None:
+        text = self._pending
+        if text is None:
+            return
+        self._pending = None
+        self._last_text = text
+        self._last_edit = time.monotonic()
+        await _edit_status_text(self.context, self.status, text)
+
+    async def flush(self, text: str | None = None) -> None:
+        """Apply the final text right away (cancels a pending timer flush)."""
+        if text is not None:
+            self._pending = text
+        task = self._task
+        self._task = None
+        if task is not None and not task.done():
+            task.cancel()
+        await self._flush()
+
+
+async def _tick_status(live: "_LiveStatus", started: float, label: str) -> None:
+    """Keep an elapsed-time line moving while a slow phase has no samples."""
+    from timerbot.infrastructure.integrations import youtube as _yt
+
+    try:
+        while True:
+            await asyncio.sleep(5)
+            live.update(
+                _yt.render_download_status(label, None, elapsed=time.monotonic() - started)
+            )
+    except asyncio.CancelledError:
+        return
+
+
 async def _edit_status_text(context, status, text: str) -> None:
     """Edit the status message; fall back to another edit call then a reply."""
     try:
@@ -663,10 +751,24 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
                 youtube_cookies.read_for_use, Path(stored_cookies)
             )
         cookie_arg = str(temp_cookies) if temp_cookies else None
+        live = _LiveStatus(context, status)
+        started = time.monotonic()
+        timeout_tick = asyncio.create_task(_tick_status(live, started, "video"))
         try:
             info = await asyncio.to_thread(youtube.probe_sync, url, cookies=cookie_arg)
+            if info.title:
+                live.update(
+                    youtube.render_download_status("video", None, title=info.title),
+                    force=True,
+                )
             download = await asyncio.to_thread(
-                youtube.download_sync, url, out_dir=out_dir, cookies=cookie_arg
+                youtube.download_sync, url, out_dir=out_dir, cookies=cookie_arg,
+                on_progress=lambda sample: live.update(
+                    youtube.render_download_status(
+                        "video", sample, title=info.title or sample.title,
+                        elapsed=time.monotonic() - started,
+                    )
+                ),
             )
         except Exception as exc:  # yt-dlp/youtube must never raise, but guard anyway
             tb = traceback.format_exc()
@@ -678,6 +780,7 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
             )
             return
         finally:
+            timeout_tick.cancel()
             if temp_cookies is not None:
                 temp_cookies.unlink(missing_ok=True)
         if not download.ok or download.path is None:
@@ -687,7 +790,7 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
             text = f"❌ Gagal mengunduh: {download.error or 'unknown'}"
             if tb:
                 text += f"\n\n```\n{tb[-1200:].strip()}\n```"
-            await status.edit_text(text)
+            await live.flush(text)
             return
         video_id = download.video_id or info.video_id
         watch = download.webpage_url or info.webpage_url or url
@@ -708,12 +811,18 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
             height=height,
         )
         markup = youtube.build_keyboard(video_id, watch, user.id if user else None) if video_id else None
+        upload_started = time.monotonic()
+        await live.flush(
+            youtube.render_upload_status("video", 0, download.filesize, title=download.title)
+        )
         await _send_youtube_media(
-            context, message, download.path, caption, markup, thumbnail, duration=download.duration
+            context, message, download.path, caption, markup, thumbnail,
+            duration=download.duration, tracker=live, label="video",
         )
         logger.info(
-            "/cyt ok url=%s id=%s size=%s thumb=%s",
+            "/cyt ok url=%s id=%s size=%s thumb=%s upload=%.1fs",
             url, video_id or "-", download.filesize, bool(thumbnail),
+            time.monotonic() - upload_started,
         )
     try:
         await status.delete()
@@ -732,6 +841,39 @@ def _resolution_height(resolution: str) -> int | None:
         return None
 
 
+class _UploadTracker:
+    """File-like wrapper reporting how many bytes were read for the upload.
+
+    PTB hands the handle to httpx, which reads it in 64 KiB chunks; wrapping
+    ``read()`` gives a byte count for the live "📤 Mengunggah" status without
+    relying on Bot API hooks (there are none).
+    """
+
+    def __init__(self, handle, total: int, on_sample) -> None:
+        self._handle = handle
+        self._total = total
+        self._on_sample = on_sample
+        self._sent = 0
+        self._last_report = 0.0
+        self.name = getattr(handle, "name", "")
+
+    def read(self, size: int = -1):
+        chunk = self._handle.read(size)
+        if chunk:
+            self._sent += len(chunk)
+            now = time.monotonic()
+            if now - self._last_report >= 0.5 or self._sent >= self._total:
+                self._last_report = now
+                try:
+                    self._on_sample(self._sent, self._total)
+                except Exception:
+                    pass
+        return chunk
+
+    def __getattr__(self, name):
+        return getattr(self._handle, name)
+
+
 async def _send_youtube_media(
     context: ContextTypes.DEFAULT_TYPE,
     message,
@@ -744,12 +886,26 @@ async def _send_youtube_media(
     audio: bool = False,
     title: str = "",
     performer: str = "",
+    tracker: "_LiveStatus | None" = None,
+    label: str = "",
 ) -> None:
-    """Upload the downloaded file with the card (video or audio variant)."""
+    """Upload the downloaded file with the card (video or audio variant).
+
+    ``tracker`` receives live "📤 Mengunggah" progress while the bytes stream.
+    """
     from telegram import InputFile
 
     handle = await asyncio.to_thread(path.open, "rb")
     thumb_handle = await asyncio.to_thread(thumbnail.open, "rb") if thumbnail else None
+    total = path.stat().st_size
+    upload_wrapper = None
+    if tracker is not None:
+        def sample(sent: int, size: int, _title: str = title) -> None:
+            from timerbot.infrastructure.integrations import youtube as _yt
+
+            tracker.update(_yt.render_upload_status(label or "file", sent, size, title=_title))
+
+        upload_wrapper = _UploadTracker(handle, total, sample)
     try:
         kwargs = {
             "chat_id": message.chat.id,
@@ -763,14 +919,25 @@ async def _send_youtube_media(
             kwargs["reply_markup"] = _markup_object(markup)
         if thumb_handle is not None:
             kwargs["thumbnail"] = InputFile(thumb_handle, filename=thumbnail.name)
+        if upload_wrapper is not None:
+            # read_file_handle=False keeps PTB from reading the whole file into
+            # memory on init, so httpx streams the wrapper chunk by chunk.
+            kwargs["read_timeout"] = 300
+            kwargs["write_timeout"] = 300
         if audio:
-            kwargs["audio"] = InputFile(handle, filename=path.name)
+            kwargs["audio"] = InputFile(
+                upload_wrapper or handle, filename=path.name,
+                read_file_handle=upload_wrapper is None,
+            )
             kwargs["title"] = title or path.stem
             if performer:
                 kwargs["performer"] = performer
             await context.bot.send_audio(**kwargs)
         else:
-            kwargs["video"] = InputFile(handle, filename=path.name)
+            kwargs["video"] = InputFile(
+                upload_wrapper or handle, filename=path.name,
+                read_file_handle=upload_wrapper is None,
+            )
             kwargs["supports_streaming"] = True
             await context.bot.send_video(**kwargs)
     finally:
@@ -883,6 +1050,9 @@ async def _yt_callback_body(update, context, query, kind: str, video_id: str, va
     )
     from timerbot.infrastructure.integrations import youtube_cookies
 
+    # The pressed button disappears from the keyboard of the message that
+    # carried it: the same format cannot be requested twice from that card.
+    await _drop_button(context, message, query, youtube, kind, value)
     if not await _ensure_runtime(context, status):
         return
     await _ensure_ytdlp(context, status)
@@ -899,11 +1069,25 @@ async def _yt_callback_body(update, context, query, kind: str, video_id: str, va
                 youtube_cookies.read_for_use, Path(stored_cookies)
             )
         cookie_arg = str(temp_cookies) if temp_cookies else None
+        live = _LiveStatus(context, status)
+        started = time.monotonic()
+        timeout_tick = asyncio.create_task(_tick_status(live, started, label))
+
+        def on_progress(sample) -> None:
+            live.update(
+                youtube.render_download_status(
+                    label, sample, title=sample.title or title_hint[0],
+                    elapsed=time.monotonic() - started,
+                )
+            )
+
+        title_hint = [""]
         try:
             if kind == "audio":
                 download = await asyncio.to_thread(
                     youtube.download_sync, url, out_dir=out_dir,
                     audio_only=True, audio_format=value, cookies=cookie_arg,
+                    on_progress=on_progress,
                 )
             else:
                 try:
@@ -912,23 +1096,22 @@ async def _yt_callback_body(update, context, query, kind: str, video_id: str, va
                     height = youtube.DEFAULT_MAX_HEIGHT
                 download = await asyncio.to_thread(
                     youtube.download_sync, url, out_dir=out_dir, max_height=height,
-                    cookies=cookie_arg,
+                    cookies=cookie_arg, on_progress=on_progress,
                 )
             if not download.ok or download.path is None:
                 tb = youtube.LAST_FAILURE_TRACEBACK
                 text = f"❌ Gagal mengunduh {label}: {download.error or 'unknown'}"
                 if tb:
                     text += f"\n\n```\n{tb[-1200:].strip()}\n```"
-                await context.bot.edit_message_text(
-                    chat_id=status.chat.id, message_id=status.message_id,
-                    text=text,
-                )
+                await live.flush(text)
                 return
+            title_hint[0] = download.title or ""
             thumbnail = await asyncio.to_thread(
                 youtube.thumbnail_sync, url, out_dir, video_id=video_id,
                 cookies=cookie_arg,
             )
         finally:
+            timeout_tick.cancel()
             if temp_cookies is not None:
                 temp_cookies.unlink(missing_ok=True)
         caption = youtube.build_caption(
@@ -942,19 +1125,69 @@ async def _yt_callback_body(update, context, query, kind: str, video_id: str, va
             audio_format=value,
             height=None if kind == "audio" else int(value),
         )
+        # The keyboard on the new media message must not offer the button that
+        # was just used either.
         markup = youtube.build_keyboard(
             video_id, download.webpage_url or url,
             getattr(getattr(query, "from_user", None), "id", None),
+            exclude=f"{kind}|{value}",
+        )
+        upload_started = time.monotonic()
+        await live.flush(
+            youtube.render_upload_status(label, 0, download.filesize, title=download.title)
         )
         await _send_youtube_media(
             context, message, download.path, caption, markup, thumbnail,
             duration=download.duration, audio=kind == "audio",
             title=download.title, performer=download.channel,
+            tracker=live, label=label,
+        )
+        logger.info(
+            "/cyt button ok kind=%s value=%s size=%s upload=%.1fs",
+            kind, value, download.filesize, time.monotonic() - upload_started,
         )
     try:
         await context.bot.delete_message(chat_id=status.chat.id, message_id=status.message_id)
     except Exception:
         pass
+
+
+async def _drop_button(context, message, query, youtube, kind: str, value: str) -> None:
+    """Remove the pressed ``kind|value`` button from the source message.
+
+    Telegram has no "remove this button" call: the keyboard is rebuilt from
+    ``callback_data`` left on the message and set again with
+    ``edit_message_reply_markup``. Failures are ignored (message deleted,
+    no permission, already edited).
+    """
+    try:
+        markup = getattr(message, "reply_markup", None)
+        rows = getattr(markup, "inline_keyboard", None) if markup is not None else None
+        if not rows:
+            return
+        exclude = f"{kind}|{value}"
+        new_rows = []
+        for row in rows:
+            new_row = []
+            for button in row:
+                data = getattr(button, "callback_data", None) or ""
+                parts = data.split("|")
+                if (
+                    len(parts) >= 4 and parts[0] == "yt"
+                    and f"{parts[1]}|{parts[3]}" == exclude
+                ):
+                    continue
+                new_row.append(button)
+            if new_row:
+                new_rows.append(new_row)
+        from telegram import InlineKeyboardMarkup
+
+        await context.bot.edit_message_reply_markup(
+            chat_id=message.chat.id, message_id=message.message_id,
+            reply_markup=InlineKeyboardMarkup(new_rows) if new_rows else None,
+        )
+    except Exception as exc:
+        logger.debug("drop button failed: %s", exc)
 
 
 async def usmedia(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

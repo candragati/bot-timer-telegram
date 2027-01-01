@@ -181,7 +181,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (469 tests)
+└── tests/                             offline unittest suite (480 tests)
 ```
 
 ### Layers and dependency rule
@@ -466,7 +466,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **469 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **480 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -599,7 +599,24 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   ``asyncio.Lock``; a second tap while one download runs is answered
   "Masih mengunduh, tunggu selesai..." and dropped (the lock is removed after
   the run so the dict stays bounded). ``/cyt`` itself is locked per
-  ``(chat, user, url)``. The failure hint ends
+  ``(chat, user, url)``.
+- **Live progress** (`youtube.py` + `legacy.py`): the binary path adds
+  ``--newline --progress --progress-template "download:__TB__ status|downloaded|
+  total|total_estimate|speed|eta|title"`` (``--no-progress`` was removed from the
+  shared args, it cancelled the template) and :func:`_run_binary` reads stdout
+  line by line (``Popen``, not ``subprocess.run``) so samples stream while the
+  file downloads. The Python path uses ``progress_hooks``. ``_LiveStatus``
+  coalesces samples into one Telegram edit per 1.5 s and schedules the edit
+  thread-safely on the bot loop (progress hooks run in the ``to_thread``
+  worker). ``render_download_status`` shows a 10-cell bar, percent, size,
+  speed (``format_speed``) and ``ETA`` (``format_eta``); a 5 s ``_tick_status``
+  keeps an elapsed line moving while a slow phase has no samples. Upload shows
+  ``render_upload_status`` via an ``_UploadTracker`` that wraps the file handle
+  passed to ``InputFile(read_file_handle=False)`` and counts the bytes httpx
+  reads. Pressing a format button removes that button from the source message
+  (``edit_message_reply_markup`` rebuilt without it, ``_drop_button``) and
+  ``build_keyboard(exclude="audio|mp3")`` omits it from the keyboard of the
+  newly sent media too. The failure hint ends
   with a `🔧` diagnostic line naming the chosen runtime and any rejected ones
   (`ditolak: node 18.19.0 @ /path (butuh >= 22.0.0)`). The lookup resolves
   against the package `BASE_DIR`, not the process cwd (PM2 starts the bot from

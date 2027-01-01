@@ -20,6 +20,8 @@ import logging
 import os
 import shutil
 import subprocess
+import threading
+import time
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
@@ -979,7 +981,9 @@ def _binary_common_args(cookies: str | None, runtime: dict | None = None) -> lis
     # as a WARNING; suppressing warnings left only the generic "Requested
     # format is not available" and made every failure look identical.
     args: list[str] = [
-        "--no-progress",
+        # NOTE: no --no-progress here. The download path passes --progress +
+        # a --progress-template to stream samples; --no-progress would cancel
+        # it and every status message stayed frozen until the file finished.
         "--no-playlist",
         "--socket-timeout",
         "30",
@@ -1013,24 +1017,123 @@ def _looks_like_runtime_failure(message: str) -> bool:
     return any(marker in lowered for marker in CHALLENGE_ERROR_MARKERS)
 
 
-def _run_binary(args: list[str], timeout: float = 900.0) -> tuple[bool, str, str]:
-    """Run the standalone binary; returns (ok, stdout, stderr)."""
+#: Prefix used by the ``--progress-template`` lines in :func:`_run_binary`.
+PROGRESS_PREFIX = "__TB__"
+#: Prefix of the ``--print`` line with the title/metadata.
+META_PREFIX = "__TBMETA__"
+#: Prefix of the ``after_move`` ``--print`` line (final file path).
+DONE_PREFIX = "__TBDONE__"
+
+#: The progress template: every field we need for the live status message.
+PROGRESS_TEMPLATE = (
+    f"download:{PROGRESS_PREFIX} "
+    "%(progress.status)s|%(progress.downloaded_bytes)s|"
+    "%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|"
+    "%(progress.speed)s|%(progress.eta)s|%(info.title)s"
+)
+
+
+@dataclass
+class Progress:
+    """One yt-dlp progress sample, parsed from a ``__TB__`` line."""
+
+    status: str = ""
+    downloaded: int = 0
+    total: int = 0
+    speed: float = 0.0
+    eta: int | None = None
+    title: str = ""
+
+    @property
+    def fraction(self) -> float:
+        if self.total <= 0:
+            return 0.0
+        return max(0.0, min(1.0, self.downloaded / self.total))
+
+
+def parse_progress(line: str) -> Progress | None:
+    """Decode ``__TB__ downloading|1024|3706724|NA|512000|6`` → :class:`Progress`.
+
+    yt-dlp prints ``NA`` for a value it does not know yet (speed/eta before
+    the first sample, total before the Content-Length is parsed).
+    """
+    if not line.startswith(PROGRESS_PREFIX):
+        return None
+    parts = line[len(PROGRESS_PREFIX):].strip().split("|")
+    if len(parts) < 6:
+        return None
+
+    def number(value: str) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return 0.0
+
+    total = int(number(parts[2])) or int(number(parts[3]))
+    eta = number(parts[5])
+    return Progress(
+        status=parts[0],
+        downloaded=int(number(parts[1])),
+        total=total,
+        speed=number(parts[4]),
+        eta=int(eta) if eta > 0 else None,
+        title=(parts[6].strip() if len(parts) > 6 else ""),
+    )
+
+
+def _run_binary(
+    args: list[str], timeout: float = 900.0, on_progress=None
+) -> tuple[bool, str, str]:
+    """Run the standalone binary; returns (ok, stdout, stderr).
+
+    ``on_progress`` is called with a :class:`Progress` sample for each
+    ``download:__TB__`` line. Output is read line by line so the caller can
+    edit a Telegram status while the download runs (``subprocess.run`` would
+    buffer everything until exit — the reason the status looked frozen).
+    """
     binary = ytdlp_binary()
     if not binary:
         return False, "", "yt-dlp binary tidak tersedia"
+    stdout_lines: list[str] = []
+    stderr_lines: list[str] = []
     try:
-        completed = subprocess.run(  # noqa: S603 - argv list, no shell
-            [binary, *args], capture_output=True, text=True, timeout=timeout,
+        process = subprocess.Popen(  # noqa: S603 - argv list, no shell
+            [binary, *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
             env=child_env(),
         )
-    except subprocess.TimeoutExpired:
-        return False, "", "yt-dlp time-out"
     except Exception as exc:
         return False, "", str(exc)
-    return completed.returncode == 0, completed.stdout or "", completed.stderr or ""
+    if process.stdout is None or process.stderr is None:  # pragma: no cover
+        return False, "", "yt-dlp tidak bisa dijalankan"
+    stderr_thread = threading.Thread(
+        target=lambda: stderr_lines.extend(process.stderr), daemon=True
+    )
+    stderr_thread.start()
+    deadline = time.monotonic() + timeout
+    try:
+        for line in process.stdout:
+            stdout_lines.append(line)
+            if on_progress is not None and line.startswith(PROGRESS_PREFIX):
+                sample = parse_progress(line)
+                if sample is not None:
+                    on_progress(sample)
+            if time.monotonic() > deadline:
+                process.kill()
+                return False, "".join(stdout_lines), "yt-dlp time-out"
+    finally:
+        try:
+            process.wait(timeout=10)
+        except Exception:  # pragma: no cover
+            process.kill()
+        stderr_thread.join(timeout=5)
+    return process.returncode == 0, "".join(stdout_lines), "".join(stderr_lines)
 
 
-def _binary_info(args: list[str]) -> tuple[dict | None, str]:
+def _binary_info(args: list[str], on_progress=None) -> tuple[dict | None, str]:
     """Run the binary with ``--print-json`` and parse the last JSON line.
 
     The returned error keeps the **whole** stderr (tail) instead of only the
@@ -1041,7 +1144,7 @@ def _binary_info(args: list[str]) -> tuple[dict | None, str]:
     """
     import json
 
-    ok, stdout, stderr = _run_binary(args)
+    ok, stdout, stderr = _run_binary(args, on_progress=on_progress)
     lines = [line for line in stdout.splitlines() if line.strip().startswith("{")]
     if not lines:
         detail = stderr.strip()
@@ -1058,7 +1161,7 @@ def _binary_info(args: list[str]) -> tuple[dict | None, str]:
     return info, ""
 
 
-def _binary_attempts(build_args, url: str) -> tuple[dict | None, str]:
+def _binary_attempts(build_args, url: str, on_progress=None) -> tuple[dict | None, str]:
     """Try the preferred runtime, then the remaining ones on challenge errors.
 
     ``build_args(runtime)`` returns the full argv for a runtime choice. A
@@ -1069,11 +1172,11 @@ def _binary_attempts(build_args, url: str) -> tuple[dict | None, str]:
     """
     choices = _runtime_choices()
     if not choices:
-        info, error = _binary_info(build_args(None))
+        info, error = _binary_info(build_args(None), on_progress=on_progress)
         return info, error
     last_error = ""
     for index, runtime in enumerate(choices):
-        info, error = _binary_info(build_args(runtime))
+        info, error = _binary_info(build_args(runtime), on_progress=on_progress)
         if info is not None:
             if index and _looks_like_runtime_failure(last_error):
                 logger.info("yt-dlp binary recovered with runtime %s", list(runtime))
@@ -1177,8 +1280,12 @@ def download_binary(
     cookies: str | None = None,
     audio_only: bool = False,
     audio_format: str = "mp3",
+    on_progress=None,
 ) -> Download:
-    """Download via the standalone binary; returns a :class:`Download`."""
+    """Download via the standalone binary; returns a :class:`Download`.
+
+    ``on_progress`` receives :class:`Progress` samples while the file streams.
+    """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     codec = AUDIO_FORMATS.get(audio_format, audio_format)
@@ -1187,6 +1294,10 @@ def download_binary(
         args = [
             "--no-simulate",
             "--print-json",
+            "--newline",
+            "--progress",
+            "--progress-template",
+            PROGRESS_TEMPLATE,
             "-o",
             str(out_dir / "%(title).120s [%(id)s].%(ext)s"),
             "--restrict-filenames",
@@ -1201,7 +1312,7 @@ def download_binary(
         args.append(url)
         return args
 
-    info, error = _binary_attempts(build_args, url)
+    info, error = _binary_attempts(build_args, url, on_progress=on_progress)
     if info is None:
         return Download(path=None, error=hint_error(error))
     downloaded = info.get("_filename") or info.get("filename") or ""
@@ -1342,8 +1453,12 @@ def download_sync(
     cookies: str | None = None,
     audio_only: bool = False,
     audio_format: str = "mp3",
+    on_progress=None,
 ) -> Download:
-    """Download ``url`` with yt-dlp; returns a :class:`Download` (never raises)."""
+    """Download ``url`` with yt-dlp; returns a :class:`Download` (never raises).
+
+    ``on_progress`` gets a :class:`Progress` sample per progress hook call.
+    """
     globals()["LAST_FAILURE_TRACEBACK"] = ""
     if use_binary():
         try:
@@ -1355,6 +1470,7 @@ def download_sync(
                 cookies=cookies,
                 audio_only=audio_only,
                 audio_format=audio_format,
+                on_progress=on_progress,
             )
         except Exception as exc:  # pragma: no cover - binary failure
             globals()["LAST_FAILURE_TRACEBACK"] = traceback.format_exc()
@@ -1384,6 +1500,23 @@ def download_sync(
         options["merge_output_format"] = "mp4"
     if cookies:
         options["cookiefile"] = cookies
+    if on_progress is not None:
+        def _hook(status: dict) -> None:
+            total = status.get("total_bytes") or status.get("total_bytes_estimate") or 0
+            sample = Progress(
+                status=str(status.get("status") or ""),
+                downloaded=int(status.get("downloaded_bytes") or 0),
+                total=int(total),
+                speed=float(status.get("speed") or 0.0),
+                eta=int(status["eta"]) if status.get("eta") else None,
+                title=str((status.get("info_dict") or {}).get("title") or ""),
+            )
+            try:
+                on_progress(sample)
+            except Exception:  # pragma: no cover - hook must never abort yt-dlp
+                logger.debug("progress hook failed", exc_info=True)
+
+        options["progress_hooks"] = [_hook]
     try:
         with YoutubeDL(options) as ydl:
             info = ydl.extract_info(url, download=True)
@@ -1682,6 +1815,98 @@ def format_views(count: object) -> str:
     return str(value)
 
 
+def format_speed(bytes_per_second: object) -> str:
+    """``512000`` -> ``500 KB/s``; ``N/A`` when unknown."""
+    try:
+        value = float(bytes_per_second or 0)
+    except (TypeError, ValueError):
+        return "N/A"
+    if value <= 0:
+        return "N/A"
+    if value >= 1024 * 1024:
+        return f"{value / 1024 / 1024:.1f} MB/s"
+    if value >= 1024:
+        return f"{value / 1024:.0f} KB/s"
+    return f"{value:.0f} B/s"
+
+
+def format_eta(seconds: object) -> str:
+    """Compact remaining time: ``7`` -> ``7 dtk``, ``65`` -> ``1m05s``, ``3600`` -> ``1j00m``."""
+    try:
+        total = int(seconds or 0)
+    except (TypeError, ValueError):
+        return "N/A"
+    if total <= 0:
+        return "N/A"
+    if total < 60:
+        return f"{total} dtk"
+    minutes, secs = divmod(total, 60)
+    if minutes < 60:
+        return f"{minutes}m{secs:02d}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}j{minutes:02d}m"
+
+
+def render_download_status(
+    label: str,
+    progress: "Progress | None",
+    *,
+    title: str = "",
+    elapsed: float | None = None,
+) -> str:
+    """Status text for the live-edited message: percent, speed, ETA, size."""
+    header = f"⏳ Mengunduh {label}..."
+    if title:
+        header = f"⏳ Mengunduh {label}\n🎬 {title[:90]}"
+    if progress is None or (progress.total <= 0 and progress.downloaded <= 0):
+        if elapsed is not None:
+            return f"{header}\n⏱ {elapsed:.0f} dtk berjalan..."
+        return header
+    percent = progress.fraction * 100
+    bar_filled = int(progress.fraction * 10)
+    bar = "█" * bar_filled + "░" * (10 - bar_filled)
+    lines = [header, f"{bar} {percent:.1f}%"]
+    if progress.total > 0:
+        lines.append(
+            f"📦 {format_size(progress.downloaded)} / {format_size(progress.total)}"
+        )
+    else:
+        lines.append(f"📦 {format_size(progress.downloaded)}")
+    speed = format_speed(progress.speed)
+    eta = format_eta(progress.eta)
+    if speed != "N/A":
+        lines.append(f"⚡ {speed}")
+    if eta != "N/A":
+        lines.append(f"⏳ ETA {eta}")
+    if elapsed is not None:
+        lines.append(f"⏱ {elapsed:.0f} dtk")
+    return "\n".join(lines)
+
+
+def render_upload_status(
+    label: str, sent: int, total: int, *, elapsed: float | None = None,
+    title: str = "",
+) -> str:
+    """Status text while Telegram uploads the finished file."""
+    header = f"📤 Mengunggah {label}"
+    if title:
+        header += f"\n🎬 {title[:90]}"
+    if total <= 0:
+        lines = [header, f"📦 {format_size(sent) if sent > 0 else '0 B'}"]
+    else:
+        fraction = max(0.0, min(1.0, sent / total))
+        filled = int(fraction * 10)
+        bar = "█" * filled + "░" * (10 - filled)
+        lines = [
+            header,
+            f"{bar} {fraction * 100:.1f}%",
+            f"📦 {format_size(sent) if sent > 0 else '0 B'} / {format_size(total)}",
+        ]
+    if elapsed:
+        lines.append(f"⏱ {elapsed:.0f} dtk")
+    return "\n".join(lines)
+
+
 def format_size(size: object) -> str:
     """``365568`` -> ``357 KB``."""
     if not isinstance(size, (int, float)) or size <= 0:
@@ -1737,8 +1962,19 @@ def build_caption(
     return caption
 
 
-def build_keyboard(video_id: str, url: str, user_id: int | None = None) -> dict:
-    """Inline keyboard: audio formats, video resolutions, YouTube link."""
+def build_keyboard(
+    video_id: str,
+    url: str,
+    user_id: int | None = None,
+    *,
+    exclude: str | None = None,
+) -> dict:
+    """Inline keyboard: audio formats, video resolutions, YouTube link.
+
+    ``exclude`` is the ``kind|value`` of the button already used (``audio|mp3``):
+    that button is left out so the same format cannot be requested twice from
+    the keyboard attached to the finished media.
+    """
     uid = str(user_id or "")
     suffix = f"|{uid}" if uid else ""
 
@@ -1746,6 +1982,7 @@ def build_keyboard(video_id: str, url: str, user_id: int | None = None) -> dict:
         return [
             {"text": label, "callback_data": f"yt|{kind}|{video_id}|{value}{suffix}"}
             for label, kind, value in items
+            if exclude is None or f"{kind}|{value}" != exclude
         ]
 
     audio = [
@@ -1765,7 +2002,7 @@ def build_keyboard(video_id: str, url: str, user_id: int | None = None) -> dict:
         row([("📺 720p", "video", "720"), ("📺 1080p", "video", "1080")]),
         [{"text": "▶️ Watch on YouTube", "url": url}],
     ]
-    return {"inline_keyboard": rows}
+    return {"inline_keyboard": [r for r in rows if r]}
 
 
 def parse_callback(data: str) -> tuple[str, str, str, str] | None:
