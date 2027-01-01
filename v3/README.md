@@ -181,7 +181,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (480 tests)
+└── tests/                             offline unittest suite (487 tests)
 ```
 
 ### Layers and dependency rule
@@ -466,7 +466,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **480 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **487 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -613,7 +613,21 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   keeps an elapsed line moving while a slow phase has no samples. Upload shows
   ``render_upload_status`` via an ``_UploadTracker`` that wraps the file handle
   passed to ``InputFile(read_file_handle=False)`` and counts the bytes httpx
-  reads. Pressing a format button removes that button from the source message
+  reads.
+- **Phase + speed**: `_run_binary` also parses yt-dlp's phase lines
+  (`Solving JS challenges`, `Sleeping 5.00 seconds as required by the site`,
+  `Destination:`, `ExtractAudio`) and emits `stage:*` progress so the status
+  moves during the 3-9 s before the first byte (helpful because YouTube forces
+  a 5 s preroll wait on a cold URL; a second run of the same URL skips it).
+  `--concurrent-fragments $(worker_count())` adds parallel workers tuned to the
+  VPS (`YTDLP_WORKERS`, default min(cpu,8), half under 2 GiB RAM); a watchdog
+  kills a download with no output for `YTDLP_STALL` seconds (default 120) and
+  `YTDLP_TIMEOUT` caps the whole run (default 600).
+- **Fast thumbnail**: `thumbnail_sync(video_id=...)` fetches
+  `i.ytimg.com/vi/<id>/{maxres,hq,mq}default.jpg` directly (0.06 s, no yt-dlp
+  extraction, no cookies/JS runtime) and only falls back to the extractor URL
+  when those fail; every thumbnail is scaled to <= 320 px.
+  Pressing a format button removes that button from the source message
   (``edit_message_reply_markup`` rebuilt without it, ``_drop_button``) and
   ``build_keyboard(exclude="audio|mp3")`` omits it from the keyboard of the
   newly sent media too. The failure hint ends

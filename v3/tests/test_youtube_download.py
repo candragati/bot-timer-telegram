@@ -1044,6 +1044,83 @@ class TracebackReportingTests(unittest.TestCase):
         self.assertIn("deno", youtube.LAST_INSTALL_TRACEBACK)
 
 
+class ThumbnailFastPathTests(unittest.TestCase):
+    """Static i.ytimg.com JPEGs avoid a 3.5 s extraction; 320 px limit kept."""
+
+    def test_candidates_order_prefers_maxres_then_hq(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        urls = youtube.thumbnail_candidates("abc123")
+        self.assertIn("maxresdefault", urls[0])
+        self.assertIn("hqdefault", urls[1])
+        self.assertIn("abc123", urls[0])
+        self.assertEqual(youtube.thumbnail_candidates(""), [])
+
+    def test_static_thumbnail_is_fetched_without_ytdlp(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        calls: list[str] = []
+
+        class Response:
+            def __init__(self, url):
+                self.url = url
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b"\xff\xd8" + b"x" * 100
+
+        def fake_urlopen(request, timeout=0):
+            calls.append(request.full_url)
+            if "maxresdefault" in request.full_url:
+                raise OSError("404")
+            return Response(request.full_url)
+
+        with TemporaryDirectory() as tmp, patch(
+            "urllib.request.urlopen", side_effect=fake_urlopen
+        ), patch.object(
+            youtube, "_store_thumbnail", return_value=Path(tmp) / "thumb_abc.jpg"
+        ) as store:
+            result = youtube.thumbnail_sync("https://youtu.be/abc", Path(tmp), video_id="abc")
+        self.assertIsNotNone(result)
+        self.assertEqual(len(calls), 2)  # maxres 404 then hqdefault
+        self.assertTrue(calls[0].endswith("maxresdefault.jpg"))
+        self.assertTrue(calls[1].endswith("hqdefault.jpg"))
+        store.assert_called_once()
+
+    def test_download_timeout_and_stall_env(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.dict("os.environ", {"YTDLP_TIMEOUT": "45", "YTDLP_STALL": "20"}):
+            self.assertEqual(youtube.download_timeout(), 45.0)
+            self.assertEqual(youtube.stall_timeout(), 20.0)
+        with patch.dict("os.environ", {"YTDLP_TIMEOUT": "", "YTDLP_STALL": ""}):
+            self.assertEqual(youtube.download_timeout(), 600.0)
+            self.assertEqual(youtube.stall_timeout(), 120.0)
+
+    def test_run_binary_returns_stalled_when_no_output(self) -> None:
+        import subprocess as _sp
+
+        from timerbot.infrastructure.integrations import youtube
+
+        process = _sp.Popen(
+            ["sh", "-c", "sleep 30"], stdout=_sp.PIPE, stderr=_sp.PIPE, text=True
+        )
+        try:
+            with patch.object(youtube, "ytdlp_binary", return_value="/bin/true"), patch(
+                "subprocess.Popen", return_value=process
+            ):
+                ok, _out, err = youtube._run_binary(["x"], timeout=60, stall_timeout=1)
+            self.assertFalse(ok)
+            self.assertIn("stalled", err)
+        finally:
+            process.kill()
+
+
 class ProgressTests(unittest.TestCase):
     """Progress parsing and the live status text (speed, ETA, percent)."""
 
@@ -1104,6 +1181,45 @@ class ProgressTests(unittest.TestCase):
         self.assertIn("Mengunggah video", text)
         self.assertIn("50.0%", text)
         self.assertIn("512 KB", text)
+
+    def test_render_download_status_shows_the_current_phase(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        for stage, expected in (
+            ("challenge", "challenge YouTube"),
+            ("preroll", "jeda YouTube"),
+            ("download", "Menyiapkan unduhan"),
+            ("convert", "ffmpeg"),
+        ):
+            text = youtube.render_download_status(
+                "video", youtube.Progress(status=f"stage:{stage}"), elapsed=3
+            )
+            self.assertIn(expected, text)
+            self.assertIn("3 dtk", text)
+
+    def test_worker_count_respects_override_and_cpu(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.dict("os.environ", {"YTDLP_WORKERS": "3"}):
+            self.assertEqual(youtube.worker_count(), 3)
+        with patch.dict("os.environ", {"YTDLP_WORKERS": "99"}):
+            self.assertEqual(youtube.worker_count(), 16)
+        with patch.dict("os.environ", {"YTDLP_WORKERS": ""}), patch(
+            "os.cpu_count", return_value=2
+        ):
+            self.assertEqual(youtube.worker_count(), 2)
+        with patch.dict("os.environ", {"YTDLP_WORKERS": ""}), patch(
+            "os.cpu_count", return_value=32
+        ):
+            self.assertLessEqual(youtube.worker_count(), youtube.MAX_WORKERS)
+
+    def test_worker_count_caps_on_small_memory(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.dict("os.environ", {"YTDLP_WORKERS": ""}), patch(
+            "os.cpu_count", return_value=8
+        ), patch("builtins.open", side_effect=OSError("no /proc")):
+            self.assertEqual(youtube.worker_count(), 8)
 
     def test_format_eta_compact_units(self) -> None:
         from timerbot.infrastructure.integrations import youtube

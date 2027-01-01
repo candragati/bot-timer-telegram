@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import os
+import queue
 import shutil
 import subprocess
 import threading
@@ -989,6 +990,10 @@ def _binary_common_args(cookies: str | None, runtime: dict | None = None) -> lis
         "30",
         "--retries",
         "3",
+        "--fragment-retries",
+        "5",
+        "--concurrent-fragments",
+        str(worker_count()),
     ]
     location = ffmpeg_location()
     if location:
@@ -1081,8 +1086,27 @@ def parse_progress(line: str) -> Progress | None:
     )
 
 
+def download_timeout() -> float:
+    """Hard limit for one yt-dlp download (``YTDLP_TIMEOUT`` seconds, 600 default)."""
+    value = os.environ.get("YTDLP_TIMEOUT", "").strip()
+    try:
+        return max(30.0, float(value)) if value else 600.0
+    except ValueError:
+        return 600.0
+
+
+def stall_timeout() -> float:
+    """Seconds of no output before a download is treated as stuck (``YTDLP_STALL``)."""
+    value = os.environ.get("YTDLP_STALL", "").strip()
+    try:
+        return max(15.0, float(value)) if value else 120.0
+    except ValueError:
+        return 120.0
+
+
 def _run_binary(
-    args: list[str], timeout: float = 900.0, on_progress=None
+    args: list[str], timeout: float | None = None, on_progress=None,
+    stall_timeout: float | None = None,
 ) -> tuple[bool, str, str]:
     """Run the standalone binary; returns (ok, stdout, stderr).
 
@@ -1094,6 +1118,10 @@ def _run_binary(
     binary = ytdlp_binary()
     if not binary:
         return False, "", "yt-dlp binary tidak tersedia"
+    if timeout is None:
+        timeout = download_timeout()
+    if stall_timeout is None:
+        stall_timeout = globals()["stall_timeout"]()
     stdout_lines: list[str] = []
     stderr_lines: list[str] = []
     try:
@@ -1109,18 +1137,91 @@ def _run_binary(
         return False, "", str(exc)
     if process.stdout is None or process.stderr is None:  # pragma: no cover
         return False, "", "yt-dlp tidak bisa dijalankan"
-    stderr_thread = threading.Thread(
-        target=lambda: stderr_lines.extend(process.stderr), daemon=True
-    )
+    # yt-dlp writes its phase messages ([youtube] Solving JS challenges,
+    # [download] Sleeping 5.00 seconds as required by the site, [ExtractAudio])
+    # to stderr. Reading them lets the Telegram status show what is happening
+    # during the 3-10 s before the first byte of the file arrives — otherwise
+    # the status only had an elapsed counter and looked stuck.
+    phase = {"stage": ""}
+
+    def report_stage(line: str) -> None:
+        """Turn a yt-dlp phase message into a ``stage:`` progress event."""
+        if on_progress is None:
+            return
+        text = line.strip()
+        if "Solving JS challenges" in text:
+            new_stage = "challenge"
+        elif "Sleeping " in text and "as required by the site" in text:
+            new_stage = "preroll"
+        elif "Downloading format" in text or "Destination:" in text:
+            new_stage = "download"
+        elif "ExtractAudio" in text:
+            new_stage = "convert"
+        else:
+            return
+        if new_stage == phase["stage"]:
+            return
+        phase["stage"] = new_stage
+        try:
+            on_progress(Progress(status=f"stage:{new_stage}"))
+        except Exception:
+            pass
+
+    def read_stderr() -> None:
+        try:
+            for line in process.stderr:
+                stderr_lines.append(line)
+                report_stage(line)
+        except Exception:  # pragma: no cover - stream closed
+            pass
+
+    stderr_thread = threading.Thread(target=read_stderr, daemon=True)
     stderr_thread.start()
+    # stdout is consumed by a reader thread into a queue: a plain
+    # ``for line in process.stdout`` blocks in readline() when yt-dlp hangs
+    # with no output (on the server: 155 s of silence), and a stall check
+    # inside that loop can never run. With a queue the main loop can time out
+    # and kill the child.
+    lines: "queue.Queue[str | None]" = queue.Queue()
+
+    def read_stdout() -> None:
+        try:
+            for line in process.stdout:
+                lines.put(line)
+        except Exception:  # pragma: no cover - stream closed
+            pass
+        finally:
+            lines.put(None)
+
+    stdout_thread = threading.Thread(target=read_stdout, daemon=True)
+    stdout_thread.start()
     deadline = time.monotonic() + timeout
+    last_activity = time.monotonic()
+    stalled = False
     try:
-        for line in process.stdout:
-            stdout_lines.append(line)
-            if on_progress is not None and line.startswith(PROGRESS_PREFIX):
-                sample = parse_progress(line)
+        while True:
+            try:
+                item = lines.get(timeout=0.5)
+            except queue.Empty:
+                if time.monotonic() > deadline:
+                    process.kill()
+                    return False, "".join(stdout_lines), "yt-dlp time-out"
+                if stall_timeout and time.monotonic() - last_activity > stall_timeout:
+                    stalled = True
+                    process.kill()
+                    break
+                continue
+            if item is None:
+                break
+            last_activity = time.monotonic()
+            stdout_lines.append(item)
+            if on_progress is not None and item.startswith(PROGRESS_PREFIX):
+                sample = parse_progress(item)
                 if sample is not None:
                     on_progress(sample)
+            else:
+                # Phase messages land on stdout with --newline as well.
+                report_stage(item)
             if time.monotonic() > deadline:
                 process.kill()
                 return False, "".join(stdout_lines), "yt-dlp time-out"
@@ -1130,6 +1231,12 @@ def _run_binary(
         except Exception:  # pragma: no cover
             process.kill()
         stderr_thread.join(timeout=5)
+    if stalled:
+        return (
+            False,
+            "".join(stdout_lines),
+            f"yt-dlp tidak ada kemajuan selama {stall_timeout:.0f} dtk (stalled)",
+        )
     return process.returncode == 0, "".join(stdout_lines), "".join(stderr_lines)
 
 
@@ -1485,6 +1592,9 @@ def download_sync(
     out_dir.mkdir(parents=True, exist_ok=True)
     options = _base_options(out_dir)
     options["max_filesize"] = max_filesize
+    options["concurrent_fragment_downloads"] = worker_count()
+    options["retries"] = 3
+    options["fragment_retries"] = 5
     codec = AUDIO_FORMATS.get(audio_format, audio_format)
     if audio_only:
         options["format"] = "bestaudio/best"
@@ -1663,9 +1773,58 @@ def hint_error(message: str) -> str:
     return message
 
 
+#: How many parallel download fragments yt-dlp is allowed to fetch. DASH /
+#: merged formats are split into fragments; a few connections saturate a small
+#: VPS link without overloading it. ``YTDLP_WORKERS`` overrides the auto value.
+#: Auto: one worker per CPU up to 8, capped at 4 when RAM is below 2 GB.
+MAX_WORKERS = 8
+
+
+def worker_count() -> int:
+    """Parallel yt-dlp download workers tuned to this machine.
+
+    ``YTDLP_WORKERS`` (1-16) wins. Otherwise: ``min(cpu_count, 8)``, halved
+    when available RAM is under 2 GiB so a small VPS does not thrash.
+    """
+    override = os.environ.get("YTDLP_WORKERS", "").strip()
+    if override.isdigit():
+        return max(1, min(16, int(override)))
+    try:
+        cpu = os.cpu_count() or 2
+    except Exception:  # pragma: no cover - defensive
+        cpu = 2
+    workers = max(2, min(MAX_WORKERS, cpu))
+    try:
+        mem_kb = 0
+        with open("/proc/meminfo", encoding="ascii") as handle:
+            for line in handle:
+                if line.startswith("MemAvailable:"):
+                    mem_kb = int(line.split()[1])
+                    break
+        if mem_kb and mem_kb < 2 * 1024 * 1024:
+            workers = min(workers, 4)
+    except Exception:  # pragma: no cover - non-Linux
+        pass
+    return max(1, workers)
+
+
 #: Telegram Bot API thumbnail limit: JPEG/PNG at most 320 px on the longest
 #: side (and <= 200 KB). Larger thumbnails are dropped for videos.
 _THUMB_MAX = 320
+
+
+#: Direct thumbnail URLs for a video id (no extraction needed). Tried in
+#: order: the 480x360 hqdefault exists for every public video; maxresdefault
+#: is nicer but absent for uploads without a HD master.
+def thumbnail_candidates(video_id: str) -> list[str]:
+    """Known static thumbnail URLs for ``video_id``, best first."""
+    if not video_id:
+        return []
+    return [
+        f"https://i.ytimg.com/vi/{video_id}/maxresdefault.jpg",
+        f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+        f"https://i.ytimg.com/vi/{video_id}/mqdefault.jpg",
+    ]
 
 
 def thumbnail_sync(url: str, out_dir: Path, *, video_id: str = "", cookies: str | None = None) -> Path | None:
@@ -1674,11 +1833,31 @@ def thumbnail_sync(url: str, out_dir: Path, *, video_id: str = "", cookies: str 
     Fetches yt-dlp's selected thumbnail URL (YouTube serves webp by default)
     and converts it to JPEG with ffmpeg, because Telegram only accepts
     JPEG/PNG thumbnails up to 200 KB.
+
+    When ``video_id`` is known, the static ``i.ytimg.com`` JPEGs are tried
+    first: they need no yt-dlp extraction (3.5 s saved every time and no
+    cookies/JS runtime involved), which is what broke the audio thumbnail
+    when the extraction call failed.
     """
     import urllib.request
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    if video_id:
+        for candidate in thumbnail_candidates(video_id):
+            try:
+                request = urllib.request.Request(
+                    candidate, headers={"User-Agent": "Mozilla/5.0 (compatible; timerbot)"}
+                )
+                with urllib.request.urlopen(request, timeout=20) as response:  # noqa: S310
+                    data = response.read()
+            except Exception:
+                continue
+            if not data:
+                continue
+            result = _store_thumbnail(data, out, video_id)
+            if result is not None:
+                return result
     thumb_url = ""
     if use_binary():
         info, _err = _binary_info(
@@ -1711,7 +1890,6 @@ def thumbnail_sync(url: str, out_dir: Path, *, video_id: str = "", cookies: str 
             return None
     if not thumb_url:
         return None
-    stem = f"thumb_{video_id}" if video_id else "thumb"
     try:
         request = urllib.request.Request(
             thumb_url, headers={"User-Agent": "Mozilla/5.0 (compatible; timerbot)"}
@@ -1723,18 +1901,23 @@ def thumbnail_sync(url: str, out_dir: Path, *, video_id: str = "", cookies: str 
         return None
     if not data:
         return None
-    # YouTube returns a 1280x720 JPEG/WebP here; Telegram silently drops a
-    # video thumbnail that is not <= 320 px on the longest side, so always
-    # convert+scale through ffmpeg (even when the source is already JPEG).
+    return _store_thumbnail(data, out, video_id)
+
+
+def _store_thumbnail(data: bytes, out: Path, video_id: str = "") -> Path | None:
+    """Write ``data`` as a <=320 px JPEG (Telegram's thumbnail limit).
+
+    YouTube serves a 1280x720 JPEG/WebP; Telegram silently drops a video
+    thumbnail above 320 px on the longest side, so every thumbnail goes
+    through ffmpeg's scale filter (even a source JPEG).
+    """
+    stem = f"thumb_{video_id}" if video_id else "thumb"
     source = out / (stem + ".webp")
     source.write_bytes(data)
     location = ffmpeg_location()
     if not location:
         return None
     jpg = out / (stem + ".jpg")
-    # Telegram's Bot API rejects/ignores video thumbnails larger than 320 px on
-    # the longest side (a 1280x720 JPEG made send_video drop the thumbnail,
-    # while send_audio still accepted it). Scale down to fit 320x320.
     try:
         subprocess.run(
             [
@@ -1847,6 +2030,15 @@ def format_eta(seconds: object) -> str:
     return f"{hours}j{minutes:02d}m"
 
 
+#: Human text for the yt-dlp phases reported as ``Progress(status="stage:...")``.
+STAGE_TEXT = {
+    "challenge": "Menyelesaikan challenge YouTube...",
+    "preroll": "Menunggu jeda YouTube 5 dtk...",
+    "download": "Menyiapkan unduhan...",
+    "convert": "Mengonversi dengan ffmpeg...",
+}
+
+
 def render_download_status(
     label: str,
     progress: "Progress | None",
@@ -1858,6 +2050,12 @@ def render_download_status(
     header = f"⏳ Mengunduh {label}..."
     if title:
         header = f"⏳ Mengunduh {label}\n🎬 {title[:90]}"
+    if progress is not None and progress.status.startswith("stage:"):
+        stage = progress.status.split(":", 1)[1]
+        lines = [header, f"🔧 {STAGE_TEXT.get(stage, stage)}"]
+        if elapsed is not None:
+            lines.append(f"⏱ {elapsed:.0f} dtk")
+        return "\n".join(lines)
     if progress is None or (progress.total <= 0 and progress.downloaded <= 0):
         if elapsed is not None:
             return f"{header}\n⏱ {elapsed:.0f} dtk berjalan..."
