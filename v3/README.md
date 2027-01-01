@@ -137,7 +137,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (374 tests)
+└── tests/                             offline unittest suite (395 tests)
 ```
 
 ### Layers and dependency rule
@@ -422,7 +422,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **374 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **395 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -473,7 +473,13 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   URL is HEAD-checked first (HTML pages / non-2xx / >64 MB rejected) and
   yt-dlp gets a throwaway temp copy because it rewrites the cookie file. The
   JS challenge needs both a JS runtime (`node`/`deno`) and
-  `remote_components: ["ejs:github"]`, otherwise formats fail.
+  `remote_components: ["ejs:github"]`, otherwise formats fail (the JS runtime
+  is searched on PATH, then nvm/volta/fnm/`~/.hermes/tools`, or set
+  `YTDLP_JS_RUNTIME=node:/path`). Cookies are validated against youtube.com
+  BEFORE the file is written: `LOGGED_IN:true` + `USER_ACCOUNT_NAME` must be
+  present, otherwise the upload is rejected ("Cookies invalid") and the old
+  working file/DB pointer stay untouched; on success the report shows the
+  account name. yt-dlp failures get an actionable hint (cookies / JS runtime).
 * `scripts/web_viewer.py` reads channel id `-1001162202776` by default
   (`MEDIA_CHAT_ID` env overrides) and uses `templates/` relative to the project
   root.

@@ -109,6 +109,69 @@ class DownloadSyncTests(unittest.TestCase):
             self.assertFalse(fake_file.exists())
 
 
+class ErrorHintTests(unittest.TestCase):
+    """yt-dlp failures get an actionable hint instead of the raw extractor text."""
+
+    def test_requested_format_not_available_mentions_cookies(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        message = youtube.hint_error(
+            "ERROR: [youtube] fKRmN7Ro1B0: Requested format is not available. "
+            "Use --list-formats for a list of available formats"
+        )
+        self.assertIn("Requested format is not available", message)  # original kept
+        self.assertIn("💡", message)
+        self.assertIn("--cookies", message)
+        self.assertIn("JS runtime", message)
+
+    def test_sign_in_error_mentions_cookies(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        message = youtube.hint_error(
+            "ERROR: [youtube] x: Sign in to confirm you're not a bot. Use --cookies"
+        )
+        self.assertIn("--cookies", message)
+
+    def test_only_images_error_mentions_js_runtime(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        message = youtube.hint_error("Only images are available for download")
+        self.assertIn("JS runtime", message)
+        self.assertIn("YTDLP_JS_RUNTIME", message)
+
+    def test_unknown_error_is_left_as_is(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        self.assertEqual(youtube.hint_error("boom"), "boom")
+
+    def test_max_filesize_is_translated(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        self.assertEqual(
+            youtube.hint_error("File is larger than max-filesize"), "ukuran file melebihi batas"
+        )
+
+    def test_js_runtime_env_override_wins(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.dict("os.environ", {"YTDLP_JS_RUNTIME": "deno:/opt/deno/bin/deno"}):
+            self.assertEqual(youtube.js_runtime(), {"deno": {"path": "/opt/deno/bin/deno"}})
+
+    def test_runtime_candidates_finds_a_node_binary(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        candidates = youtube._runtime_candidates("node")
+        self.assertTrue(any("node" in path for path in candidates))
+
+    def test_js_runtime_returns_none_when_nothing_installed(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.dict("os.environ", {"YTDLP_JS_RUNTIME": ""}), patch(
+            "timerbot.infrastructure.integrations.youtube.shutil.which", return_value=None
+        ), patch.object(youtube, "_runtime_candidates", return_value=[]):
+            self.assertIsNone(youtube.js_runtime())
+
+
 class CytHandlerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.h = await BotHarness().start()

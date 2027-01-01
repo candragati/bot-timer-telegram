@@ -161,6 +161,28 @@ class LegacyCommandTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(legacy, "_ytdlp_download", side_effect=fake_ytdlp):
             await legacy.cyt(update, context)
         self.assertEqual(calls, [])
+        # the user gets told why nothing happened instead of silence
+        self.assertIn("bukan YouTube", update.effective_message.replies[0])
+
+    async def test_cyt_without_args_returns_usage(self) -> None:
+        update, context = self.invoke("/cyt", [])
+        await legacy.cyt(update, context)
+        self.assertTrue(update.effective_message.replies)
+        text = update.effective_message.replies[0]
+        self.assertIn("/cyt <url youtube>", text)
+        self.assertIn("--cookies", text)
+
+    async def test_cm_without_link_returns_usage(self) -> None:
+        update, context = self.invoke("/cm", [])
+        await legacy.cm(update, context)
+        self.assertIn("/cm <link sosmed>", update.effective_message.replies[0])
+
+    async def test_cm_with_unknown_link_is_reported(self) -> None:
+        update, context = self.invoke(
+            "/cm https://example.com/x", ["https://example.com/x"]
+        )
+        await legacy.cm(update, context)
+        self.assertIn("tidak dikenali", update.effective_message.replies[0])
 
     # --- /usmedia -----------------------------------------------------------
     async def test_usmedia_updates_saved_media(self) -> None:

@@ -47,6 +47,9 @@ async def corstat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if message is None or chat is None:
         return
     provinsi = " ".join(context.args or [])
+    if not provinsi:
+        await message.reply_text("pakai: /corstat <provinsi>")
+        return
     try:
         await runtime.services.corona.send_history_chart(chat.id, provinsi)
     except Exception:

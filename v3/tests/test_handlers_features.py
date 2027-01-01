@@ -185,6 +185,11 @@ class BasicCommandTests(HandlerTestBase):
         await self.call(kawal_corona.corstat, "/corstat jawa barat", ["jawa", "barat"])
         self.assertGreater(len(self.h.bot.calls), before)
 
+    async def test_corstat_without_args_returns_usage(self) -> None:
+        msg = await self.call(kawal_corona.corstat, "/corstat", [])
+        self.assertTrue(msg.replies)
+        self.assertIn("/corstat <provinsi>", msg.replies[0])
+
     async def test_berita_command(self) -> None:
         msg = await self.call(berita.berita, "/berita")
         self.assertTrue(msg.replies)

@@ -200,6 +200,27 @@ def store_path(base_dir: Path) -> Path:
     return (base_dir / "storage" / "youtube_cookies.txt").resolve()
 
 
+def cookies_to_dict(cookies: list[tuple[str, str, str, str, str, str, str]]) -> dict[str, str]:
+    """``{name: value}`` for an in-memory cookie list (validation probes)."""
+    return {name: value for *_rest, name, value in cookies}
+
+
+def write_cookies(
+    cookies: list[tuple[str, str, str, str, str, str, str]], *, base_dir: Path
+) -> CookieResult:
+    """Write already-parsed cookies to the bot's canonical store path.
+
+    Kept separate from parsing/validation so an upload is only committed after
+    the session proved valid: validating before writing means a bad upload
+    cannot destroy the previous working cookie file.
+    """
+    target = store_path(base_dir)
+    old = target if target.exists() else None
+    count = write_netscape(cookies, target)
+    logger.info("stored %d youtube cookies at %s (replaced=%s)", count, target, bool(old))
+    return CookieResult(path=target, count=count, replaced=str(old) if old else None)
+
+
 def save_cookies_file(
     data: bytes,
     *,
@@ -211,6 +232,9 @@ def save_cookies_file(
     The file is only written when at least one cookie parsed (a wrong upload
     must not wipe a working session). When a new file IS saved, the previous
     cookie file (if a different path) is removed so no garbage accumulates.
+
+    NOTE: the handler validates the session BEFORE calling this (see
+    :func:`write_cookies`); this convenience wrapper skips validation.
     """
     cookies = parse_cookies(data, filename)
     if not cookies:
@@ -218,11 +242,7 @@ def save_cookies_file(
             path=None,
             error="tidak ada cookie yang parseable (butuh Netscape .txt, JSON, atau Chrome net-export log)",
         )
-    target = store_path(base_dir)
-    old = target if target.exists() else None
-    count = write_netscape(cookies, target)
-    logger.info("stored %d youtube cookies at %s (replaced=%s)", count, target, bool(old))
-    return CookieResult(path=target, count=count, replaced=str(old) if old else None)
+    return write_cookies(cookies, base_dir=base_dir)
 
 
 def purge_cookies(base_dir: Path) -> bool:
@@ -260,6 +280,87 @@ def replace_cookies(old_path: str | None, new_path: Path) -> str | None:
     except OSError as exc:  # pragma: no cover
         logger.warning("could not remove stale cookie file %s: %s", old, exc)
     return None
+
+
+# --------------------------------------------------------------------------
+# Session validation + account info
+# --------------------------------------------------------------------------
+
+#: Browser UA needed for the youtube.com HTML probe (the default httpx UA is
+#: answered with a consent page and no LOGGED_IN marker).
+PROBE_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+)
+
+
+@dataclass(frozen=True)
+class AccountInfo:
+    """Result of probing youtube.com with a cookie jar."""
+
+    logged_in: bool = False
+    account_name: str = ""
+    channel_title: str = ""
+    http_status: int = 0
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None and self.logged_in
+
+
+def parse_account_info(html: str, status: int = 200) -> AccountInfo:
+    """Extract the signed-in state and account name from the YouTube home HTML.
+
+    YouTube embeds the login state in its page config: ``"LOGGED_IN":true``
+    and ``"USER_ACCOUNT_NAME":"<handle>"``. A signed-out (or invalid-cookie)
+    response has ``"LOGGED_IN":false`` or no marker at all.
+    """
+    logged_in = '"LOGGED_IN":true' in html
+    account = ""
+    for marker in ('"USER_ACCOUNT_NAME":"', '"CHANNEL_TITLE":"'):
+        index = html.find(marker)
+        if index < 0:
+            continue
+        start = index + len(marker)
+        end = html.find('"', start)
+        value = html[start:end] if end > start else ""
+        if value and value != "N/A":
+            account = value
+            break
+    return AccountInfo(logged_in=logged_in, account_name=account, http_status=status)
+
+
+async def probe_account(html: str = "", *, cookies: dict[str, str] | None = None) -> AccountInfo:
+    """Validate a cookie jar against youtube.com and read the account name.
+
+    Synchronous helper :func:`parse_account_info` does the parsing; this async
+    wrapper takes an optional pre-fetched HTML (tests pass it) or fetches the
+    home page with ``cookies``.
+    """
+    if html or cookies is None:
+        return parse_account_info(html)
+    import httpx
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=20,
+            follow_redirects=True,
+            headers={"User-Agent": PROBE_USER_AGENT, "Accept-Language": "en-US,en;q=0.9"},
+        ) as client:
+            response = await client.get("https://www.youtube.com/", cookies=cookies)
+        return parse_account_info(response.text, response.status_code)
+    except Exception as exc:  # pragma: no cover - network failure
+        return AccountInfo(error=str(exc))
+
+
+def cookies_dict(path: Path) -> dict[str, str]:
+    """Read a Netscape cookies file into ``{name: value}`` for HTTP probes."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return {}
+    return {name: value for *_rest, name, value in parse_netscape(text)}
 
 
 def read_for_use(path: Path) -> Path | None:

@@ -135,10 +135,12 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     url = _first_url(message)
     if not url:
+        await message.reply_text("pakai: /cm <link sosmed> (Instagram/TikTok/Facebook/Twitter)")
         return
     parsed = urlparse(url)
     sosmed = detect_social_endpoint(parsed.hostname)
     if sosmed is None:
+        await message.reply_text("link sosmed tidak dikenali (Instagram/TikTok/Facebook/Twitter)")
         return
     base = settings.api_socmed_base
     if not base:
@@ -331,43 +333,104 @@ async def _store_cookies(update, context, args) -> bool:
     message = update.effective_message
     if message is None:
         return False
+    from timerbot.infrastructure.telegram.rich import send_rich
+
+    status = await message.reply_text("⏳ Memproses cookies...")
     data, name_or_error = await _fetch_cookies_bytes(context, message, args)
     if data is None:
-        await message.reply_text(f"❌ Cookies gagal: {name_or_error}")
+        await _edit_status_text(context, status, f"❌ Cookies gagal: {name_or_error}")
+        return False
+    cookies = await asyncio.to_thread(
+        youtube_cookies.parse_cookies, data, name_or_error
+    )
+    if not cookies:
+        await _edit_status_text(
+            context, status,
+            "❌ Cookies gagal: tidak ada cookie yang parseable (butuh Netscape .txt, "
+            "JSON, atau Chrome net-export log)",
+        )
+        return False
+    await _edit_status_text(
+        context, status,
+        f"⏳ Memvalidasi cookies ({len(cookies)} cookie) ke YouTube...",
+    )
+    account = await youtube_cookies.probe_account(
+        cookies=youtube_cookies.cookies_to_dict(cookies)
+    )
+    logger.info(
+        "/cyt cookies probe logged_in=%s account=%s status=%s error=%s",
+        account.logged_in, account.account_name, account.http_status, account.error,
+    )
+    if not account.ok:
+        # Validation happens BEFORE writing: the previous working session file
+        # and DB pointer are untouched, and no junk file is created.
+        detail = account.error or (
+            f"tidak login (LOGGED_IN false, HTTP {account.http_status})"
+        )
+        text = (
+            "❌ **Cookies invalid** — tidak dipakai\n\n"
+            f"Alasan: {detail}\n"
+            "Sesi lama (kalau ada) tidak diubah."
+        )
+        ok, _detail = await send_rich(context, message.chat.id, markdown=text)
+        if not ok:
+            await _edit_status_text(context, status, text)
         return False
     result = await asyncio.to_thread(
-        youtube_cookies.save_cookies_file,
-        data,
-        base_dir=runtime.settings.base_dir,
-        filename=name_or_error,
+        youtube_cookies.write_cookies, cookies, base_dir=runtime.settings.base_dir
     )
     if not result.ok or result.path is None:
-        await message.reply_text(f"❌ Cookies gagal: {result.error}")
+        await _edit_status_text(context, status, f"❌ Cookies gagal: {result.error}")
         return False
     previous = await runtime.bot_config.get_youtube_cookies()
     removed = youtube_cookies.replace_cookies(previous, result.path)
     await runtime.bot_config.set_youtube_cookies(str(result.path))
     logger.info(
-        "/cyt cookies saved path=%s count=%s replaced=%s removed=%s",
-        result.path, result.count, result.replaced, removed,
+        "/cyt cookies saved path=%s count=%s replaced=%s removed=%s account=%s",
+        result.path, result.count, result.replaced, removed, account.account_name,
     )
     lines = [
-        "✅ **Cookies YouTube disimpan**",
+        "✅ **Cookies YouTube valid & disimpan**",
         "",
         f"📄 `{result.path}`",
         f"🍪 `{result.count}` cookie (Netscape format)",
     ]
+    if account.account_name:
+        lines.append(f"👤 Akun: `{account.account_name}`")
+    if account.channel_title and account.channel_title != account.account_name:
+        lines.append(f"📺 Channel: `{account.channel_title}`")
     if removed:
         lines.append(f"🧹 File lama dihapus: `{removed}`")
     elif previous and previous != str(result.path):
         lines.append(f"ℹ️ Path lama di DB: `{previous}` (tidak ada di disk)")
     text = "\n".join(lines)
-    from timerbot.infrastructure.telegram.rich import send_rich
-
     ok, _detail = await send_rich(context, message.chat.id, markdown=text)
     if not ok:
-        await message.reply_text(text)
+        await _edit_status_text(context, status, text)
+    else:
+        try:
+            await status.delete()
+        except Exception:
+            pass
     return True
+
+
+async def _edit_status_text(context, status, text: str) -> None:
+    """Edit the status message; fall back to another edit call then a reply."""
+    try:
+        await status.edit_text(text)
+        return
+    except Exception:
+        pass
+    try:
+        await context.bot.edit_message_text(
+            chat_id=status.chat.id, message_id=status.message_id, text=text
+        )
+    except Exception:
+        try:
+            await context.bot.send_message(chat_id=status.chat.id, text=text)
+        except Exception:
+            pass
 
 
 async def _stored_cookies(runtime) -> str | None:
@@ -411,11 +474,19 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             return
     url = _first_url(message)
     if not url:
+        url = next((item for item in _all_urls(message) if _is_youtube(item)), None)
+    if not url:
+        await message.reply_text(
+            "**Pakai:**\n"
+            "`/cyt <url youtube>` — unduh video\n"
+            "`/cyt --cookies <url>` — simpan cookies\n"
+            "`/cyt --cookies` (reply ke file cookies)",
+            parse_mode="Markdown",
+        )
         return
     if not _is_youtube(url):
-        url = next((item for item in _all_urls(message) if _is_youtube(item)), None)
-        if not url:
-            return
+        await message.reply_text("link bukan YouTube — pakai `/cyt <url youtube>`", parse_mode="Markdown")
+        return
     logger.info("/cyt start url=%s chat=%s user=%s", url, message.chat.id, _user_id(update))
     api_key = settings.youtube_api_key
     if api_key:

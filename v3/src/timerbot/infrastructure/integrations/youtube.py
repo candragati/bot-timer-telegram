@@ -117,26 +117,82 @@ def _format_for(max_height: int) -> str:
     )
 
 
+#: Extra places a JS runtime hides in when the PM2/systemd PATH is thin
+#: (nvm, fnm, volta, the Hermes tool dir, system package locations).
+_RUNTIME_SEARCH_DIRS = (
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/snap/bin",
+    "~/.local/bin",
+    "~/.nvm/versions/node",
+    "~/.volta/bin",
+    "~/.fnm/current/bin",
+    "~/.deno/bin",
+    "~/.bun/bin",
+    "~/.hermes/tools",
+    "/opt/node/bin",
+    "/opt/homebrew/bin",
+)
+
+
+def _runtime_candidates(runtime: str) -> list[str]:
+    """Every existing path that could be ``runtime`` (node/deno/bun)."""
+    import glob
+    import shutil
+
+    found: list[str] = []
+    on_path = shutil.which(runtime)
+    if on_path:
+        found.append(on_path)
+    for base in _RUNTIME_SEARCH_DIRS:
+        expanded = os.path.expanduser(base)
+        if base.endswith("node") and os.path.isdir(expanded):
+            # ~/.nvm/versions/node/v22.x/bin/node -> pick the newest match
+            for candidate in sorted(glob.glob(os.path.join(expanded, "*", "bin", runtime))):
+                if os.access(candidate, os.X_OK):
+                    found.append(candidate)
+            continue
+        direct = os.path.join(expanded, runtime)
+        if os.access(direct, os.X_OK):
+            found.append(direct)
+        if os.path.isdir(expanded):
+            for candidate in sorted(glob.glob(os.path.join(expanded, "*", "bin", runtime))):
+                if os.access(candidate, os.X_OK):
+                    found.append(candidate)
+    # newest/nvm matches last win: prefer the last candidate found
+    unique: list[str] = []
+    for path in found:
+        if path not in unique:
+            unique.append(path)
+    return unique
+
+
 def js_runtime() -> dict | None:
     """JavaScript runtime configuration for yt-dlp's YouTube challenge solver.
 
     A JS runtime (node/deno/bun) is required for YouTube's signature and
-    ``n``-param challenge; without it yt-dlp only offers images
-    ("Only images are available for download"). ``YTDLP_JS_RUNTIME`` may hold
-    ``node:/path/to/node``; otherwise a PATH lookup is used.
+    ``n``-param challenge; without it yt-dlp only offers images and every
+    format request fails with "Requested format is not available".
+    ``YTDLP_JS_RUNTIME`` may hold ``node:/path/to/node``; otherwise PATH and
+    the common install locations (nvm, volta, fnm, ~/.hermes/tools) are
+    searched — a PM2 process often runs with a minimal PATH.
     """
-    import shutil
-
     configured = os.environ.get("YTDLP_JS_RUNTIME")
     if configured:
         name, _, path = configured.partition(":")
         runtime = name.strip().lower()
         if runtime in {"node", "deno", "bun", "quickjs"}:
             return {runtime: {"path": path.strip()} if path.strip() else {}}
+    import shutil
+
     for runtime in ("node", "deno", "bun"):
-        found = shutil.which(runtime)
-        if found:
-            return {runtime: {"path": found}}
+        on_path = shutil.which(runtime)
+        if on_path:
+            return {runtime: {"path": on_path}}
+        candidates = _runtime_candidates(runtime)
+        if candidates:
+            return {runtime: {"path": candidates[-1]}}
     return None
 
 
@@ -301,12 +357,43 @@ def download_sync(
                 webpage_url=meta["webpage_url"] or url,
             )
     except DownloadError as exc:
-        message = str(exc)
-        if "maximum file size" in message.lower() or "larger than" in message.lower():
-            message = "ukuran file melebihi batas"
-        return Download(path=None, error=message)
+        return Download(path=None, error=hint_error(str(exc)))
     except Exception as exc:  # pragma: no cover - network/format failures
-        return Download(path=None, error=str(exc))
+        return Download(path=None, error=hint_error(str(exc)))
+
+
+#: Fragments in yt-dlp errors -> a short actionable hint for the chat.
+ERROR_HINTS: tuple[tuple[str, str], ...] = (
+    (
+        "requested format is not available",
+        "format tidak tersedia: JS challenge yt-dlp perlu JS runtime + cookies. "
+        "Coba `/cyt --cookies <url>` (kunci) lalu ulangi.",
+    ),
+    (
+        "sign in to confirm",
+        "YouTube minta login: simpan cookies dulu dengan `/cyt --cookies <url>`.",
+    ),
+    (
+        "only images are available",
+        "tidak ada JS runtime (node/deno) untuk challenge YouTube; "
+        "pasang node atau set `YTDLP_JS_RUNTIME=node:/path`.",
+    ),
+    (
+        "video unavailable",
+        "video tidak tersedia (dihapus/privat/region).",
+    ),
+)
+
+
+def hint_error(message: str) -> str:
+    """Append an actionable hint to a yt-dlp failure message when recognized."""
+    lowered = message.lower()
+    if "maximum file size" in lowered or "larger than" in lowered:
+        return "ukuran file melebihi batas"
+    for fragment, hint in ERROR_HINTS:
+        if fragment in lowered:
+            return f"{message}\n\n💡 {hint}"
+    return message
 
 
 def thumbnail_sync(url: str, out_dir: Path, *, video_id: str = "", cookies: str | None = None) -> Path | None:

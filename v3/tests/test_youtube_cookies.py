@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from timerbot.infrastructure.integrations import youtube_cookies as yc
 from timerbot.infrastructure.telegram.handlers import legacy
@@ -179,8 +179,16 @@ class StorageTests(unittest.TestCase):
 class CookieCommandTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.h = await BotHarness().start()
+        self.account = yc.AccountInfo(logged_in=True, account_name="testuser", http_status=200)
+
+        async def fake_probe(html: str = "", *, cookies=None):
+            return self.account
+
+        self._probe_patch = patch.object(yc, "probe_account", side_effect=fake_probe)
+        self._probe_patch.start()
 
     async def asyncTearDown(self) -> None:
+        self._probe_patch.stop()
         await self.h.stop()
 
     def _reply_document(self, payload: bytes, filename: str = "chrome-net-export-log.json"):
@@ -228,9 +236,10 @@ class CookieCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("SID\tsidvalue", Path(stored).read_text(encoding="utf-8"))
         self.assertEqual(len(posted), 1)
         markdown = posted[0]["rich_message"]["markdown"]
-        self.assertIn("Cookies YouTube disimpan", markdown)
+        self.assertIn("Cookies YouTube valid & disimpan", markdown)
         self.assertIn("4", markdown)
         self.assertIn(stored, markdown)
+        self.assertIn("Akun: `testuser`", markdown)
 
     async def test_uploading_new_cookies_replaces_old_file_and_db_path(self) -> None:
         first = self._reply_document(json.dumps(SAMPLE_NETLOG).encode())
@@ -354,13 +363,178 @@ class CookieCommandTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(stored.exists())
 
 
-class CookiesUrlProbeTests(unittest.IsolatedAsyncioTestCase):
-    """The cookies URL must be a direct file: HEAD rejects HTML/interstitial pages."""
+class AccountProbeTests(unittest.TestCase):
+    """parse_account_info reads the login state from the youtube.com HTML."""
+
+    def test_logged_in_page_reports_account_name(self) -> None:
+        html = '...yvConfig:{"LOGGED_IN":true,"USER_ACCOUNT_NAME":"fuyauu","ZWIEBACK":"x"}...'
+        info = yc.parse_account_info(html, 200)
+        self.assertTrue(info.logged_in)
+        self.assertEqual(info.account_name, "fuyauu")
+        self.assertTrue(info.ok)
+
+    def test_logged_out_page_is_not_ok(self) -> None:
+        info = yc.parse_account_info('<html>"LOGGED_IN":false</html>', 200)
+        self.assertFalse(info.logged_in)
+        self.assertFalse(info.ok)
+
+    def test_page_without_marker_is_not_ok(self) -> None:
+        info = yc.parse_account_info("<html>hello</html>", 200)
+        self.assertFalse(info.ok)
+        self.assertEqual(info.http_status, 200)
+
+    def test_channel_title_fallback(self) -> None:
+        info = yc.parse_account_info('"LOGGED_IN":true,"CHANNEL_TITLE":"My Channel"')
+        self.assertEqual(info.account_name, "My Channel")
+
+    def test_cookies_dict_reads_netscape(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cookies.txt"
+            path.write_text(SAMPLE_NETSCAPE, encoding="utf-8")
+            self.assertEqual(yc.cookies_dict(path), {"SID": "netscape_sid"})
+
+    def test_cookies_dict_missing_file_is_empty(self) -> None:
+        self.assertEqual(yc.cookies_dict(Path("/nonexistent/x.txt")), {})
+
+
+class CookieValidationFlowTests(unittest.IsolatedAsyncioTestCase):
+    """Invalid cookies must not replace a working session."""
 
     async def asyncSetUp(self) -> None:
         self.h = await BotHarness().start()
 
     async def asyncTearDown(self) -> None:
+        await self.h.stop()
+
+    def _reply_document(self, payload: bytes):
+        async def get_file(file_id):
+            async def _bytes():
+                return bytearray(payload)
+
+            return SimpleNamespace(download_as_bytearray=_bytes)
+
+        self.h.bot.get_file = get_file
+        return SimpleNamespace(document=SimpleNamespace(file_id="F", file_name="cookies.txt"))
+
+    async def test_invalid_cookies_are_discarded_and_old_session_kept(self) -> None:
+        from unittest.mock import AsyncMock
+
+        good = yc.save_cookies_file(
+            json.dumps(SAMPLE_NETLOG).encode(), base_dir=self.h.settings.base_dir,
+            filename="chrome-net-export-log.json",
+        )
+        await self.h.runtime.bot_config.set_youtube_cookies(str(good.path))
+        old_text = good.path.read_text(encoding="utf-8")
+        update, context = self.h.invoke(
+            "/cyt --cookies", ["--cookies"],
+            reply_to_message=self._reply_document(SAMPLE_JSON.encode()),
+        )
+        posted: list[dict] = []
+
+        class FakeResponse:
+            def json(self):
+                return {"ok": True, "result": {"message_id": 1}}
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json=None):
+                posted.append(json)
+                return FakeResponse()
+
+        with patch(
+            "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
+            return_value=FakeClient(),
+        ), patch.object(
+            yc, "probe_account",
+            new=AsyncMock(return_value=yc.AccountInfo(logged_in=False, http_status=200)),
+        ):
+            await legacy.cyt(update, context)
+        # the bad upload was thrown away; the previous session file is intact
+        self.assertEqual(good.path.read_text(encoding="utf-8"), old_text)
+        self.assertEqual(
+            await self.h.runtime.bot_config.get_youtube_cookies(), str(good.path)
+        )
+        markdown = posted[-1]["rich_message"]["markdown"]
+        self.assertIn("Cookies invalid", markdown)
+        self.assertIn("tidak login", markdown)
+
+    async def test_valid_cookies_report_account_name(self) -> None:
+        from unittest.mock import AsyncMock
+
+        update, context = self.h.invoke(
+            "/cyt --cookies", ["--cookies"],
+            reply_to_message=self._reply_document(json.dumps(SAMPLE_NETLOG).encode()),
+        )
+        posted: list[dict] = []
+
+        class FakeResponse:
+            def json(self):
+                return {"ok": True, "result": {"message_id": 1}}
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json=None):
+                posted.append(json)
+                return FakeResponse()
+
+        with patch(
+            "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
+            return_value=FakeClient(),
+        ), patch.object(
+            yc, "probe_account",
+            new=AsyncMock(return_value=yc.AccountInfo(
+                logged_in=True, account_name="fuyauu", http_status=200
+            )),
+        ):
+            await legacy.cyt(update, context)
+        markdown = posted[-1]["rich_message"]["markdown"]
+        self.assertIn("Cookies YouTube valid", markdown)
+        self.assertIn("Akun: `fuyauu`", markdown)
+
+    async def test_progress_status_is_edited_while_processing(self) -> None:
+        from unittest.mock import AsyncMock
+
+        update, context = self.h.invoke(
+            "/cyt --cookies", ["--cookies"],
+            reply_to_message=self._reply_document(json.dumps(SAMPLE_NETLOG).encode()),
+        )
+        with patch(
+            "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
+            return_value=_OfflineClient(),
+        ), patch.object(
+            yc, "probe_account",
+            new=AsyncMock(return_value=yc.AccountInfo(logged_in=True, account_name="u")),
+        ):
+            await legacy.cyt(update, context)
+        message = update.effective_message
+        self.assertTrue(any("Memproses cookies" in r for r in message.replies))
+        status = message.replies_to[0]
+        self.assertTrue(any("Memvalidasi cookies" in e for e in status.edits))
+
+
+class CookiesUrlProbeTests(unittest.IsolatedAsyncioTestCase):
+    """The cookies URL must be a direct file: HEAD rejects HTML/interstitial pages."""
+
+    async def asyncSetUp(self) -> None:
+        self.h = await BotHarness().start()
+        self._probe_patch = patch.object(
+            yc, "probe_account",
+            new=AsyncMock(return_value=yc.AccountInfo(logged_in=True, account_name="probeuser")),
+        )
+        self._probe_patch.start()
+
+    async def asyncTearDown(self) -> None:
+        self._probe_patch.stop()
         await self.h.stop()
 
     def _client(self, status=200, headers=None, body=b"# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tval\n"):
@@ -412,7 +586,7 @@ class CookiesUrlProbeTests(unittest.IsolatedAsyncioTestCase):
         )
         await legacy.cyt(update, context)
         self.assertEqual(client.get_calls, [])  # never fetched the page
-        self.assertIn("halaman", update.effective_message.replies[0])
+        self.assertIn("halaman", "\n".join(update.effective_message.replies_to[0].edits))
         self.assertIsNone(await self.h.runtime.bot_config.get_youtube_cookies())
 
     async def test_404_url_is_rejected(self) -> None:
@@ -424,7 +598,7 @@ class CookiesUrlProbeTests(unittest.IsolatedAsyncioTestCase):
         )
         await legacy.cyt(update, context)
         self.assertEqual(client.get_calls, [])
-        self.assertIn("HTTP 404", update.effective_message.replies[0])
+        self.assertIn("HTTP 404", "\n".join(update.effective_message.replies_to[0].edits))
 
     async def test_attachment_disposition_allows_html_type(self) -> None:
         client = self._client(
@@ -452,7 +626,7 @@ class CookiesUrlProbeTests(unittest.IsolatedAsyncioTestCase):
         )
         await legacy.cyt(update, context)
         self.assertEqual(client.get_calls, [])
-        self.assertIn("terlalu besar", update.effective_message.replies[0])
+        self.assertIn("terlalu besar", "\n".join(update.effective_message.replies_to[0].edits))
 
 
 class _OfflineClient:
