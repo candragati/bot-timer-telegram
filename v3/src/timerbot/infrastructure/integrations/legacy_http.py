@@ -25,6 +25,7 @@ class LegacyHttpClient:
             self._client = httpx.AsyncClient(
                 timeout=self._timeout,
                 follow_redirects=True,
+                verify=False,
                 headers={"User-Agent": "Mozilla"},
             )
         return self._client
