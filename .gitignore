@@ -21,3 +21,4 @@ v3/memory
 **/__pycache__/
 *.pyc
 cloudflare/github-webhook/.webhook-secret
+v3/storage/
