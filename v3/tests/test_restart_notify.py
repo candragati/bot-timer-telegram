@@ -30,7 +30,7 @@ class RestartReportTests(unittest.TestCase):
         self.assertIn("Bot berhasil direstart dan sudah online kembali", report)
         self.assertIn("Branch: `refactor/solid-async-ptb`", report)
         self.assertIn("Commit: `300740a`", report)
-        self.assertIn("Alasan: /restart_pull", report)
+        self.assertIn("Alasan: /restart\\_pull", report)  # Markdown-escaped underscore
         self.assertIn("pid 1234", report)
         self.assertIn("bot v4.0.0", report)
         self.assertIn("Python 3.13.1", report)
@@ -118,6 +118,46 @@ class NotifyRestartTests(unittest.IsolatedAsyncioTestCase):
         await notify_restart(application)
         self.assertTrue(bot.send_message.called)
         self.assertIn("online kembali", bot.send_message.call_args.kwargs["text"])
+        # the fallback must not re-send the same Markdown that just failed to parse
+        self.assertNotIn("parse_mode", bot.send_message.call_args.kwargs)
+
+    async def test_markdown_parse_error_falls_back_to_plain_edit(self) -> None:
+        """A single unescaped "_" (/restart_pull) makes Telegram reject Markdown."""
+        calls: list[dict] = []
+
+        async def edit_message_text(**kwargs):
+            calls.append(kwargs)
+            if kwargs.get("parse_mode") == "Markdown":
+                raise RuntimeError("Can't parse entities: Can't find end of the entity")
+            return None
+
+        bot = SimpleNamespace(
+            edit_message_text=AsyncMock(side_effect=edit_message_text),
+            send_message=AsyncMock(return_value=None),
+        )
+        application = SimpleNamespace(bot=bot, bot_data={"runtime": self.h.runtime})
+        from timerbot.app import _deliver_restart_report
+
+        ok = await _deliver_restart_report(application, -100, 7, "Alasan: /restart\\_pull")
+        self.assertTrue(ok)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["parse_mode"], "Markdown")
+        self.assertNotIn("parse_mode", calls[1])
+        self.assertFalse(bot.send_message.called)
+
+    async def test_reason_underscore_is_markdown_escaped(self) -> None:
+        from timerbot.app import _restart_report
+
+        report = _restart_report(
+            {"cid": -100, "message_id": 5, "msg": "x",
+             "reason": "/restart_pull (refactor/solid-async-ptb)"}
+        )
+        self.assertIn("/restart\\_pull", report)
+        # exactly one unescaped underscore must remain impossible: count raw
+        import re
+
+        unescaped = [m.start() for m in re.finditer(r"(?<!\\)_", report)]
+        self.assertLessEqual(len(unescaped), 2)  # only inside `code` spans (none here)
 
     async def test_no_file_is_a_noop(self) -> None:
         bot = SimpleNamespace(

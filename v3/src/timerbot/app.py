@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from telegram import Update
 from telegram.ext import Application, ApplicationBuilder, ContextTypes, Defaults
+from telegram.helpers import escape_markdown
 
 from timerbot import __version__
 from timerbot.botapi import OFFICIAL_BOT_API, bot_api_base, pick_bot_api
@@ -123,17 +124,43 @@ async def notify_restart(application: Application) -> None:
         chat_id = data.get("cid")
         if chat_id:
             text = _restart_report(data)
-            try:
-                await application.bot.edit_message_text(
-                    chat_id=chat_id, message_id=data["message_id"], text=text,
-                    parse_mode="Markdown",
-                )
-            except Exception:
-                await application.bot.send_message(chat_id=chat_id, text=text, parse_mode="Markdown")
+            await _deliver_restart_report(application, chat_id, data.get("message_id"), text)
     except Exception:
         logger.exception("failed to send restart notification")
     finally:
         await asyncio.to_thread(restart_file.unlink, missing_ok=True)
+
+
+async def _deliver_restart_report(
+    application: Application, chat_id: int, message_id: int | None, text: str
+) -> bool:
+    """Edit the status message with the report; never lose it to a parse error.
+
+    ``parse_mode="Markdown"`` turns a single unescaped ``_`` (``/restart_pull``)
+    into "Can't find end of the entity" — Telegram rejects the whole message.
+    Try the formatted edit, then the same edit as plain text, then a plain
+    ``send_message`` so the user still learns the bot is back.
+    """
+    bot = application.bot
+    if message_id is not None:
+        try:
+            await bot.edit_message_text(
+                chat_id=chat_id, message_id=message_id, text=text, parse_mode="Markdown"
+            )
+            return True
+        except Exception as exc:
+            logger.warning("restart report Markdown edit failed: %s", exc)
+            try:
+                await bot.edit_message_text(chat_id=chat_id, message_id=message_id, text=text)
+                return True
+            except Exception as plain_exc:
+                logger.warning("restart report plain edit failed: %s", plain_exc)
+    try:
+        await bot.send_message(chat_id=chat_id, text=text)
+        return True
+    except Exception as exc:
+        logger.error("restart report could not be delivered: %s", exc)
+        return False
 
 
 def _restart_report(data: dict) -> str:
@@ -143,13 +170,14 @@ def _restart_report(data: dict) -> str:
     version = data.get("version") or __version__
     py = data.get("python") or platform.python_version()
     pid = data.get("pid") or os.getpid()
+    reason = data.get("reason")
     lines = [base] if base else []
     lines.append("✅ Bot berhasil direstart dan sudah online kembali.")
     detail = [
         f"🕒 Online: {up}" if up else None,
         f"🌿 Branch: `{data['branch']}`" if data.get("branch") else None,
         f"📦 Commit: `{data['commit']}`" if data.get("commit") else None,
-        f"🔄 Alasan: {data['reason']}" if data.get("reason") else None,
+        f"🔄 Alasan: {escape_markdown(str(reason))}" if reason else None,
         f"🐍 Python {py} · bot v{version} · pid {pid}",
     ]
     detail = [line for line in detail if line]
