@@ -3,15 +3,19 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime
 import importlib.metadata
 import json
 import logging
+import os
+import platform
 from dataclasses import replace
 from zoneinfo import ZoneInfo
 
 from telegram import Update
 from telegram.ext import Application, ApplicationBuilder, ContextTypes, Defaults
 
+from timerbot import __version__
 from timerbot.botapi import OFFICIAL_BOT_API, bot_api_base, pick_bot_api
 from timerbot.config import Settings, load_settings
 from timerbot.infrastructure.database import Database
@@ -101,7 +105,13 @@ async def post_shutdown(application: Application) -> None:
 
 
 async def notify_restart(application: Application) -> None:
-    """Edit/send the message written by ``/restart_pull`` before ``os.execl``."""
+    """Report a restart back to the chat that asked for it.
+
+    The payload written by ``/restart`` / ``/restart_pull`` carries
+    ``cid``/``message_id``/``msg`` plus optional restart context (branch,
+    reason, commit). This runs from ``post_init`` once the bot is actually
+    online again, so the edited message is the proof the restart succeeded.
+    """
     runtime: Runtime = application.bot_data[RUNTIME_KEY]
     restart_file = runtime.settings.restart_file
     exists = await asyncio.to_thread(restart_file.exists)
@@ -112,7 +122,7 @@ async def notify_restart(application: Application) -> None:
         data = json.loads(raw)
         chat_id = data.get("cid")
         if chat_id:
-            text = f"{data['msg']}\n✅ Bot berhasil direstart!"
+            text = _restart_report(data)
             try:
                 await application.bot.edit_message_text(
                     chat_id=chat_id, message_id=data["message_id"], text=text,
@@ -124,6 +134,42 @@ async def notify_restart(application: Application) -> None:
         logger.exception("failed to send restart notification")
     finally:
         await asyncio.to_thread(restart_file.unlink, missing_ok=True)
+
+
+def _restart_report(data: dict) -> str:
+    """Compose the post-restart report sent once the bot is back online."""
+    base = str(data.get("msg") or "").strip()
+    up = _uptime_text(data.get("requested_at"))
+    version = data.get("version") or __version__
+    py = data.get("python") or platform.python_version()
+    pid = data.get("pid") or os.getpid()
+    lines = [base] if base else []
+    lines.append("✅ Bot berhasil direstart dan sudah online kembali.")
+    detail = [
+        f"🕒 Online: {up}" if up else None,
+        f"🌿 Branch: `{data['branch']}`" if data.get("branch") else None,
+        f"📦 Commit: `{data['commit']}`" if data.get("commit") else None,
+        f"🔄 Alasan: {data['reason']}" if data.get("reason") else None,
+        f"🐍 Python {py} · bot v{version} · pid {pid}",
+    ]
+    detail = [line for line in detail if line]
+    if detail:
+        lines.append("\n".join(detail))
+    return "\n\n".join(lines)
+
+
+def _uptime_text(requested_at: object) -> str:
+    """Human-readable time since the restart was requested (``None`` if unknown)."""
+    if not isinstance(requested_at, (int, float)):
+        return ""
+    seconds = max(0, int(datetime.datetime.now().timestamp() - float(requested_at)))
+    if seconds < 60:
+        return f"{seconds} detik setelah permintaan restart"
+    minutes, rest = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes} menit {rest} detik setelah permintaan restart"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} jam {minutes} menit setelah permintaan restart"
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:

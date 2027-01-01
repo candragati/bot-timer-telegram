@@ -14,8 +14,10 @@ import io
 import json
 import logging
 import os
+import platform
 import re
 import sys
+import time
 import traceback
 from pathlib import Path
 from typing import Any
@@ -33,6 +35,7 @@ from timerbot.application.admin import (
     resolve_log_file,
     run_shell,
 )
+from timerbot import __version__
 from timerbot.domain.escaping import escape_markdown_v2
 from timerbot.domain.safety import check_code_safety
 from timerbot.infrastructure.telegram.decorators import sudo_only
@@ -355,6 +358,40 @@ def _branch_line(active: str, target: str | None = None) -> str:
     return line
 
 
+def _restart_payload(
+    message: Message,
+    *,
+    msg: str,
+    branch: str = "",
+    commit: str = "",
+    reason: str = "",
+    message_id: int | None = None,
+) -> dict:
+    """Payload read back by ``app.notify_restart`` after the process comes up.
+
+    ``message_id`` is the bot's own status message (the one the user sees), so
+    the post-boot edit lands in place instead of creating a second message.
+    """
+    return {
+        "cid": message.chat.id,
+        "message_id": message_id if message_id is not None else message.message_id,
+        "msg": msg,
+        "branch": branch,
+        "commit": commit,
+        "reason": reason,
+        "requested_at": time.time(),
+        "pid": os.getpid(),
+        "version": __version__,
+        "python": platform.python_version(),
+    }
+
+
+async def _current_commit(cwd: Path) -> str:
+    """Short SHA of ``HEAD`` (for the restart report); ``""`` when unknown."""
+    code, out = await _git("rev-parse", "--short", "HEAD", cwd=cwd)
+    return out.strip() if code == 0 else ""
+
+
 @sudo_only("❌ Anda tidak memiliki akses untuk menggunakan perintah ini.")
 async def restart(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/restart`` — restart the bot through PM2 (or re-exec when PM2 is unset)."""
@@ -363,8 +400,20 @@ async def restart(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if message is None:
         return
     active = await current_branch(settings.base_dir)
+    commit = await _current_commit(settings.base_dir)
     status = await message.reply_text(
         f"🔄 Memulai ulang proses...\n{_branch_line(active)}", parse_mode="Markdown"
+    )
+    payload = _restart_payload(
+        message,
+        msg="🔄 Memulai ulang proses lewat /restart.",
+        branch=active,
+        commit=commit,
+        reason="/restart",
+        message_id=getattr(status, "message_id", None),
+    )
+    await asyncio.to_thread(
+        settings.restart_file.write_text, json.dumps(payload), encoding="utf-8"
     )
     if settings.pm2_process_name:
         ok, output = await pm2_restart(settings)
@@ -373,10 +422,11 @@ async def restart(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await _edit(
                 status,
                 f"✅ pm2 restart `{settings.pm2_process_name}` dikirim.\n"
-                f"{_branch_line(active)}{tail}",
+                f"{_branch_line(active)}{tail}\n⏳ Menunggu bot online kembali...",
                 parse_mode="Markdown",
             )
             return
+        await asyncio.to_thread(settings.restart_file.unlink, missing_ok=True)
         await _edit(
             status,
             f"❌ Gagal restart via pm2:\n{_branch_line(active)}{tail}",
@@ -502,7 +552,17 @@ async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             f"✅ Pembaruan berhasil!\n{_branch_line(active, branch)}\n"
             f"📝 Git pull output:\n```\n{pull_output}\n```"
         )
-        payload = json.dumps({"cid": message.chat.id, "message_id": message.message_id, "msg": prev_msg})
+        commit = await _current_commit(settings.base_dir)
+        payload = json.dumps(
+            _restart_payload(
+                message,
+                msg=prev_msg,
+                branch=branch,
+                commit=commit,
+                reason=f"/restart_pull ({active} → {branch})",
+                message_id=getattr(status, "message_id", None),
+            )
+        )
         await asyncio.to_thread(
             settings.restart_file.write_text, payload, encoding="utf-8"
         )
