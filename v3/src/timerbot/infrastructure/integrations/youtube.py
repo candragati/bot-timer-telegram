@@ -521,7 +521,15 @@ def js_runtime() -> dict | None:
         name, _, path = configured.partition(":")
         runtime = name.strip().lower()
         if runtime in {"node", "deno", "bun", "quickjs"}:
-            return {runtime: {"path": path.strip()} if path.strip() else {}}
+            # A path-set runtime must still exist: a stored env var survives the
+            # binary being deleted and would make the bot report a runtime that
+            # is not there (and every download fail).
+            if not path.strip() or runtime_supported(runtime, path.strip()):
+                return {runtime: {"path": path.strip()} if path.strip() else {}}
+            logger.warning(
+                "YTDLP_JS_RUNTIME points at unusable runtime %s:%s; ignoring it",
+                runtime, path.strip(),
+            )
     # deno first: it is the runtime yt-dlp recommends and default-enables
     for runtime in ("deno", "node", "bun"):
         for candidate in _candidate_paths(runtime):
@@ -679,7 +687,9 @@ def _runtime_choices() -> list[dict]:
     if configured:
         name, _, path = configured.partition(":")
         runtime = name.strip().lower()
-        if runtime in {"node", "deno", "bun", "quickjs"}:
+        if runtime in {"node", "deno", "bun", "quickjs"} and (
+            not path.strip() or runtime_supported(runtime, path.strip())
+        ):
             choices.append({runtime: {"path": path.strip()} if path.strip() else {}})
     for runtime in ("deno", "node", "bun"):
         for candidate in _candidate_paths(runtime):
@@ -1130,8 +1140,38 @@ ERROR_HINTS: tuple[tuple[str, str], ...] = (
 )
 
 
+#: Control characters and the huge Python repr yt-dlp prints for challenge
+#: requests make the error unreadable in a Telegram message.
+_CONTROL_CHARS = {code: None for code in list(range(0, 32)) + [127]}
+
+
+def clean_error(message: str, limit: int = 600) -> str:
+    """Make a yt-dlp error readable in chat.
+
+    yt-dlp's "Error solving challenge requests" warning dumps a Python repr
+    that includes ``SigChallengeInput(challenges=['\x00\x01\x02…'])`` — raw
+    control characters and thousands of bytes of noise. This strips control
+    characters, drops the ``requests = [...]`` continuation, and caps length.
+    """
+    lines: list[str] = []
+    for line in message.splitlines():
+        stripped = line.translate(_CONTROL_CHARS).strip()
+        if not stripped:
+            continue
+        if stripped.startswith("requests = [") or stripped.startswith("Please report this issue"):
+            continue
+        if stripped.startswith("input=SigChallengeInput") or stripped.startswith("input=NChallengeInput"):
+            continue
+        lines.append(stripped)
+    text = "\n".join(lines) if lines else message.translate(_CONTROL_CHARS).strip()
+    if len(text) > limit:
+        text = text[: limit - 1].rstrip() + "…"
+    return text
+
+
 def hint_error(message: str) -> str:
     """Append an actionable hint to a yt-dlp failure message when recognized."""
+    message = clean_error(message)
     lowered = message.lower()
     if "maximum file size" in lowered or "larger than" in lowered:
         return "ukuran file melebihi batas"

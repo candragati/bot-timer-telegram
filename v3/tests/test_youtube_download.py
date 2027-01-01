@@ -168,8 +168,21 @@ class ErrorHintTests(unittest.TestCase):
     def test_js_runtime_env_override_wins(self) -> None:
         from timerbot.infrastructure.integrations import youtube
 
-        with patch.dict("os.environ", {"YTDLP_JS_RUNTIME": "deno:/opt/deno/bin/deno"}):
+        with patch.dict("os.environ", {"YTDLP_JS_RUNTIME": "deno:/opt/deno/bin/deno"}), patch.object(
+            youtube, "runtime_supported", return_value=True
+        ):
             self.assertEqual(youtube.js_runtime(), {"deno": {"path": "/opt/deno/bin/deno"}})
+
+    def test_env_override_pointing_at_a_deleted_binary_is_ignored(self) -> None:
+        """A stale env var must not make the bot report a runtime that is gone."""
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.dict(
+            "os.environ", {"YTDLP_JS_RUNTIME": "deno:/nonexistent/storage/deno"}
+        ), patch.object(youtube, "runtime_supported", return_value=False), patch.object(
+            youtube, "_candidate_paths", return_value=[]
+        ), patch.object(youtube, "_deno_candidates", return_value=[]):
+            self.assertIsNone(youtube.js_runtime())
 
     def test_runtime_candidates_finds_a_node_binary(self) -> None:
         from timerbot.infrastructure.integrations import youtube
@@ -351,6 +364,43 @@ class BinaryBackendTests(unittest.TestCase):
         ), patch.object(youtube, "js_runtime", return_value=None):
             text = youtube.runtime_diagnostic()
         self.assertIn("backend binary yt-dlp_linux", text)
+
+
+class CleanErrorTests(unittest.TestCase):
+    """yt-dlp's challenge dump (control chars + huge repr) must not reach chat."""
+
+    def test_control_characters_and_requests_dump_are_removed(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        raw = (
+            'WARNING: [youtube] [jsc] Error solving 2 challenge requests using "deno" '
+            "provider: Error running deno process (returncode: 1): error: cache corrupt\n"
+            "         requests = [JsChallengeRequest(type=<JsChallengeType.N: 'n'>, "
+            "input=NChallengeInput(player_url='x', challenges=['\x00\x01\x02', '\x03']))]\n"
+            "         Please report this issue on  https://github.com/yt-dlp/yt-dlp/issues\n"
+            "ERROR: [youtube] x: Requested format is not available.\n"
+        )
+        cleaned = youtube.clean_error(raw)
+        self.assertNotIn("requests = [", cleaned)
+        self.assertNotIn("\x00", cleaned)
+        self.assertNotIn("Please report this issue", cleaned)
+        self.assertIn("Error running deno process", cleaned)
+        self.assertIn("Requested format is not available", cleaned)
+
+    def test_long_errors_are_capped(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        cleaned = youtube.clean_error("ERROR: " + "x" * 5000)
+        self.assertLessEqual(len(cleaned), 600)
+        self.assertTrue(cleaned.endswith("…"))
+
+    def test_hint_error_cleans_before_hinting(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        raw = "WARNING: Error solving challenge requests\n" + "z" * 3000 + "\nRequested format is not available"
+        out = youtube.hint_error(raw)
+        self.assertNotIn("\x00", out)
+        self.assertLessEqual(len(out.splitlines()[0]), 700)
 
 
 class RuntimeRetryTests(unittest.TestCase):
