@@ -800,14 +800,26 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
         await legacy.cm(update, context)
         self.assertEqual(update.effective_message.replies, [])
 
-    async def test_cm_silent_outside_allowed_chat(self) -> None:
+    async def test_cm_sudo_allowed_outside_whitelist(self) -> None:
         self.h.user = FakeUser(self.h.sudo_id, "owner")
-        self.h.chat = FakeChat(-100999)
-        update, context = self.invoke(
-            "/cm https://www.instagram.com/p/abc/", ["https://www.instagram.com/p/abc/"]
-        )
+        self.h.chat = FakeChat(-100999)  # group not in the whitelist
+        update, context = self.invoke("/cm", [])
         await legacy.cm(update, context)
-        self.assertEqual(update.effective_message.replies, [])
+        self.assertTrue(update.effective_message.replies)
+        self.assertIn("/cm <link sosmed>", update.effective_message.replies[0])
+
+    async def test_cm_sudo_allowed_in_dm(self) -> None:
+        self.h.user = FakeUser(self.h.sudo_id, "owner")
+        self.h.chat = FakeChat(self.h.sudo_id, chat_type="private")
+        update, context = self.invoke("/cm", [])
+        await legacy.cm(update, context)
+        self.assertIn("/cm <link sosmed>", update.effective_message.replies[0])
+
+    async def test_cm_non_sudo_allowed_in_whitelisted_chat(self) -> None:
+        self.h.chat = FakeChat(-1001162202776)  # default whitelist
+        update, context = self.invoke("/cm", [])
+        await legacy.cm(update, context)
+        self.assertIn("/cm <link sosmed>", update.effective_message.replies[0])
 
     async def test_cyt_silent_for_non_sudo(self) -> None:
         update, context = self.invoke("/cyt https://youtu.be/x", ["https://youtu.be/x"])

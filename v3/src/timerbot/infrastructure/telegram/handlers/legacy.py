@@ -59,15 +59,20 @@ def _first_url(message) -> str | None:
 
 
 async def _legacy_command_allowed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    """``/cm`` and ``/cyt``: sudo users only, and only in whitelisted chats (silent otherwise)."""
+    """``/cm`` and ``/cyt`` gate.
+
+    Sudo users may use them anywhere (DM or any group). Other users are only
+    allowed inside the chats whitelisted with ``/allow_chat``; everyone else is
+    ignored silently.
+    """
     runtime = get_runtime(context)
     message = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
     if message is None or chat is None or user is None:
         return False
-    if user.id not in runtime.settings.sudo_ids:
-        return False
+    if user.id in runtime.settings.sudo_ids:
+        return True
     try:
         allowed = await runtime.bot_config.get_allowed_chats()
     except Exception:

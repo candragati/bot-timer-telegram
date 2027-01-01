@@ -461,7 +461,7 @@ async def allow_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     args = list(context.args or [])
     if not args:
         listing = "\n".join(f"• {chat_id}" for chat_id in chats) if chats else "(kosong)"
-        await message.reply_text(f"Allowed chats untuk /cm & /cyt:\n{listing}")
+        await message.reply_text(f"Allowed chats untuk /cm & /cyt (non-sudo; sudo bebas):\n{listing}")
         return
     added: list[int] = []
     removed: list[int] = []
