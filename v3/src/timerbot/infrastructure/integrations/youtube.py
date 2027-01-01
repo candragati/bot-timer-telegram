@@ -999,6 +999,36 @@ def probe_binary(url: str, *, cookies: str | None = None) -> VideoInfo:
     return VideoInfo(**_metadata(info))
 
 
+def _missing_file_error(path: Path | None, out_dir: Path, info: dict) -> str:
+    """Detailed message when yt-dlp reported success but no file exists.
+
+    Also records a traceback in ``LAST_FAILURE_TRACEBACK`` so the chat shows
+    *where* the check failed — this error used to be a bare string.
+    """
+    try:
+        files = sorted(
+            f"{item.name} ({_file_size(item)} B)" for item in Path(out_dir).iterdir()
+        )[:10]
+    except OSError:
+        files = []
+    requested = info.get("_filename") or info.get("filename") or "(kosong)"
+    detail = (
+        "file hasil download tidak ditemukan\n"
+        f"  dilaporkan: {requested}\n"
+        f"  ada       : {path}\n"
+        f"  out_dir   : {out_dir}\n"
+        f"  isi dir   : {files or '(kosong)'}\n"
+        f"  ext       : {info.get('ext')} · format: {info.get('format_id')} · id: {info.get('id')}"
+    )
+    globals()["LAST_FAILURE_TRACEBACK"] = (
+        "download reported success but the file is missing\n"
+        f"{detail}\n"
+        f"  caller    : {__file__}: download_binary/_download path check"
+    )
+    logger.warning("download path missing: %s", detail)
+    return detail
+
+
 def download_binary(
     url: str,
     *,
@@ -1043,7 +1073,11 @@ def download_binary(
         if alternate.exists():
             path = alternate
     if path is None or not path.exists():
-        return Download(path=None, title=str(info.get("title") or ""), error="file hasil download tidak ditemukan")
+        return Download(
+            path=None,
+            title=str(info.get("title") or ""),
+            error=_missing_file_error(path, out_dir, info),
+        )
     size = path.stat().st_size
     if max_filesize and size > max_filesize:
         path.unlink(missing_ok=True)
@@ -1171,6 +1205,7 @@ def download_sync(
     audio_format: str = "mp3",
 ) -> Download:
     """Download ``url`` with yt-dlp; returns a :class:`Download` (never raises)."""
+    globals()["LAST_FAILURE_TRACEBACK"] = ""
     if use_binary():
         try:
             return download_binary(
@@ -1236,7 +1271,7 @@ def download_sync(
                 return Download(
                     path=None,
                     title=str(info.get("title") or ""),
-                    error="file hasil download tidak ditemukan",
+                    error=_missing_file_error(path, out_dir, info),
                 )
             size = path.stat().st_size
             if max_filesize and size > max_filesize:

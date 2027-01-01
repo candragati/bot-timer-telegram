@@ -137,7 +137,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (459 tests)
+└── tests/                             offline unittest suite (462 tests)
 ```
 
 ### Layers and dependency rule
@@ -422,7 +422,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **459 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **462 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -534,7 +534,11 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   with that one variable). The module strips `NODE_CHANNEL_FD`,
   `NODE_CHANNEL_SERIALIZATION_MODE` and `NODE_UNIQUE_ID` from `os.environ` at
   import and every subprocess (runtime version check, smoke test, yt-dlp
-  binary) gets `child_env()` without them. The failure hint ends
+  binary) gets `child_env()` without them. A missing output file is no
+  longer a bare string: `_missing_file_error()` reports the path yt-dlp
+  claimed (`_filename`), the path checked, the temp `out_dir`, its directory
+  listing, `ext`/`format_id`/`id`, and writes a `LAST_FAILURE_TRACEBACK` block
+  that the chat shows. The failure hint ends
   with a `🔧` diagnostic line naming the chosen runtime and any rejected ones
   (`ditolak: node 18.19.0 @ /path (butuh >= 22.0.0)`). The lookup resolves
   against the package `BASE_DIR`, not the process cwd (PM2 starts the bot from

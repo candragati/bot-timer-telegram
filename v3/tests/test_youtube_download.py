@@ -795,6 +795,57 @@ class JsRuntimeBootstrapTests(unittest.TestCase):
                 self.assertEqual(youtube.js_runtime(), {"deno": {"path": str(target)}})
 
 
+class MissingFileDiagnosticTests(unittest.TestCase):
+    """A missing output file must explain itself (reported vs real contents)."""
+
+    def test_error_names_reported_path_and_directory_contents(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "other-file.mp4").write_bytes(b"x" * 10)
+            info = {
+                "title": "T",
+                "id": "abc",
+                "ext": "mp4",
+                "format_id": "18",
+                "_filename": str(out / "missing.mp4"),
+            }
+            error = youtube._missing_file_error(out / "missing.mp4", out, info)
+        self.assertIn("missing.mp4", error)
+        self.assertIn("other-file.mp4", error)  # the directory is listed
+        self.assertIn("format_id", error.replace("format: ", "format_id"))
+        self.assertIn("download reported success", youtube.LAST_FAILURE_TRACEBACK)
+
+    def test_download_binary_sets_the_traceback_when_the_file_is_missing(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            info = {"id": "abc", "title": "T", "_filename": str(out / "gone.mp4")}
+            with patch.object(youtube, "use_binary", return_value=True), patch.object(
+                youtube, "_binary_attempts", return_value=(info, "")
+            ):
+                result = youtube.download_binary("https://youtu.be/abc", out_dir=out)
+            self.assertFalse(result.ok)
+            self.assertIn("file hasil download tidak ditemukan", result.error)
+            self.assertIn("gone.mp4", result.error)
+            self.assertIn("out_dir", result.error)
+            self.assertIn("download reported success", youtube.LAST_FAILURE_TRACEBACK)
+
+    def test_handler_shows_the_diagnostic_traceback(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp:
+            info = {"id": "abc", "title": "T", "_filename": str(Path(tmp) / "gone.mp4")}
+            with patch.object(youtube, "use_binary", return_value=True), patch.object(
+                youtube, "_binary_attempts", return_value=(info, "")
+            ):
+                youtube.download_binary("https://youtu.be/abc", out_dir=Path(tmp))
+        self.assertIn("isi dir", youtube.LAST_FAILURE_TRACEBACK)
+        self.assertIn("caller", youtube.LAST_FAILURE_TRACEBACK)
+
+
 class Pm2EnvironmentTests(unittest.TestCase):
     """PM2 exports NODE_CHANNEL_FD=3; deno dies with "Failed to open IPC channel"."""
 
