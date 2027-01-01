@@ -124,6 +124,22 @@ def ytdlp_supports_js_runtime() -> bool:
     return tuple(parts[:3]) >= MIN_YTDLP
 
 
+def rejected_runtimes() -> list[str]:
+    """Human-readable list of runtimes found but below yt-dlp's minimum."""
+    rejected: list[str] = []
+    for runtime in ("deno", "node", "bun"):
+        for candidate in _candidate_paths(runtime)[:4]:
+            version = runtime_version(candidate, runtime)
+            if version is None:
+                continue
+            minimum = MIN_RUNTIME_VERSIONS.get(runtime)
+            if minimum and version < minimum:
+                have = ".".join(str(n) for n in version)
+                need = ".".join(str(n) for n in minimum)
+                rejected.append(f"{runtime} {have} @ {candidate} (butuh >= {need})")
+    return rejected
+
+
 def runtime_diagnostic() -> str:
     """One-line state for failure hints: yt-dlp version, runtime, cookie file."""
     runtime = js_runtime()
@@ -139,6 +155,9 @@ def runtime_diagnostic() -> str:
         f"runtime {runtime_text}",
         "js_runtimes didukung" if supported else "TERLALU TUA (< 2026.02.21)",
     ]
+    rejected = rejected_runtimes()
+    if rejected:
+        parts.append("ditolak: " + "; ".join(rejected[:3]))
     return " · ".join(parts)
 
 
@@ -318,15 +337,104 @@ def ensure_js_runtime(base_dir: Path | None = None) -> str | None:
         return None
 
 
+#: Minimum runtime versions yt-dlp accepts for its JS challenge solver
+#: (``yt_dlp/utils/_jsruntime.py``). Anything older is silently ignored and
+#: every YouTube format request fails with "Requested format is not available".
+MIN_RUNTIME_VERSIONS: dict[str, tuple[int, ...]] = {
+    "node": (22, 0, 0),
+    "deno": (2, 3, 0),
+    "bun": (1, 2, 11),
+}
+
+
+def runtime_version(path: str, runtime: str) -> tuple[int, ...] | None:
+    """Run ``<runtime> --version`` and parse the version tuple.
+
+    Returns ``None`` when the binary cannot be executed or prints no version.
+    """
+    args = ["--version"]
+    if runtime == "quickjs":
+        args = ["--help"]
+    try:
+        result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [path, *args],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except Exception:
+        return None
+    output = (result.stdout or "") + (result.stderr or "")
+    for line in output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        token = _version_token(line)
+        numbers: list[int] = []
+        for chunk in token.replace("-", ".").split("."):
+            digits = "".join(ch for ch in chunk if ch.isdigit())
+            if digits:
+                numbers.append(int(digits))
+            if len(numbers) == 3:
+                break
+        if numbers:
+            return tuple(numbers)
+    return None
+
+
+def _version_token(line: str) -> str:
+    """Pick the version token out of one ``--version`` output line.
+
+    Handles ``v22.23.5`` (node), ``deno 2.9.10``, ``bun 1.2.11`` and
+    ``QuickJS-ng version 0.9.0`` / ``QuickJS version 2025-09-13``.
+    """
+    parts = line.split()
+    lowered = line.lower()
+    if lowered.startswith(("quickjs", "quickjs-ng")):
+        return parts[-1]
+    if len(parts) >= 2 and parts[0].lower() in {"deno", "bun"}:
+        return parts[1]
+    return parts[-1]
+
+
+def runtime_supported(runtime: str, path: str) -> bool:
+    """True when ``path`` is a ``runtime`` binary at/above yt-dlp's minimum."""
+    minimum = MIN_RUNTIME_VERSIONS.get(runtime)
+    version = runtime_version(path, runtime)
+    if version is None:
+        return False
+    if minimum is None:
+        return True
+    return version >= minimum
+
+
+def _candidate_paths(runtime: str) -> list[str]:
+    """All paths that might be ``runtime``, version-checked ones first."""
+    import shutil
+
+    paths: list[str] = []
+    on_path = shutil.which(runtime)
+    if on_path:
+        paths.append(on_path)
+    for candidate in _runtime_candidates(runtime):
+        if candidate not in paths:
+            paths.append(candidate)
+    return paths
+
+
 def js_runtime() -> dict | None:
     """JavaScript runtime configuration for yt-dlp's YouTube challenge solver.
 
     A JS runtime (node/deno/bun) is required for YouTube's signature and
     ``n``-param challenge; without it yt-dlp only offers images and every
     format request fails with "Requested format is not available".
-    ``YTDLP_JS_RUNTIME`` may hold ``node:/path/to/node``; otherwise PATH and
-    the common install locations (nvm, volta, fnm, ~/.hermes/tools) are
-    searched — a PM2 process often runs with a minimal PATH.
+
+    yt-dlp also enforces minimum versions (node >= 22, deno >= 2.3, bun >=
+    1.2.11) and silently ignores an older binary — the failure then looks the
+    same as having no runtime at all. So each candidate is version-checked:
+    an old ``node`` on PATH no longer shadows a working deno.
+
+    ``YTDLP_JS_RUNTIME`` may hold ``node:/path/to/node`` and wins outright.
     """
     configured = os.environ.get("YTDLP_JS_RUNTIME")
     if configured:
@@ -334,19 +442,15 @@ def js_runtime() -> dict | None:
         runtime = name.strip().lower()
         if runtime in {"node", "deno", "bun", "quickjs"}:
             return {runtime: {"path": path.strip()} if path.strip() else {}}
-    import shutil
-
-    for runtime in ("node", "deno", "bun"):
-        on_path = shutil.which(runtime)
-        if on_path:
-            return {runtime: {"path": on_path}}
-        candidates = _runtime_candidates(runtime)
-        if candidates:
-            return {runtime: {"path": candidates[-1]}}
+    # deno first: it is the runtime yt-dlp recommends and default-enables
+    for runtime in ("deno", "node", "bun"):
+        for candidate in _candidate_paths(runtime):
+            if runtime_supported(runtime, candidate):
+                return {runtime: {"path": candidate}}
     # a self-installed deno from ensure_js_runtime() (project storage dir)
-    stored = _deno_target()
-    if stored.is_file() and os.access(stored, os.X_OK):
-        return {"deno": {"path": str(stored)}}
+    for stored in _deno_candidates():
+        if stored.is_file() and os.access(stored, os.X_OK) and runtime_supported("deno", str(stored)):
+            return {"deno": {"path": str(stored)}}
     return None
 
 

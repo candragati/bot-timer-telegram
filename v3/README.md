@@ -137,7 +137,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (410 tests)
+└── tests/                             offline unittest suite (417 tests)
 ```
 
 ### Layers and dependency rule
@@ -422,7 +422,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **410 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **417 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -486,8 +486,14 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   reused; status is edited (`⏳ Tidak ada JS runtime ... mengunduh deno sekali`).
   Reproduced: with an empty PATH the `fKRmN7Ro1B0` probe fails
   `Requested format is not available`; after the bootstrap it lists 26 formats.
-  The lookup resolves against the package `BASE_DIR`, not the process cwd
-  (PM2 starts the bot from elsewhere), and `TIMERBOT_BASE_DIR` overrides it.
+  Runtimes are version-checked against yt-dlp's minimums (node >= 22.0.0,
+  deno >= 2.3.0, bun >= 1.2.11 — `utils/_jsruntime.py`); an older binary is
+  silently ignored by yt-dlp and looks identical to having no runtime, so an
+  old `node` on PATH no longer shadows a working deno. The failure hint ends
+  with a `🔧` diagnostic line naming the chosen runtime and any rejected ones
+  (`ditolak: node 18.19.0 @ /path (butuh >= 22.0.0)`). The lookup resolves
+  against the package `BASE_DIR`, not the process cwd (PM2 starts the bot from
+  elsewhere), and `TIMERBOT_BASE_DIR` overrides it.
   Manual install: download deno to `v3/storage/deno`, chmod 755, or put
   `YTDLP_JS_RUNTIME=deno:/abs/path` in `.env`.
 * `scripts/web_viewer.py` reads channel id `-1001162202776` by default

@@ -11,10 +11,14 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from timerbot.infrastructure.integrations import youtube
 from timerbot.infrastructure.telegram.handlers import legacy
+
+#: Executable stub whose ``--version`` passes yt-dlp's deno minimum (2.3.0).
+DENO_STUB = b"#!/bin/sh\necho 'deno 2.9.10 (stable)'\n"
 from tests.support import BotHarness
 
 
@@ -172,6 +176,102 @@ class ErrorHintTests(unittest.TestCase):
             self.assertIsNone(youtube.js_runtime())
 
 
+class RuntimeVersionTests(unittest.TestCase):
+    """yt-dlp silently ignores runtimes below node 22 / deno 2.3 / bun 1.2.11."""
+
+    def test_parse_each_runtime_version_format(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        cases = {
+            "v22.23.5": (22, 23, 5),
+            "deno 2.9.10 (stable, release, x86_64-unknown-linux-gnu)": (2, 9, 10),
+            "1.2.11": (1, 2, 11),
+        }
+        for stdout, expected in cases.items():
+            completed = SimpleNamespace(stdout=stdout + "\n", stderr="")
+            with patch("subprocess.run", return_value=completed):
+                self.assertEqual(
+                    youtube.runtime_version("/fake/bin", "node"), expected, stdout
+                )
+
+    def test_old_node_is_rejected(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        completed = SimpleNamespace(stdout="v18.19.0\n", stderr="")
+        with patch("subprocess.run", return_value=completed):
+            self.assertFalse(youtube.runtime_supported("node", "/fakebin/node"))
+
+    def test_modern_node_and_deno_are_supported(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch(
+            "subprocess.run",
+            return_value=SimpleNamespace(stdout="v22.23.5\n", stderr=""),
+        ):
+            self.assertTrue(youtube.runtime_supported("node", "/usr/local/bin/node"))
+        with patch(
+            "subprocess.run",
+            return_value=SimpleNamespace(stdout="deno 2.9.10\n", stderr=""),
+        ):
+            self.assertTrue(youtube.runtime_supported("deno", "/x/deno"))
+
+    def test_deno_below_minimum_is_rejected(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch(
+            "subprocess.run",
+            return_value=SimpleNamespace(stdout="deno 2.1.0\n", stderr=""),
+        ):
+            self.assertFalse(youtube.runtime_supported("deno", "/x/deno"))
+
+    def test_missing_binary_is_unsupported(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch("subprocess.run", side_effect=FileNotFoundError):
+            self.assertFalse(youtube.runtime_supported("node", "/nope/node"))
+
+    def test_old_node_on_path_does_not_shadow_a_working_deno(self) -> None:
+        """Server case: node v18 on PATH, deno 2.9 in storage -> deno wins."""
+        from timerbot.infrastructure.integrations import youtube
+
+        def fake_run(argv, **kwargs):
+            if argv[0] == "/tmp/fakebin/node":
+                return SimpleNamespace(stdout="v18.19.0\n", stderr="")
+            if argv[0] == "/x/deno":
+                return SimpleNamespace(stdout="deno 2.9.10\n", stderr="")
+            raise FileNotFoundError(argv[0])
+
+        with patch(
+            "timerbot.infrastructure.integrations.youtube.shutil.which",
+            side_effect=lambda name: "/tmp/fakebin/node" if name == "node" else None,
+        ), patch.object(
+            youtube, "_runtime_candidates",
+            side_effect=lambda runtime: ["/tmp/fakebin/node"] if runtime == "node" else [],
+        ), patch.object(
+            youtube, "_deno_candidates", return_value=[], create=True
+        ), patch("subprocess.run", side_effect=fake_run), patch.dict(
+            "os.environ", {"YTDLP_JS_RUNTIME": ""}
+        ):
+            self.assertIsNone(youtube.js_runtime())
+
+    def test_rejected_runtimes_lists_the_old_node(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        def fake_run(argv, **kwargs):
+            if argv[0] == "/tmp/fakebin/node":
+                return SimpleNamespace(stdout="v18.19.0\n", stderr="")
+            raise FileNotFoundError(argv[0])
+
+        with patch(
+            "timerbot.infrastructure.integrations.youtube._candidate_paths",
+            side_effect=lambda runtime: ["/tmp/fakebin/node"] if runtime == "node" else [],
+        ), patch("subprocess.run", side_effect=fake_run):
+            rejected = youtube.rejected_runtimes()
+        self.assertEqual(len(rejected), 1)
+        self.assertIn("node 18.19.0", rejected[0])
+        self.assertIn("butuh >= 22.0.0", rejected[0])
+
+
 class RuntimeDiagnosticTests(unittest.TestCase):
     """The failure hint must say which half is missing: yt-dlp version or runtime."""
 
@@ -255,7 +355,7 @@ class JsRuntimeBootstrapTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             target = Path(tmp) / "storage" / "deno"
             target.parent.mkdir(parents=True)
-            target.write_bytes(b"#!/bin/sh\n")
+            target.write_bytes(DENO_STUB)
             target.chmod(0o755)
             with patch.object(youtube, "js_runtime", return_value=None), patch.dict(
                 "os.environ", {"YTDLP_JS_RUNTIME": ""}
@@ -311,7 +411,7 @@ class JsRuntimeBootstrapTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             target = Path(tmp) / "storage" / "deno"
             target.parent.mkdir(parents=True)
-            target.write_bytes(b"#!/bin/sh\n")
+            target.write_bytes(DENO_STUB)
             target.chmod(0o755)
             with patch.dict(
                 "os.environ", {"YTDLP_JS_RUNTIME": "", "TIMERBOT_BASE_DIR": tmp}
@@ -356,7 +456,7 @@ class DenoTargetTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             target = Path(tmp) / "v3" / "storage" / "deno"
             target.parent.mkdir(parents=True)
-            target.write_bytes(b"#!/bin/sh\n")
+            target.write_bytes(DENO_STUB)
             target.chmod(0o755)
             old = os.getcwd()
             os.chdir(tmp)
