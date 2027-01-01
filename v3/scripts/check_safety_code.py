@@ -13,9 +13,15 @@ if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
 from timerbot.domain.safety import (  # noqa: E402
-    UndefinedNameVisitor,
     check_code_safety,
+    find_undefined_names,
     get_context_lines,
+    has_star_import,
 )
 
-__all__ = ["UndefinedNameVisitor", "check_code_safety", "get_context_lines"]
+__all__ = [
+    "check_code_safety",
+    "find_undefined_names",
+    "get_context_lines",
+    "has_star_import",
+]

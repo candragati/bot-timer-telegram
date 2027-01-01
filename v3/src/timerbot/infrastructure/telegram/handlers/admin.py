@@ -401,7 +401,8 @@ async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             parse_mode="Markdown",
         )
         _, diff_output = await _git(
-            "diff", "--name-only", f"HEAD...origin/{branch}", "--", ":!config.py",
+            "diff", "--name-only", f"HEAD...origin/{branch}", "--",
+            ":(exclude,glob)**/config.py",
             cwd=settings.base_dir,
         )
         changed_files = [line for line in diff_output.strip().split("\n") if line]
