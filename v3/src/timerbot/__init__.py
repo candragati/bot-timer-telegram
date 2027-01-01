@@ -12,3 +12,7 @@ Layer overview:
 __version__ = "4.0.0"
 
 __all__ = ["__version__"]
+
+from timerbot._httpx_defaults import apply_httpx_defaults as _apply_httpx_defaults
+
+_apply_httpx_defaults()

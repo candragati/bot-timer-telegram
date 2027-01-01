@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from telegram import Update
 from telegram.ext import Application, ApplicationBuilder, ContextTypes, Defaults
+from telegram.request import HTTPXRequest
 from telegram.helpers import escape_markdown
 
 from timerbot import __version__
@@ -222,6 +223,7 @@ def build_application(
     builder = (
         ApplicationBuilder()
         .token(settings.token)
+        .request(HTTPXRequest(httpx_kwargs={"verify": False}))
         .defaults(Defaults(tzinfo=build_tzinfo(settings.timezone)))
         .concurrent_updates(True)
         .post_init(post_init)
