@@ -534,6 +534,10 @@ class _LiveStatus:
         self._task: asyncio.Task | None = None
         self._timer: asyncio.TimerHandle | None = None
         self.progress_at = 0.0
+        # True once a real phase/bar text was shown: the idle ticker then stops
+        # entirely, otherwise it replaced "🔧 Menyelesaikan challenge..." with a
+        # bare "⏱ 5 dtk berjalan..." line 5 s later (what the user saw).
+        self.detailed = False
         # Progress callbacks arrive from the ``asyncio.to_thread`` worker, so
         # the flush must be scheduled thread-safely on the bot's loop.
         try:
@@ -541,7 +545,10 @@ class _LiveStatus:
         except RuntimeError:
             self._loop = None
 
-    def update(self, text: str, *, force: bool = False, progress: bool = False) -> None:
+    def update(
+        self, text: str, *, force: bool = False, progress: bool = False,
+        detail: bool = True,
+    ) -> None:
         """Queue ``text``; flush now when due, else schedule a trailing flush.
 
         Safe from the worker thread: the actual edit is scheduled on the loop.
@@ -554,6 +561,8 @@ class _LiveStatus:
         """
         if progress:
             self.progress_at = time.monotonic()
+        if detail:
+            self.detailed = True
         if text == self._last_text and not force:
             return
         self._pending = text
@@ -627,10 +636,15 @@ async def _tick_status(live: "_LiveStatus", started: float, label: str) -> None:
     try:
         while True:
             await asyncio.sleep(5)
+            if live.detailed:
+                # A real phase/progress text is already on screen: a bare
+                # timer line must never replace it.
+                continue
             if time.monotonic() - live.progress_at < 10:
                 continue
             live.update(
-                _yt.render_download_status(label, None, elapsed=time.monotonic() - started)
+                _yt.render_download_status(label, None, elapsed=time.monotonic() - started),
+                detail=False,
             )
     except asyncio.CancelledError:
         return
@@ -806,6 +820,9 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
                         elapsed=time.monotonic() - started,
                     ),
                     progress=not sample.status.startswith("stage:"),
+                    # A stage change (challenge -> preroll -> download) should
+                    # show at once instead of waiting for the 1.5 s window.
+                    force=sample.status.startswith("stage:"),
                 ),
             )
         except Exception as exc:  # yt-dlp/youtube must never raise, but guard anyway
@@ -1115,12 +1132,16 @@ async def _yt_callback_body(update, context, query, kind: str, video_id: str, va
         timeout_tick = asyncio.create_task(_tick_status(live, started, label))
 
         def on_progress(sample) -> None:
+            force = sample.status.startswith("stage:")
+            if sample.title:
+                title_hint[0] = sample.title
             live.update(
                 youtube.render_download_status(
                     label, sample, title=sample.title or title_hint[0],
                     elapsed=time.monotonic() - started,
                 ),
-                progress=not sample.status.startswith("stage:"),
+                progress=not force,
+                force=force,
             )
 
         title_hint = [""]
