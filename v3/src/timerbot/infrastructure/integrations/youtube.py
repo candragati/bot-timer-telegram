@@ -1401,11 +1401,6 @@ def download_binary(
         args = [
             "--no-simulate",
             "--print-json",
-            # --print-json implies --quiet, which hides the phase lines
-            # ("Solving JS challenges", "Sleeping 5.00 seconds as required by
-            # the site", "Destination:"). Without them the status showed only
-            # the elapsed ticker during the 3-9 s before the first byte.
-            "--no-quiet",
             "--newline",
             "--progress",
             "--progress-template",
