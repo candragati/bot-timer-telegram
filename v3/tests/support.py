@@ -160,8 +160,13 @@ class FakeBot:
                 async def _download(destination, *a, **k):
                     Path(destination).write_bytes(b"jpeg-bytes")
 
+                async def _download_bytes():
+                    return bytearray(b"jpeg-bytes")
+
                 return SimpleNamespace(
-                    file_path="dummy/file.jpg", download_to_drive=_download
+                    file_path="dummy/file.jpg",
+                    download_to_drive=_download,
+                    download_as_bytearray=_download_bytes,
                 )
             if name == "get_user_profile_photos":
                 return SimpleNamespace(photos=[], total_count=0)

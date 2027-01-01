@@ -85,6 +85,13 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS bot_config (
+        key TEXT PRIMARY KEY,
+        value TEXT,
+        updated_at TEXT
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS blacklist (
         chat_id INTEGER,
         chat_type TEXT,

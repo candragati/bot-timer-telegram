@@ -137,7 +137,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (348 tests)
+└── tests/                             offline unittest suite (374 tests)
 ```
 
 ### Layers and dependency rule
@@ -422,7 +422,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **348 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **374 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -466,7 +466,14 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   buttons call back into `yt|kind|video_id|value` (`yt_callback`).
   Install the optional deps on the server once with
   `/bash pip install yt-dlp` (ffmpeg must already be on PATH; the bot passes
-  `ffmpeg_location` automatically).
+  `ffmpeg_location` automatically). `--cookies <url>` or a reply to a cookies
+  file stores a YouTube session (Netscape `.txt`, JSON export, or Chrome
+  `chrome-net-export-log.json`): parsed into `storage/youtube_cookies.txt`,
+  its absolute path kept in the `bot_config` table, the old file replaced. A
+  URL is HEAD-checked first (HTML pages / non-2xx / >64 MB rejected) and
+  yt-dlp gets a throwaway temp copy because it rewrites the cookie file. The
+  JS challenge needs both a JS runtime (`node`/`deno`) and
+  `remote_components: ["ejs:github"]`, otherwise formats fail.
 * `scripts/web_viewer.py` reads channel id `-1001162202776` by default
   (`MEDIA_CHAT_ID` env overrides) and uses `templates/` relative to the project
   root.

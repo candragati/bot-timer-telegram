@@ -129,6 +129,7 @@ Prompt ASL 10 menit (dengan ban timer) jalan otomatis saat member baru join bila
 |:---|:---|
 | `/cm` | Download media dari link sosial media di pesan |
 | `/cyt <url>` | Download video YouTube (yt-dlp) — kartu metadata + tombol audio/resolusi. Instal: `/bash pip install yt-dlp` |
+| `/cyt --cookies <url>` / reply file | Simpan cookies YouTube (Netscape `.txt`, JSON, atau `chrome-net-export-log.json`) — path disimpan di DB, file lama diganti |
 | `/usmedia <keyword>` | Reply media → update file id tersimpan di keyword itu |
 | `/umedia` | Kirim ulang media arsip tanpa `image_size` |
 | `/itungin` | Reply foto rumus → OCR lalu selesaikan (butuh key Mathpix + Wolfram) |

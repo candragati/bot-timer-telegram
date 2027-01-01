@@ -117,6 +117,29 @@ def _format_for(max_height: int) -> str:
     )
 
 
+def js_runtime() -> dict | None:
+    """JavaScript runtime configuration for yt-dlp's YouTube challenge solver.
+
+    A JS runtime (node/deno/bun) is required for YouTube's signature and
+    ``n``-param challenge; without it yt-dlp only offers images
+    ("Only images are available for download"). ``YTDLP_JS_RUNTIME`` may hold
+    ``node:/path/to/node``; otherwise a PATH lookup is used.
+    """
+    import shutil
+
+    configured = os.environ.get("YTDLP_JS_RUNTIME")
+    if configured:
+        name, _, path = configured.partition(":")
+        runtime = name.strip().lower()
+        if runtime in {"node", "deno", "bun", "quickjs"}:
+            return {runtime: {"path": path.strip()} if path.strip() else {}}
+    for runtime in ("node", "deno", "bun"):
+        found = shutil.which(runtime)
+        if found:
+            return {runtime: {"path": found}}
+    return None
+
+
 def _base_options(out_dir: Path | None = None) -> dict:
     options: dict = {
         "quiet": True,
@@ -130,6 +153,13 @@ def _base_options(out_dir: Path | None = None) -> dict:
     location = ffmpeg_location()
     if location:
         options["ffmpeg_location"] = str(location)
+    runtime = js_runtime()
+    if runtime:
+        options["js_runtimes"] = runtime
+        # The ejs challenge solver is fetched from GitHub when absent locally;
+        # without it YouTube only offers storyboard images ("Requested format
+        # is not available" / "Only images are available").
+        options["remote_components"] = ["ejs:github"]
     if out_dir is not None:
         options["outtmpl"] = str(Path(out_dir) / "%(title).120s [%(id)s].%(ext)s")
         options["restrictfilenames"] = True
@@ -279,7 +309,7 @@ def download_sync(
         return Download(path=None, error=str(exc))
 
 
-def thumbnail_sync(url: str, out_dir: Path, *, video_id: str = "") -> Path | None:
+def thumbnail_sync(url: str, out_dir: Path, *, video_id: str = "", cookies: str | None = None) -> Path | None:
     """Download a JPEG thumbnail for the media preview (``None`` when unavailable).
 
     Fetches yt-dlp's selected thumbnail URL (YouTube serves webp by default)
@@ -294,7 +324,10 @@ def thumbnail_sync(url: str, out_dir: Path, *, video_id: str = "") -> Path | Non
     try:
         from yt_dlp import YoutubeDL
 
-        with YoutubeDL(_base_options()) as ydl:
+        options = _base_options()
+        if cookies:
+            options["cookiefile"] = cookies
+        with YoutubeDL(options) as ydl:
             info = ydl.extract_info(url, download=False) or {}
         thumb_url = str(info.get("thumbnail") or "")
         if not thumb_url:

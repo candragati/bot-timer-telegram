@@ -30,7 +30,7 @@ from timerbot.infrastructure.integrations.news import NewsClient
 from timerbot.infrastructure.integrations.nsfw import NsfwService
 from timerbot.infrastructure.integrations.pdf import PdfService
 from timerbot.infrastructure.integrations.sholat import SholatService
-from timerbot.infrastructure.repositories import Repositories
+from timerbot.infrastructure.repositories import BotConfigRepository, Repositories
 from timerbot.domain.ports import MessengerPort
 from timerbot.infrastructure.telegram.messenger import TelegramMessenger, UnboundMessenger
 
@@ -98,6 +98,7 @@ class Runtime:
     services: Services
     integrations: Integrations
     database: Database
+    bot_config: BotConfigRepository
 
     async def aclose(self) -> None:
         """Close integration clients and the database connection."""
@@ -152,6 +153,7 @@ def build_runtime(settings: Settings, database: Database, bot: Any | None = None
         services=services,
         integrations=integrations,
         database=database,
+        bot_config=repositories.bot_config,
     )
 
 

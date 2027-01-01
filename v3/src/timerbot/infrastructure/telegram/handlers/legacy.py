@@ -207,6 +207,183 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             pass
 
 
+def _all_urls(message) -> list[str]:
+    """Every URL in the message text plus text-link entity URLs."""
+    text = message.text or message.caption or ""
+    urls = re.findall(r"https?://[^\s]+", text)
+    for entity in (message.entities or []):
+        if entity.type == "text_link" and getattr(entity, "url", None):
+            urls.append(entity.url)
+    seen: list[str] = []
+    for item in urls:
+        if item not in seen:
+            seen.append(item)
+    return seen
+
+
+def _is_youtube(url: str) -> bool:
+    host = urlparse(url).hostname or ""
+    return "youtube.com" in host or "youtu.be" in host
+
+
+def _cookies_source_url(args: list[str], message) -> str | None:
+    """URL given after ``--cookies`` (first non-YouTube URL allowed here)."""
+    for index, arg in enumerate(args):
+        if arg == "--cookies" and index + 1 < len(args):
+            candidate = args[index + 1]
+            if candidate.startswith("http"):
+                return candidate
+    for url in _all_urls(message):
+        if not _is_youtube(url):
+            return url
+    return None
+
+
+#: Content types that mean "the URL is a page, not a downloadable cookie file".
+PAGE_CONTENT_TYPES = ("text/html", "application/xhtml", "application/xml")
+#: Max cookie file size accepted over HTTP (netlogs are a few MB; anything
+#: bigger is not a cookie export and would waste memory).
+MAX_COOKIES_BYTES = 64 * 1024 * 1024
+
+
+async def _probe_cookies_url(client, url: str) -> tuple[bool, str, dict]:
+    """HEAD the cookies URL to confirm it is directly downloadable.
+
+    A streaming/share page answers 200 with ``text/html`` (or a redirect to an
+    interstitial), and GETting it would parse an HTML page as "cookies" and
+    report a confusing parse error. HEAD first: reject non-2xx, HTML pages,
+    and anything that advertises ``Content-Disposition: attachment`` absence
+    with a page-like type. Returns ``(ok, reason, headers)``.
+    """
+    try:
+        head = await client.head(url, follow_redirects=True)
+    except TypeError:  # pragma: no cover - httpx without per-call redirects
+        head = await client.head(url)
+    except Exception as exc:
+        return False, f"HEAD gagal: {exc}", {}
+    status = getattr(head, "status_code", 0)
+    headers = {str(k).lower(): str(v) for k, v in (getattr(head, "headers", {}) or {}).items()}
+    if status == 405:  # method not allowed: try a ranged GET below
+        return True, "", headers
+    if status >= 400:
+        return False, f"HTTP {status} (bukan file yang bisa diunduh)", headers
+    content_type = headers.get("content-type", "").split(";")[0].strip().lower()
+    disposition = headers.get("content-disposition", "").lower()
+    if content_type in PAGE_CONTENT_TYPES and "attachment" not in disposition:
+        return False, (
+            f"URL mengembalikan halaman ({content_type}), bukan file cookies. "
+            "Pakai link direct/download atau upload file-nya."
+        ), headers
+    length = headers.get("content-length")
+    if length and length.isdigit() and int(length) > MAX_COOKIES_BYTES:
+        return False, f"file terlalu besar ({int(length)} byte)", headers
+    return True, "", headers
+
+
+async def _fetch_cookies_bytes(context, message, args) -> tuple[bytes | None, str]:
+    """Read an uploaded (reply) cookie file or download a cookies URL."""
+    reply = getattr(message, "reply_to_message", None)
+    document = getattr(reply, "document", None) if reply is not None else None
+    if document is not None:
+        try:
+            file = await context.bot.get_file(document.file_id)
+            data = bytes(await file.download_as_bytearray())
+            return data, document.file_name or "cookies.txt"
+        except Exception as exc:
+            logger.warning("/cyt cookies download failed: %s", exc)
+            return None, f"gagal mengambil file: {exc}"
+    url = _cookies_source_url(args, message)
+    if url:
+        client = get_runtime(context).integrations.legacy.client
+        ok, reason, _headers = await _probe_cookies_url(client, url)
+        if not ok:
+            logger.warning("/cyt cookies url rejected url=%s reason=%s", url, reason)
+            return None, reason
+        try:
+            response = await client.get(url)
+            status = getattr(response, "status_code", 200)
+            if status != 200:
+                return None, f"HTTP {status}"
+            content = response.content
+            if len(content) > MAX_COOKIES_BYTES:
+                return None, f"file terlalu besar ({len(content)} byte)"
+            name = urlparse(url).path.rsplit("/", 1)[-1] or "cookies.txt"
+            return content, name
+        except Exception as exc:
+            logger.warning("/cyt cookies fetch failed: %s", exc)
+            return None, f"gagal mengunduh: {exc}"
+    return None, (
+        "kirim `/cyt --cookies <url>` atau reply ke file cookies (.txt/.json) "
+        "atau `chrome-net-export-log.json`"
+    )
+
+
+async def _store_cookies(update, context, args) -> bool:
+    """Handle ``/cyt --cookies``: parse the upload, save it, replace the old one.
+
+    Returns ``True`` when cookies were stored, ``False`` when the command was
+    only about cookies (report already sent). The handler continues to a video
+    download when the same message also carries a YouTube link.
+    """
+    from timerbot.infrastructure.integrations import youtube_cookies
+
+    runtime = get_runtime(context)
+    message = update.effective_message
+    if message is None:
+        return False
+    data, name_or_error = await _fetch_cookies_bytes(context, message, args)
+    if data is None:
+        await message.reply_text(f"❌ Cookies gagal: {name_or_error}")
+        return False
+    result = await asyncio.to_thread(
+        youtube_cookies.save_cookies_file,
+        data,
+        base_dir=runtime.settings.base_dir,
+        filename=name_or_error,
+    )
+    if not result.ok or result.path is None:
+        await message.reply_text(f"❌ Cookies gagal: {result.error}")
+        return False
+    previous = await runtime.bot_config.get_youtube_cookies()
+    removed = youtube_cookies.replace_cookies(previous, result.path)
+    await runtime.bot_config.set_youtube_cookies(str(result.path))
+    logger.info(
+        "/cyt cookies saved path=%s count=%s replaced=%s removed=%s",
+        result.path, result.count, result.replaced, removed,
+    )
+    lines = [
+        "✅ **Cookies YouTube disimpan**",
+        "",
+        f"📄 `{result.path}`",
+        f"🍪 `{result.count}` cookie (Netscape format)",
+    ]
+    if removed:
+        lines.append(f"🧹 File lama dihapus: `{removed}`")
+    elif previous and previous != str(result.path):
+        lines.append(f"ℹ️ Path lama di DB: `{previous}` (tidak ada di disk)")
+    text = "\n".join(lines)
+    from timerbot.infrastructure.telegram.rich import send_rich
+
+    ok, _detail = await send_rich(context, message.chat.id, markdown=text)
+    if not ok:
+        await message.reply_text(text)
+    return True
+
+
+async def _stored_cookies(runtime) -> str | None:
+    """Absolute path of the stored cookies file, when it still exists."""
+    try:
+        path = await runtime.bot_config.get_youtube_cookies()
+    except Exception:  # pragma: no cover - DB not ready in odd harnesses
+        return None
+    if not path:
+        return None
+    if not Path(path).is_file():
+        logger.warning("/cyt: stored cookies path missing on disk: %s", path)
+        return None
+    return path
+
+
 async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/cyt`` — download a YouTube video and show the metadata card.
 
@@ -214,18 +391,31 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     (title, channel, uploaded, duration, views, format, size), thumbnail, and
     an inline keyboard offering audio formats (MP3/AAC/FLAC/WAV/OPUS/OGG),
     video resolutions (144p-1080p) and a "Watch on YouTube" link.
+
+    ``/cyt --cookies <url>`` or a reply to a cookies file stores that file as
+    the bot's YouTube session (``youtube_cookies.txt`` in the project dir, path
+    kept in the ``bot_config`` table). A new upload replaces the old file.
     """
     runtime = get_runtime(context)
     settings = runtime.settings
     message = update.effective_message
     if message is None:
         return
+    args = list(context.args or [])
+    if "--cookies" in args:
+        stored = await _store_cookies(update, context, args)
+        if not stored:
+            return
+        # fall through: a YouTube link in the same command downloads right away
+        if not any(_is_youtube(url) for url in _all_urls(message)):
+            return
     url = _first_url(message)
     if not url:
         return
-    parsed = urlparse(url)
-    if "youtube.com" not in (parsed.hostname or "") and "youtu.be" not in (parsed.hostname or ""):
-        return
+    if not _is_youtube(url):
+        url = next((item for item in _all_urls(message) if _is_youtube(item)), None)
+        if not url:
+            return
     logger.info("/cyt start url=%s chat=%s user=%s", url, message.chat.id, _user_id(update))
     api_key = settings.youtube_api_key
     if api_key:
@@ -269,12 +459,26 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
         )
         return
     status = await message.reply_text("⏳ Mengunduh video...")
+    from timerbot.infrastructure.integrations import youtube_cookies
+
+    stored_cookies = await _stored_cookies(get_runtime(context))
     with tempfile.TemporaryDirectory() as temp_dir:
         out_dir = Path(temp_dir)
-        info = await asyncio.to_thread(youtube.probe_sync, url)
-        download = await asyncio.to_thread(
-            youtube.download_sync, url, out_dir=out_dir
-        )
+        temp_cookies: Path | None = None
+        if stored_cookies:
+            # yt-dlp rewrites the file it is given: hand it a throwaway copy.
+            temp_cookies = await asyncio.to_thread(
+                youtube_cookies.read_for_use, Path(stored_cookies)
+            )
+        cookie_arg = str(temp_cookies) if temp_cookies else None
+        try:
+            info = await asyncio.to_thread(youtube.probe_sync, url, cookies=cookie_arg)
+            download = await asyncio.to_thread(
+                youtube.download_sync, url, out_dir=out_dir, cookies=cookie_arg
+            )
+        finally:
+            if temp_cookies is not None:
+                temp_cookies.unlink(missing_ok=True)
         if not download.ok or download.path is None:
             logger.warning("/cyt download failed url=%s error=%s", url, download.error)
             await status.edit_text(f"❌ Gagal mengunduh: {download.error or 'unknown'}")
@@ -284,7 +488,8 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
         thumbnail = None
         if video_id:
             thumbnail = await asyncio.to_thread(
-                youtube.thumbnail_sync, url, out_dir, video_id=video_id
+                youtube.thumbnail_sync, url, out_dir, video_id=video_id,
+                cookies=cookie_arg,
             )
         height = _resolution_height(download.resolution)
         caption = youtube.build_caption(
@@ -411,30 +616,45 @@ async def yt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         chat_id=message.chat.id, text=f"⏳ Mengunduh {label}...",
         reply_to_message_id=getattr(message, "message_id", None),
     )
+    from timerbot.infrastructure.integrations import youtube_cookies
+
+    stored_cookies = await _stored_cookies(get_runtime(context))
     with tempfile.TemporaryDirectory() as temp_dir:
         out_dir = Path(temp_dir)
-        if kind == "audio":
-            download = await asyncio.to_thread(
-                youtube.download_sync, url, out_dir=out_dir,
-                audio_only=True, audio_format=value,
+        temp_cookies: Path | None = None
+        if stored_cookies:
+            temp_cookies = await asyncio.to_thread(
+                youtube_cookies.read_for_use, Path(stored_cookies)
             )
-        else:
-            try:
-                height = int(value)
-            except ValueError:
-                height = youtube.DEFAULT_MAX_HEIGHT
-            download = await asyncio.to_thread(
-                youtube.download_sync, url, out_dir=out_dir, max_height=height
+        cookie_arg = str(temp_cookies) if temp_cookies else None
+        try:
+            if kind == "audio":
+                download = await asyncio.to_thread(
+                    youtube.download_sync, url, out_dir=out_dir,
+                    audio_only=True, audio_format=value, cookies=cookie_arg,
+                )
+            else:
+                try:
+                    height = int(value)
+                except ValueError:
+                    height = youtube.DEFAULT_MAX_HEIGHT
+                download = await asyncio.to_thread(
+                    youtube.download_sync, url, out_dir=out_dir, max_height=height,
+                    cookies=cookie_arg,
+                )
+            if not download.ok or download.path is None:
+                await context.bot.edit_message_text(
+                    chat_id=status.chat.id, message_id=status.message_id,
+                    text=f"❌ Gagal mengunduh {label}: {download.error or 'unknown'}",
+                )
+                return
+            thumbnail = await asyncio.to_thread(
+                youtube.thumbnail_sync, url, out_dir, video_id=video_id,
+                cookies=cookie_arg,
             )
-        if not download.ok or download.path is None:
-            await context.bot.edit_message_text(
-                chat_id=status.chat.id, message_id=status.message_id,
-                text=f"❌ Gagal mengunduh {label}: {download.error or 'unknown'}",
-            )
-            return
-        thumbnail = await asyncio.to_thread(
-            youtube.thumbnail_sync, url, out_dir, video_id=video_id
-        )
+        finally:
+            if temp_cookies is not None:
+                temp_cookies.unlink(missing_ok=True)
         caption = youtube.build_caption(
             title=download.title,
             channel=download.channel,

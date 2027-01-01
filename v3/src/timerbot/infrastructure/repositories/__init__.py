@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from timerbot.infrastructure.database import Database
 
 from .base import BaseRepository, id_text
+from .bot_config import YOUTUBE_COOKIES_KEY, BotConfigRepository
 from .corona import CoronaRepository
 from .media import MediaRepository
 from .members import MemberRepository
@@ -18,6 +19,8 @@ from .timers import TimerRepository
 __all__ = [
     "BaseRepository",
     "Repositories",
+    "BotConfigRepository",
+    "YOUTUBE_COOKIES_KEY",
     "BlacklistRepository",
     "CoronaRepository",
     "MediaRepository",
@@ -38,6 +41,7 @@ class Repositories:
     timers: TimerRepository
     settings: SettingRepository
     blacklist: BlacklistRepository
+    bot_config: BotConfigRepository
     members: MemberRepository
     profiles: ProfileRepository
     quotes: QuoteRepository
@@ -51,6 +55,7 @@ class Repositories:
             timers=TimerRepository(db),
             settings=SettingRepository(db),
             blacklist=BlacklistRepository(db),
+            bot_config=BotConfigRepository(db),
             members=MemberRepository(db),
             profiles=ProfileRepository(db),
             quotes=QuoteRepository(db),
