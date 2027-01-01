@@ -58,16 +58,31 @@ def _escape_legacy_markdown(text: str) -> str:
     return text
 
 
-def build_caption(link: str, text: str | None) -> str | None:
-    """Compose the Telegram caption (max 1024 chars, legacy Markdown escaped)."""
-    if not text:
-        return None
-    suffix_len = len(link) + 1
-    caption = text
-    if len(caption) + suffix_len >= MAX_CAPTION:
-        keep = max(0, MAX_CAPTION - suffix_len - 3)
-        caption = caption[:keep] + "..."
-    return _escape_legacy_markdown(f"{link}\n{caption}")
+def build_caption(
+    link: str,
+    text: str | None,
+    username: str | None = None,
+    fullname: str | None = None,
+) -> str:
+    """Compose the Telegram caption (max 1024 chars, legacy Markdown escaped).
+
+    The link is always present (even for posts without a caption, e.g. IG stories or
+    photo albums), followed by ``@username (Full Name)`` when the API returned one.
+    """
+    header = link
+    if username:
+        author = f"@{username}"
+        if fullname and str(fullname).strip() and str(fullname).strip().lower() != str(username).strip().lower():
+            author += f" ({fullname})"
+        header = f"{link}\n{author}"
+    body = (text or "").strip()
+    if body:
+        suffix_len = len(header) + 2
+        if len(body) + suffix_len >= MAX_CAPTION:
+            keep = max(0, MAX_CAPTION - suffix_len - 3)
+            body = body[:keep] + "..."
+        header = f"{header}\n\n{body}"
+    return _escape_legacy_markdown(header)
 
 
 def parse_media_items(sosmed: str, payload: dict[str, Any], caption: str | None) -> list[dict[str, Any]]:

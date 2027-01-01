@@ -223,7 +223,12 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     caption_text = payload.get("caption") or payload.get("title") or ""
-    caption = build_caption(strip_query(url), caption_text)
+    caption = build_caption(
+        strip_query(url),
+        caption_text,
+        username=payload.get("username"),
+        fullname=payload.get("fullname"),
+    )
     items = parse_media_items(sosmed, payload, caption)
     if not items:
         fallback = payload.get("caption") or payload.get("text")

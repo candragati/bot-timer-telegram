@@ -51,7 +51,14 @@ class SocialTests(unittest.TestCase):
         self.assertIsNotNone(caption)
         self.assertLessEqual(len(caption), 1024)
         self.assertTrue(caption.endswith("..."))
-        self.assertIsNone(build_caption("https://a.example/p", None))
+        # the link is always part of the caption, even when the post has no text
+        self.assertEqual(build_caption("https://a.example/p", None), "https://a.example/p")
+        self.assertEqual(build_caption("https://a.example/p", ""), "https://a.example/p")
+        with_author = build_caption("https://a.example/p", "hi", username="user", fullname="Full Name")
+        self.assertIn("@user (Full Name)", with_author)
+        self.assertIn("https://a.example/p", with_author)
+        same_name = build_caption("https://a.example/p", None, username="user", fullname="User")
+        self.assertNotIn("(User)", same_name)
 
     def test_parse_media_items(self) -> None:
         payload = {
