@@ -73,6 +73,52 @@ async def _replace_wait(wait_msg: Message | None, update: Update, text: str,
     await _reply(update, text, **kwargs)
 
 
+def render_log_markdown(file_name: str, body: str, *, cut: int | None = None,
+                        pipeline: list[str] | None = None) -> str:
+    """Rich Markdown for a /log result: header line + fenced log body.
+
+    The fence only wraps the log lines (never the whole message), so the
+    header stays normal text and the log is monospaced without the gateway
+    turning the message into one code block.
+    """
+    from timerbot.infrastructure.telegram.live import code_block
+
+    body = body.rstrip("\n")
+    lines = body.count("\n") + 1 if body else 0
+    meta = [f"`{lines}` baris"]
+    if cut is not None:
+        meta.insert(0, f"`{cut}` baris terakhir")
+    if pipeline:
+        meta.append("filter " + "`" + " | ".join(pipeline) + "`")
+    header = f"📄 `{file_name}` · " + " · ".join(meta)
+    return f"{header}\n\n{code_block(body)}"
+
+
+async def _replace_wait_rich(wait_msg: Message | None, update: Update, context: ContextTypes.DEFAULT_TYPE,
+                             markdown: str, plain_text: str) -> None:
+    """Edit the ``wait...`` placeholder into a rich message (plain fallback)."""
+    from timerbot.infrastructure.telegram.rich import edit_rich, send_rich
+
+    chat_id = getattr(getattr(wait_msg, "chat", None), "id", None)
+    message_id = getattr(wait_msg, "message_id", None)
+    if wait_msg is not None and chat_id is not None and message_id is not None:
+        ok, _detail = await edit_rich(context, chat_id, message_id, markdown=markdown)
+        if ok:
+            return
+        # The placeholder cannot take rich content: send the rich result and
+        # drop the placeholder so the chat still shows ONE bubble.
+        ok, _detail = await send_rich(context, chat_id, markdown=markdown)
+        if ok:
+            with contextlib.suppress(Exception):
+                await wait_msg.delete()
+            return
+        await _replace_wait(wait_msg, update, plain_text, parse_mode=None)
+        return
+    ok, _detail = await send_rich(context, update.effective_chat.id, markdown=markdown)
+    if not ok:
+        await _reply(update, plain_text, parse_mode=None)
+
+
 async def _reply(update: Update, text: str, **kwargs: Any) -> Message | None:
     message = update.effective_message
     if message is None:
@@ -234,7 +280,10 @@ async def get_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 with contextlib.suppress(Exception):
                     await wait_msg.delete()
             else:
-                await _replace_wait(wait_msg, update, last_lines, parse_mode=None)
+                markdown = render_log_markdown(
+                    file_path.name, last_lines, cut=cut, pipeline=pipeline or None
+                )
+                await _replace_wait_rich(wait_msg, update, context, markdown, last_lines)
         else:
             content = await asyncio.to_thread(_read_bytes, file_path)
             masked = redact_ips(content.decode("utf-8", errors="replace")).encode()

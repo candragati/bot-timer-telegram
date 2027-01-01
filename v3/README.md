@@ -181,7 +181,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (509 tests)
+└── tests/                             offline unittest suite (511 tests)
 ```
 
 ### Layers and dependency rule
@@ -420,6 +420,12 @@ These are bugs in master that would crash or misbehave; feature intent is kept:
     `/log -show` renders a rich table of
     the log files with readable sizes; `/log -purge` truncates the active log
     (unlinking it would orphan the open file descriptor).
+    `/log -cut ...` results are rich messages: a header line (file, line count,
+    filter) plus the log body inside a ``` fence (the fence wraps only the body,
+    never the whole message); the `wait...` placeholder is edited via
+    `editMessageText.rich_message`, and if that is rejected the rich result is
+    sent and the placeholder deleted (still one bubble). `render_log_markdown`
+    builds the payload.
     Every `/log` output (text and document) is IP-redacted: `redact_ips` masks
     IPv4 quads to `168.-.-.-` (first octet kept) and IPv6 to `2001::-:-`; the
     same filter runs at write time via `RedactingFormatter`, so old lines on
@@ -477,7 +483,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **509 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **511 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |

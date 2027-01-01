@@ -606,6 +606,70 @@ class LogSingleFileTests(unittest.IsolatedAsyncioTestCase):
         wait = message.replies_to[0]
         self.assertIn("Tidak ada baris cocok", wait.edits[-1])
 
+    async def test_log_result_is_a_rich_message_with_fenced_body(self) -> None:
+        (self.log_dir / "srabat.log").write_text("alpha\nbeta\n", encoding="utf-8")
+        captured: list[tuple[str, dict]] = []
+
+        class FakeResponse:
+            def json(self):
+                return {"ok": True, "result": {"message_id": 1}}
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json=None):
+                captured.append((url, json))
+                return FakeResponse()
+
+        update, context = self.h.invoke("/log -cut 5 | grep beta", ["-cut", "5", "|", "grep", "beta"])
+        with patch(
+            "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
+            return_value=FakeClient(),
+        ):
+            await admin.get_log(update, context)
+        self.assertEqual(len(captured), 1)
+        url, payload = captured[0]
+        self.assertTrue(url.endswith("/editMessageText"))
+        markdown = payload["rich_message"]["markdown"]
+        # fence wraps only the log body, never the whole message
+        self.assertFalse(markdown.startswith("```"))
+        self.assertIn("`srabat.log`", markdown)
+        self.assertIn("beta", markdown)
+        self.assertIn("```\nbeta\n```", markdown)
+        self.assertIn("filter `grep beta`", markdown)
+
+    async def test_log_rich_edit_rejected_falls_back_to_plain_edit(self) -> None:
+        (self.log_dir / "srabat.log").write_text("alpha\nbeta\n", encoding="utf-8")
+
+        class FakeResponse:
+            def json(self):
+                return {"ok": False, "description": "Bad Request: rich_message invalid"}
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json=None):
+                return FakeResponse()
+
+        update, context = self.h.invoke("/log -cut 5", ["-cut", "5"])
+        message = update.effective_message
+        with patch(
+            "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
+            return_value=FakeClient(),
+        ):
+            await admin.get_log(update, context)
+        wait = message.replies_to[0]
+        self.assertEqual(message.replies, ["wait..."])
+        self.assertIn("beta", wait.edits[-1])
+
     async def test_log_output_redacts_ip_addresses(self) -> None:
         (self.log_dir / "srabat.log").write_text(
             "bot api http://168.107.88.149:8082/bot ready from 10.20.30.40\n",
