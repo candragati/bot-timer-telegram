@@ -20,6 +20,7 @@ import logging
 import os
 import shutil
 import subprocess
+import traceback
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -319,6 +320,10 @@ def _deno_candidates() -> list[Path]:
 
 #: Error text from the last auto-install attempt (for the chat report).
 LAST_INSTALL_ERROR = ""
+#: Full traceback of the last auto-install failure (for the chat report).
+LAST_INSTALL_TRACEBACK = ""
+#: Full traceback of the last download/probe failure (for the chat report).
+LAST_FAILURE_TRACEBACK = ""
 
 
 def _install_target(base_dir: Path | None = None) -> Path:
@@ -347,6 +352,14 @@ def _deno_target() -> Path:
     return candidates[0]
 
 
+def _file_size(path: Path) -> int:
+    """Size in bytes, ``0`` when the file is gone."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 def _nearest_existing(path: Path) -> Path:
     """First ancestor of ``path`` that exists (for a writability check)."""
     current = path
@@ -373,6 +386,7 @@ def ensure_js_runtime(base_dir: Path | None = None) -> str | None:
     if js_runtime() is not None:
         return next(iter(js_runtime()))
     globals()["LAST_INSTALL_ERROR"] = ""
+    globals()["LAST_INSTALL_TRACEBACK"] = ""
     # 2) an earlier auto-install may already be on disk — but only reuse it
     #    when it still runs; a corrupt/truncated binary is replaced below
     target = _install_target(base_dir)
@@ -428,17 +442,34 @@ def ensure_js_runtime(base_dir: Path | None = None) -> str | None:
         os.chmod(target, 0o755)
         logger.info("installed deno runtime at %s (%d byte)", target, target.stat().st_size)
         if not runtime_supported("deno", str(target)):
-            last_error = "biner deno hasil unduhan gagal smoke test"
-            logger.warning("installed deno at %s failed the smoke test", target)
-            target.unlink(missing_ok=True)
+            detail = LAST_RUNTIME_ERROR or runtime_version(str(target), "deno") or "unknown"
+            last_error = f"biner deno hasil unduhan gagal smoke test: {detail}"
+            globals()["LAST_INSTALL_ERROR"] = last_error
+            # The traceback for a smoke failure is a synthetic stack (there was
+            # no exception): record where it failed and the runtime output.
+            globals()["LAST_INSTALL_TRACEBACK"] = (
+                "deno smoke test failed\n"
+                f"  command: {_smoke_command('deno', str(target))[0]}\n"
+                f"  detail : {detail}\n"
+                f"  binary : {target} ({_file_size(target)} byte)\n"
+                f"  version: {runtime_version(str(target), 'deno')}"
+            )
+            logger.warning("installed deno at %s failed the smoke test (%s)", target, detail)
+            # A timeout means the machine is just slow to start the 100 MB
+            # binary: keep the download so the next `/cyt` retries it instead
+            # of pulling 43 MB again. A real execution error discards it.
+            if "time-out" not in (LAST_RUNTIME_ERROR or ""):
+                target.unlink(missing_ok=True)
             return None
         os.environ["YTDLP_JS_RUNTIME"] = f"deno:{target}"
         globals()["LAST_INSTALL_ERROR"] = ""
         return "deno"
     except Exception as exc:  # pragma: no cover - network/disk failure
-        last_error = str(exc) or type(exc).__name__
+        last_error = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
         globals()["LAST_INSTALL_ERROR"] = last_error
-        logger.warning("deno auto-install failed (target %s): %s", target, exc)
+        globals()["LAST_INSTALL_TRACEBACK"] = traceback.format_exc()
+        logger.warning("deno auto-install failed (target %s): %s\n%s",
+                       target, exc, traceback.format_exc())
         return None
 
 
@@ -520,37 +551,76 @@ def runtime_supported(runtime: str, path: str) -> bool:
     return runtime_smoke_test(runtime, path)
 
 
-def runtime_smoke_test(runtime: str, path: str) -> bool:
-    """Run a tiny script through the runtime; False when it cannot execute."""
-    script = "console.log('ok')"
+#: Why the last smoke test failed (stderr tail or "timeout"), for chat reports.
+LAST_RUNTIME_ERROR = ""
+
+#: A first deno run spawns/decompresses the ~100 MB binary; a slow VM can take
+#: well over the 15 s used before, which looked like "the runtime is broken".
+SMOKE_TEST_TIMEOUT = 60
+
+
+def _smoke_command(runtime: str, path: str) -> tuple[list[str], bool]:
+    """argv + whether the script goes through stdin (else ``-e``)."""
     if runtime == "deno":
-        command = [path, "run", "--no-config", "--no-prompt", "--no-remote", "--no-npm", "-"]
-    elif runtime == "node":
-        command = [path, "-"]
-    elif runtime == "bun":
-        command = [path, "-"]
-    elif runtime == "quickjs":
-        command = [path, "-e", script]
+        return [path, "run", "--no-config", "--no-prompt", "--no-remote", "--no-npm", "-"], True
+    if runtime in {"node", "bun"}:
+        return [path, "-"], True
+    if runtime == "quickjs":
+        return [path, "-e", "console.log('ok')"], False
+    return [], False
+
+
+def _smoke_env(runtime: str, path: str) -> dict:
+    """Environment for the smoke run: a private cache dir under storage/."""
+    env = dict(os.environ)
+    if runtime == "deno":
+        # The bot's HOME may be read-only; without a writable DENO_DIR deno
+        # aborts before evaluating the script.
+        env.setdefault("DENO_DIR", str(Path(path).parent / ".deno_cache"))
+    return env
+
+
+def runtime_smoke_test(runtime: str, path: str, *, timeout: float | None = None) -> bool:
+    """Run a tiny script through the runtime; False when it cannot execute.
+
+    A deno first run unpacks ~100 MB of caches, so the timeout is generous
+    (60 s) and configurable; a time-out is recorded separately so a slow
+    machine is not mistaken for a broken binary (retried with a longer limit).
+    """
+    global LAST_RUNTIME_ERROR
+    command, via_stdin = _smoke_command(runtime, path)
+    if not command:
+        return True
+    limit = timeout or SMOKE_TEST_TIMEOUT
+    attempts = [limit]
+    if runtime == "deno":
+        attempts.append(max(limit * 3, 180))  # slow VM: one longer retry
+    for attempt, wait in enumerate(attempts):
         try:
             completed = subprocess.run(  # noqa: S603 - fixed argv
-                command, capture_output=True, text=True, timeout=15
+                command,
+                input="console.log('ok')" if via_stdin else None,
+                capture_output=True,
+                text=True,
+                timeout=wait,
+                env=_smoke_env(runtime, path),
             )
-        except Exception:
+        except subprocess.TimeoutExpired:
+            LAST_RUNTIME_ERROR = f"{runtime}: smoke test time-out ({wait:.0f}s)"
+            if attempt + 1 < len(attempts):
+                logger.info("smoke test timed out after %.0fs, retrying with a longer limit", wait)
+                continue
             return False
-        return "ok" in (completed.stdout or "")
-    else:
-        return True
-    try:
-        completed = subprocess.run(  # noqa: S603 - fixed argv
-            command,
-            input=script,
-            capture_output=True,
-            text=True,
-            timeout=15,
+        except Exception as exc:
+            LAST_RUNTIME_ERROR = f"{runtime}: {exc}"
+            return False
+        ok = (completed.returncode == 0 or runtime == "quickjs") and "ok" in (completed.stdout or "")
+        LAST_RUNTIME_ERROR = "" if ok else (
+            f"{runtime}: exit {completed.returncode} "
+            f"{(completed.stderr or completed.stdout or '').strip()[:200]}"
         )
-    except Exception:
-        return False
-    return completed.returncode == 0 and "ok" in (completed.stdout or "")
+        return ok
+    return False
 
 
 def _candidate_paths(runtime: str) -> list[str]:
@@ -1082,6 +1152,7 @@ def download_sync(
                 audio_format=audio_format,
             )
         except Exception as exc:  # pragma: no cover - binary failure
+            globals()["LAST_FAILURE_TRACEBACK"] = traceback.format_exc()
             return Download(path=None, error=hint_error(str(exc)))
     try:
         from yt_dlp import YoutubeDL
@@ -1160,8 +1231,10 @@ def download_sync(
                 webpage_url=meta["webpage_url"] or url,
             )
     except DownloadError as exc:
+        globals()["LAST_FAILURE_TRACEBACK"] = traceback.format_exc()
         return Download(path=None, error=hint_error(str(exc)))
     except Exception as exc:  # pragma: no cover - network/format failures
+        globals()["LAST_FAILURE_TRACEBACK"] = traceback.format_exc()
         return Download(path=None, error=hint_error(str(exc)))
 
 

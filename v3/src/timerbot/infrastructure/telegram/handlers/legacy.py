@@ -15,6 +15,7 @@ import base64
 import logging
 import re
 import tempfile
+import traceback
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -425,7 +426,7 @@ async def _ensure_runtime(context, status) -> None:
     from timerbot.infrastructure.integrations import youtube
 
     if youtube.js_runtime() is not None:
-        return
+        return True
     runtime = get_runtime(context)
     base_dir = runtime.settings.base_dir
     target = Path(base_dir) / youtube.DENO_STORE_DIR / youtube.DENO_BINARY
@@ -440,12 +441,18 @@ async def _ensure_runtime(context, status) -> None:
     )
     if installed is None:
         detail = youtube.LAST_INSTALL_ERROR or "unduhan gagal"
-        await _edit_status_text(
-            context, status,
+        tb = youtube.LAST_INSTALL_TRACEBACK
+        logger.warning("/cyt js runtime install traceback:\n%s", tb or "(none)")
+        text = (
             f"❌ Gagal menyiapkan JS runtime: {detail}\n"
             f"Target: `{target}`\n"
-            "Coba `/cyt` lagi, atau periksa akses GitHub dari server.",
+            "Coba `/cyt` lagi, atau periksa akses GitHub dari server."
         )
+        if tb:
+            text += f"\n\n```\n{tb[-1500:].strip()}\n```"
+        await _edit_status_text(context, status, text)
+        return False
+    return True
 
 
 async def _ensure_ytdlp(context, status) -> None:
@@ -586,7 +593,8 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
     status = await message.reply_text("⏳ Mengunduh video...")
     from timerbot.infrastructure.integrations import youtube_cookies
 
-    await _ensure_runtime(context, status)
+    if not await _ensure_runtime(context, status):
+        return
     await _ensure_ytdlp(context, status)
     if not youtube.available() and not youtube.ytdlp_binary():
         logger.warning("/cyt: yt-dlp is not installed")
@@ -615,12 +623,26 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
             download = await asyncio.to_thread(
                 youtube.download_sync, url, out_dir=out_dir, cookies=cookie_arg
             )
+        except Exception as exc:  # yt-dlp/youtube must never raise, but guard anyway
+            tb = traceback.format_exc()
+            globals()["LAST_FAILURE_TRACEBACK"] = tb
+            logger.warning("/cyt download raised url=%s: %s\n%s", url, exc, tb)
+            await status.edit_text(
+                f"❌ Gagal mengunduh: {type(exc).__name__}: {exc}\n\n"
+                f"```\n{tb[-1200:].strip()}\n```"
+            )
+            return
         finally:
             if temp_cookies is not None:
                 temp_cookies.unlink(missing_ok=True)
         if not download.ok or download.path is None:
-            logger.warning("/cyt download failed url=%s error=%s", url, download.error)
-            await status.edit_text(f"❌ Gagal mengunduh: {download.error or 'unknown'}")
+            tb = youtube.LAST_FAILURE_TRACEBACK
+            logger.warning("/cyt download failed url=%s error=%s\n%s",
+                           url, download.error, tb or "(no traceback)")
+            text = f"❌ Gagal mengunduh: {download.error or 'unknown'}"
+            if tb:
+                text += f"\n\n```\n{tb[-1200:].strip()}\n```"
+            await status.edit_text(text)
             return
         video_id = download.video_id or info.video_id
         watch = download.webpage_url or info.webpage_url or url
@@ -754,7 +776,8 @@ async def yt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     )
     from timerbot.infrastructure.integrations import youtube_cookies
 
-    await _ensure_runtime(context, status)
+    if not await _ensure_runtime(context, status):
+        return
     await _ensure_ytdlp(context, status)
     if not youtube.available() and not youtube.ytdlp_binary():
         await _edit_status_text(context, status, "yt-dlp belum terpasang")
@@ -784,9 +807,13 @@ async def yt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                     cookies=cookie_arg,
                 )
             if not download.ok or download.path is None:
+                tb = youtube.LAST_FAILURE_TRACEBACK
+                text = f"❌ Gagal mengunduh {label}: {download.error or 'unknown'}"
+                if tb:
+                    text += f"\n\n```\n{tb[-1200:].strip()}\n```"
                 await context.bot.edit_message_text(
                     chat_id=status.chat.id, message_id=status.message_id,
-                    text=f"❌ Gagal mengunduh {label}: {download.error or 'unknown'}",
+                    text=text,
                 )
                 return
             thumbnail = await asyncio.to_thread(

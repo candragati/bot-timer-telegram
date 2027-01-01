@@ -137,7 +137,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (447 tests)
+└── tests/                             offline unittest suite (454 tests)
 ```
 
 ### Layers and dependency rule
@@ -422,7 +422,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **447 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **454 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -521,7 +521,14 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   `project_roots()` enumerates BASE_DIR, the cwd and their parents, a read-only
   root falls back to the first writable one, downloads are streamed with a
   Content-Length check (a truncated 43 MB zip used to fail silently), and the
-  status shows the target path plus the install error. The failure hint ends
+  status shows the target path plus the install error. Failures are reported with
+  a real traceback: `LAST_INSTALL_TRACEBACK` (auto-install exception, logged and
+  quoted in the chat status) and `LAST_FAILURE_TRACEBACK` (probe/download
+  exception, also quoted); a probe exception no longer escapes the handler.
+  The deno smoke test gives deno a private `DENO_DIR` under `storage/`, retries
+  a time-out once with a 3x longer limit, and keeps the binary on a time-out
+  instead of re-downloading 43 MB. `/cyt` stops right after a failed runtime
+  install instead of trying to download anyway. The failure hint ends
   with a `🔧` diagnostic line naming the chosen runtime and any rejected ones
   (`ditolak: node 18.19.0 @ /path (butuh >= 22.0.0)`). The lookup resolves
   against the package `BASE_DIR`, not the process cwd (PM2 starts the bot from

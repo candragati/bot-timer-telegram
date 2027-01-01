@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -794,6 +795,102 @@ class JsRuntimeBootstrapTests(unittest.TestCase):
                 self.assertEqual(youtube.js_runtime(), {"deno": {"path": str(target)}})
 
 
+class TracebackReportingTests(unittest.TestCase):
+    """Failures must expose a real traceback, not a generic message."""
+
+    def test_install_failure_records_a_full_traceback(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with TemporaryDirectory() as tmp, patch.object(
+            youtube, "js_runtime", return_value=None
+        ), patch("urllib.request.urlopen", side_effect=OSError("network unreachable")), patch.dict(
+            "os.environ", {"YTDLP_JS_RUNTIME": ""}
+        ):
+            self.assertIsNone(youtube.ensure_js_runtime(Path(tmp)))
+        self.assertIn("OSError", youtube.LAST_INSTALL_ERROR)
+        self.assertIn("network unreachable", youtube.LAST_INSTALL_ERROR)
+        self.assertIn("Traceback (most recent call last)", youtube.LAST_INSTALL_TRACEBACK)
+        self.assertIn("urllib", youtube.LAST_INSTALL_TRACEBACK)
+
+    def test_smoke_failure_records_diagnostic_detail(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        import io
+        import zipfile
+
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as zf:
+            zf.writestr("deno", DENO_STUB)
+        payload = buffer.getvalue()
+
+        class R:
+            headers = {"Content-Length": str(len(payload))}
+            _pos = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self, n=-1):
+                chunk = payload[self._pos : self._pos + (n if n and n > 0 else len(payload))]
+                self._pos += len(chunk)
+                return chunk
+
+        with TemporaryDirectory() as tmp, patch.object(
+            youtube, "js_runtime", return_value=None
+        ), patch("urllib.request.urlopen", return_value=R()), patch.object(
+            youtube, "runtime_supported", return_value=False
+        ), patch.object(youtube, "runtime_version", return_value=(2, 9, 10)), patch.object(
+            youtube, "LAST_RUNTIME_ERROR", "deno: exit 1 error: version check failed"
+        ), patch.dict("os.environ", {"YTDLP_JS_RUNTIME": ""}):
+            self.assertIsNone(youtube.ensure_js_runtime(Path(tmp)))
+        self.assertIn("smoke test", youtube.LAST_INSTALL_ERROR)
+        self.assertIn("deno", youtube.LAST_INSTALL_TRACEBACK)
+
+
+class SmokeTestRobustnessTests(unittest.TestCase):
+    """A slow first deno start must not be mistaken for a broken binary."""
+
+    def test_timeout_is_retried_with_a_longer_limit(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        calls: list[float] = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(kwargs.get("timeout"))
+            if len(calls) == 1:
+                raise subprocess.TimeoutExpired(argv[0], kwargs.get("timeout") or 0)
+            return SimpleNamespace(returncode=0, stdout="ok\n", stderr="")
+
+        with patch("subprocess.run", side_effect=fake_run):
+            self.assertTrue(youtube.runtime_smoke_test("deno", "/x/deno", timeout=1))
+        self.assertEqual(len(calls), 2)
+        self.assertGreater(calls[1], calls[0])
+
+    def test_message_timeout_is_recorded(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("deno", 1)):
+            self.assertFalse(youtube.runtime_smoke_test("deno", "/x/deno", timeout=1))
+        self.assertIn("time-out", youtube.LAST_RUNTIME_ERROR)
+
+    def test_deno_gets_a_private_cache_dir(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        env = youtube._smoke_env("deno", "/opt/storage/deno")
+        self.assertTrue(env["DENO_DIR"].endswith(".deno_cache"))
+
+    def test_failed_smoke_test_records_stderr(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        completed = SimpleNamespace(returncode=1, stdout="", stderr="error: cache corrupt\n")
+        with patch("subprocess.run", return_value=completed):
+            self.assertFalse(youtube.runtime_smoke_test("deno", "/x/deno", timeout=1))
+        self.assertIn("cache corrupt", youtube.LAST_RUNTIME_ERROR)
+
+
 class ProjectRootTests(unittest.TestCase):
     """The install dir must never depend on where PM2 happened to start the bot."""
 
@@ -942,6 +1039,29 @@ class CytHandlerTests(unittest.IsolatedAsyncioTestCase):
             any("yt-dlp belum terpasang" in text for text in status.edits),
             status.edits,
         )
+
+    async def test_runtime_install_failure_stops_the_download(self) -> None:
+        update, context = self.h.invoke(
+            "/cyt https://youtu.be/fKRmN7Ro1B0", ["https://youtu.be/fKRmN7Ro1B0"]
+        )
+        probes: list[str] = []
+
+        def fake_probe(url, **kwargs):
+            probes.append(url)
+            return youtube.VideoInfo()
+
+        with patch.object(youtube, "js_runtime", return_value=None), patch.object(
+            youtube, "ensure_js_runtime", return_value=None
+        ), patch.object(
+            youtube, "LAST_INSTALL_ERROR", "unduhan tidak lengkap (5 dari 43 byte)"
+        ), patch.object(youtube, "probe_sync", side_effect=fake_probe):
+            await legacy.cyt(update, context)
+        message = update.effective_message
+        self.assertTrue(message.replies_to, message.replies)
+        edits = message.replies_to[0].edits
+        self.assertTrue(any("Gagal menyiapkan JS runtime" in e for e in edits), edits)
+        self.assertTrue(any("tidak lengkap" in e for e in edits))
+        self.assertEqual(probes, [])
 
     async def test_download_failure_is_reported(self) -> None:
         update, context = self.h.invoke(
