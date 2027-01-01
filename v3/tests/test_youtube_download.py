@@ -795,6 +795,64 @@ class JsRuntimeBootstrapTests(unittest.TestCase):
                 self.assertEqual(youtube.js_runtime(), {"deno": {"path": str(target)}})
 
 
+class Pm2EnvironmentTests(unittest.TestCase):
+    """PM2 exports NODE_CHANNEL_FD=3; deno dies with "Failed to open IPC channel"."""
+
+    def test_child_env_drops_node_channel_vars(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.dict(
+            "os.environ",
+            {"NODE_CHANNEL_FD": "3", "NODE_CHANNEL_SERIALIZATION_MODE": "json", "PATH": "/usr/bin"},
+            clear=True,
+        ):
+            env = youtube.child_env()
+        self.assertNotIn("NODE_CHANNEL_FD", env)
+        self.assertNotIn("NODE_CHANNEL_SERIALIZATION_MODE", env)
+        self.assertEqual(env["PATH"], "/usr/bin")
+
+    def test_child_env_keeps_given_extras(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.dict("os.environ", {"NODE_CHANNEL_FD": "3"}, clear=False):
+            env = youtube.child_env({"DENO_DIR": "/tmp/deno_cache"})
+        self.assertEqual(env["DENO_DIR"], "/tmp/deno_cache")
+
+    def test_smoke_env_has_no_node_channel_fd(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.dict("os.environ", {"NODE_CHANNEL_FD": "3"}, clear=False):
+            env = youtube._smoke_env("deno", "/opt/storage/deno")
+        self.assertNotIn("NODE_CHANNEL_FD", env)
+        self.assertIn("DENO_DIR", env)
+
+    def test_import_removes_the_pm2_vars_from_os_environ(self) -> None:
+        """The Python yt-dlp path copies os.environ for deno, so drop them there too."""
+        import importlib
+
+        from timerbot.infrastructure.integrations import youtube
+
+        with patch.dict("os.environ", {"NODE_CHANNEL_FD": "3"}, clear=False):
+            importlib.reload(youtube)
+            self.assertNotIn("NODE_CHANNEL_FD", os.environ)
+        importlib.reload(youtube)
+
+    def test_smoke_test_passes_when_node_channel_fd_is_in_the_environment(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        captured: dict = {}
+
+        def fake_run(argv, **kwargs):
+            captured.update(kwargs.get("env") or {})
+            return SimpleNamespace(returncode=0, stdout="ok\n", stderr="")
+
+        with patch.dict("os.environ", {"NODE_CHANNEL_FD": "3"}, clear=False), patch(
+            "subprocess.run", side_effect=fake_run
+        ):
+            self.assertTrue(youtube.runtime_smoke_test("deno", "/x/deno"))
+        self.assertNotIn("NODE_CHANNEL_FD", captured)
+
+
 class TracebackReportingTests(unittest.TestCase):
     """Failures must expose a real traceback, not a generic message."""
 

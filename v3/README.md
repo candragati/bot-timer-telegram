@@ -137,7 +137,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (454 tests)
+└── tests/                             offline unittest suite (459 tests)
 ```
 
 ### Layers and dependency rule
@@ -422,7 +422,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **454 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **459 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -528,7 +528,13 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   The deno smoke test gives deno a private `DENO_DIR` under `storage/`, retries
   a time-out once with a 3x longer limit, and keeps the binary on a time-out
   instead of re-downloading 43 MB. `/cyt` stops right after a failed runtime
-  install instead of trying to download anyway. The failure hint ends
+  install instead of trying to download anyway. **PM2 environment**: PM2 exports
+  `NODE_CHANNEL_FD=3` to its children and deno aborts with `Failed to open IPC
+  channel from NODE_CHANNEL_FD (3): fd is not from BiPipe` (reproduced locally
+  with that one variable). The module strips `NODE_CHANNEL_FD`,
+  `NODE_CHANNEL_SERIALIZATION_MODE` and `NODE_UNIQUE_ID` from `os.environ` at
+  import and every subprocess (runtime version check, smoke test, yt-dlp
+  binary) gets `child_env()` without them. The failure hint ends
   with a `🔧` diagnostic line naming the chosen runtime and any rejected ones
   (`ditolak: node 18.19.0 @ /path (butuh >= 22.0.0)`). The lookup resolves
   against the package `BASE_DIR`, not the process cwd (PM2 starts the bot from

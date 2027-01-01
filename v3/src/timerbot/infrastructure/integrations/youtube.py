@@ -497,6 +497,7 @@ def runtime_version(path: str, runtime: str) -> tuple[int, ...] | None:
             capture_output=True,
             text=True,
             timeout=10,
+            env=child_env(),
         )
     except Exception:
         return None
@@ -570,14 +571,42 @@ def _smoke_command(runtime: str, path: str) -> tuple[list[str], bool]:
     return [], False
 
 
+#: PM2 (and node cluster parents) export these to children; deno reads
+#: NODE_CHANNEL_FD and dies with "Failed to open IPC channel from
+#: NODE_CHANNEL_FD (3): fd is not from BiPipe". Every child we spawn gets a
+#: clean environment without them, and they are dropped from ``os.environ`` at
+#: import so the Python yt-dlp path (which copies os.environ for deno) is fixed
+#: as well — the Python bot process never uses PM2's node IPC.
+_NODE_PARENT_VARS = (
+    "NODE_CHANNEL_FD",
+    "NODE_CHANNEL_SERIALIZATION_MODE",
+    "NODE_UNIQUE_ID",
+)
+for _name in _NODE_PARENT_VARS:
+    os.environ.pop(_name, None)
+
+
+def child_env(extra: dict | None = None) -> dict:
+    """Environment for runtime/yt-dlp subprocesses: no inherited node IPC vars.
+
+    The bot often runs under PM2, which passes ``NODE_CHANNEL_FD`` down; deno
+    and node treat it as an IPC channel and abort. Removing the variable (the
+    fd itself is not inherited unless passed explicitly) makes them work.
+    """
+    env = {key: value for key, value in os.environ.items() if key not in _NODE_PARENT_VARS}
+    if extra:
+        env.update(extra)
+    return env
+
+
 def _smoke_env(runtime: str, path: str) -> dict:
     """Environment for the smoke run: a private cache dir under storage/."""
-    env = dict(os.environ)
+    extra: dict = {}
     if runtime == "deno":
         # The bot's HOME may be read-only; without a writable DENO_DIR deno
         # aborts before evaluating the script.
-        env.setdefault("DENO_DIR", str(Path(path).parent / ".deno_cache"))
-    return env
+        extra["DENO_DIR"] = os.environ.get("DENO_DIR") or str(Path(path).parent / ".deno_cache")
+    return child_env(extra)
 
 
 def runtime_smoke_test(runtime: str, path: str, *, timeout: float | None = None) -> bool:
@@ -751,7 +780,8 @@ def ytdlp_binary() -> str | None:
 def _binary_version(path: Path) -> str:
     try:
         completed = subprocess.run(  # noqa: S603 - fixed argv
-            [str(path), "--version"], capture_output=True, text=True, timeout=30
+            [str(path), "--version"], capture_output=True, text=True, timeout=30,
+            env=child_env(),
         )
     except Exception:
         return ""
@@ -885,7 +915,8 @@ def _run_binary(args: list[str], timeout: float = 900.0) -> tuple[bool, str, str
         return False, "", "yt-dlp binary tidak tersedia"
     try:
         completed = subprocess.run(  # noqa: S603 - argv list, no shell
-            [binary, *args], capture_output=True, text=True, timeout=timeout
+            [binary, *args], capture_output=True, text=True, timeout=timeout,
+            env=child_env(),
         )
     except subprocess.TimeoutExpired:
         return False, "", "yt-dlp time-out"
