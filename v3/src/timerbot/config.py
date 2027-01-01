@@ -69,6 +69,7 @@ class Settings:
     git_branch: str = ""  # empty = current checked-out branch
     restart_file: Path = Path("/tmp/bot_restart_info.json")
     api_socmed_base: str | None = None
+    api_socmed_token: str | None = None
     youtube_api_key: str | None = None
     mathpix_app_id: str | None = None
     mathpix_app_key: str | None = None
@@ -133,6 +134,7 @@ def load_settings(
         git_branch=(source.get("GIT_BRANCH") or "").strip(),
         restart_file=Path(source.get("RESTART_FILE") or "/tmp/bot_restart_info.json"),
         api_socmed_base=source.get("API_SOCMED") or None,
+        api_socmed_token=source.get("API_SOCMED_TOKEN") or None,
         youtube_api_key=source.get("QKEY") or None,
         mathpix_app_id=source.get("MATHPIX_APP_ID") or None,
         mathpix_app_key=source.get("MATHPIX_APP_KEY") or None,

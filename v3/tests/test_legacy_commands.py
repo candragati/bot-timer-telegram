@@ -77,8 +77,24 @@ class LegacyCommandTests(unittest.IsolatedAsyncioTestCase):
             "/cm https://www.instagram.com/p/abc/", ["https://www.instagram.com/p/abc/"]
         )
         await legacy.cm(update, context)
-        self.assertEqual(client.calls[0][1], "http://api.test/api/ig?url=https://www.instagram.com/p/abc/")
+        self.assertEqual(client.calls[0][1], "http://api.test/api/ig?url=https%3A%2F%2Fwww.instagram.com%2Fp%2Fabc%2F")
         self.assertTrue(any(name == "send_media_group" for name, _a, _k in self.h.bot.calls))
+
+    async def test_cm_sends_api_token_header(self) -> None:
+        client = FakeLegacyClient(
+            get=FakeResponse({
+                "success": True,
+                "caption": "cap",
+                "media": [{"url": "https://cdn.test/1.jpg"}],
+            })
+        )
+        self.with_client(client, api_socmed_base="http://api.test", api_socmed_token="tok-123")
+        update, context = self.invoke(
+            "/cm https://www.instagram.com/p/abc/", ["https://www.instagram.com/p/abc/"]
+        )
+        await legacy.cm(update, context)
+        headers = client.calls[0][2].get("headers") or {}
+        self.assertEqual(headers.get("x-api-token"), "tok-123")
 
     async def test_cm_reports_api_failure(self) -> None:
         client = FakeLegacyClient(get=FakeResponse({"success": False, "msg": "gagal total"}))

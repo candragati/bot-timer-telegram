@@ -18,7 +18,7 @@ import tempfile
 import time
 import traceback
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 from telegram import InputMediaPhoto, InputMediaVideo, Update
@@ -152,9 +152,12 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             parse_mode="Markdown",
         )
         return
-    link = f"{base.rstrip('/')}/{sosmed}?url={url}"
+    link = f"{base.rstrip('/')}/{sosmed}?url={quote(url, safe='')}"
+    headers = {}
+    if settings.api_socmed_token:
+        headers["x-api-token"] = settings.api_socmed_token
     try:
-        response = await runtime.integrations.legacy.client.get(link, timeout=30.0)
+        response = await runtime.integrations.legacy.client.get(link, headers=headers, timeout=60.0)
         payload = response.json()
     except Exception as exc:
         logger.error("API request failed: %s", exc)
