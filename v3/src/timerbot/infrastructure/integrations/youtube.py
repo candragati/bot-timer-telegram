@@ -179,7 +179,9 @@ def runtime_diagnostic() -> str:
     if ytdlp_broken():
         parts.append("VERSI RUSAK (2026.10.21/26) — upgrade ke >= 2026.11.23")
     if use_binary():
-        parts.append("backend binary yt-dlp_linux")
+        binary = ytdlp_binary() or ""
+        binary_version = _binary_version(Path(binary)) if binary else ""
+        parts.append(f"backend binary yt-dlp_linux {binary_version}".strip())
     rejected = rejected_runtimes()
     if rejected:
         parts.append("ditolak: " + "; ".join(rejected[:3]))
@@ -326,14 +328,17 @@ def ensure_js_runtime(base_dir: Path | None = None) -> str | None:
     import shutil
     import zipfile
 
-    # 1) anything already available wins (no download)
+    # 1) anything already available (version + smoke-tested) wins, no download
     if js_runtime() is not None:
         return next(iter(js_runtime()))
-    # 2) an earlier auto-install may already be on disk
+    # 2) an earlier auto-install may already be on disk — but only reuse it
+    #    when it still runs; a corrupt/truncated binary is replaced below
     target = _deno_target() if base_dir is None else Path(base_dir) / DENO_STORE_DIR / DENO_BINARY
-    if target.is_file() and os.access(target, os.X_OK):
+    if target.is_file() and os.access(target, os.X_OK) and runtime_supported("deno", str(target)):
         os.environ["YTDLP_JS_RUNTIME"] = f"deno:{target}"
         return "deno"
+    if target.is_file():
+        logger.warning("stored deno at %s failed the smoke test; re-installing", target)
     url = _DENO_URLS.get(platform.machine().lower())
     if not url:
         return None
@@ -423,14 +428,54 @@ def _version_token(line: str) -> str:
 
 
 def runtime_supported(runtime: str, path: str) -> bool:
-    """True when ``path`` is a ``runtime`` binary at/above yt-dlp's minimum."""
+    """True when ``path`` is a ``runtime`` binary at/above yt-dlp's minimum.
+
+    Also run a one-line smoke test: a binary can answer ``--version`` fine and
+    still fail when actually executing a script (a corrupted deno cache, a
+    wrapper that swallows stdin). yt-dlp would accept it, fail the challenge
+    and report only "Requested format is not available", so the broken runtime
+    is filtered out here instead.
+    """
     minimum = MIN_RUNTIME_VERSIONS.get(runtime)
     version = runtime_version(path, runtime)
     if version is None:
         return False
-    if minimum is None:
+    if minimum is not None and version < minimum:
+        return False
+    return runtime_smoke_test(runtime, path)
+
+
+def runtime_smoke_test(runtime: str, path: str) -> bool:
+    """Run a tiny script through the runtime; False when it cannot execute."""
+    script = "console.log('ok')"
+    if runtime == "deno":
+        command = [path, "run", "--no-config", "--no-prompt", "--no-remote", "--no-npm", "-"]
+    elif runtime == "node":
+        command = [path, "-"]
+    elif runtime == "bun":
+        command = [path, "-"]
+    elif runtime == "quickjs":
+        command = [path, "-e", script]
+        try:
+            completed = subprocess.run(  # noqa: S603 - fixed argv
+                command, capture_output=True, text=True, timeout=15
+            )
+        except Exception:
+            return False
+        return "ok" in (completed.stdout or "")
+    else:
         return True
-    return version >= minimum
+    try:
+        completed = subprocess.run(  # noqa: S603 - fixed argv
+            command,
+            input=script,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except Exception:
+        return False
+    return completed.returncode == 0 and "ok" in (completed.stdout or "")
 
 
 def _candidate_paths(runtime: str) -> list[str]:
@@ -655,7 +700,18 @@ def _binary_common_args(cookies: str | None, runtime: dict | None = None) -> lis
 
     ``runtime`` overrides the auto-chosen runtime (used by the retry loop).
     """
-    args: list[str] = ["--no-warnings", "--no-progress", "--no-playlist", "--socket-timeout", "30", "--retries", "3"]
+    # NOTE: no --no-warnings here. yt-dlp prints the real reason a JS runtime
+    # failed ("Error solving 2 challenge requests using deno provider: ...")
+    # as a WARNING; suppressing warnings left only the generic "Requested
+    # format is not available" and made every failure look identical.
+    args: list[str] = [
+        "--no-progress",
+        "--no-playlist",
+        "--socket-timeout",
+        "30",
+        "--retries",
+        "3",
+    ]
     location = ffmpeg_location()
     if location:
         args += ["--ffmpeg-location", location]
@@ -1042,6 +1098,17 @@ def download_sync(
 
 #: Fragments in yt-dlp errors -> a short actionable hint for the chat.
 ERROR_HINTS: tuple[tuple[str, str], ...] = (
+    (
+        "error solving",  # first line when the JS runtime itself failed
+        "JS runtime gagal menjalankan challenge solver (lihat pesan di atas). "
+        "Kalau deno rusak/terpotong: hapus `storage/deno` lalu ulangi `/cyt` "
+        "(bot akan mengunduhnya lagi).",
+    ),
+    (
+        "error running deno process",
+        "deno gagal dijalankan (biner rusak/versi salah). Hapus `storage/deno` "
+        "lalu ulangi `/cyt`.",
+    ),
     (
         "requested format is not available",
         "format tidak tersedia: JS challenge yt-dlp perlu JS runtime + cookies. "

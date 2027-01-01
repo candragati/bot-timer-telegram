@@ -18,8 +18,17 @@ from unittest.mock import patch
 from timerbot.infrastructure.integrations import youtube
 from timerbot.infrastructure.telegram.handlers import legacy
 
-#: Executable stub whose ``--version`` passes yt-dlp's deno minimum (2.3.0).
-DENO_STUB = b"#!/bin/sh\necho 'deno 2.9.10 (stable)'\n"
+#: Executable stub that answers ``--version`` (deno 2.9.10, above yt-dlp's
+#: 2.3.0 minimum) and the smoke test (``console.log`` on stdin -> ``ok``).
+DENO_STUB = b"""#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo 'deno 2.9.10 (stable, release)'
+  exit 0
+fi
+cat >/dev/null
+echo ok
+exit 0
+"""
 from tests.support import BotHarness
 
 
@@ -493,14 +502,31 @@ class RuntimeVersionTests(unittest.TestCase):
 
         with patch(
             "subprocess.run",
-            return_value=SimpleNamespace(stdout="v22.23.5\n", stderr=""),
-        ):
+            return_value=SimpleNamespace(stdout="v22.23.5\n", stderr="", returncode=0),
+        ), patch.object(youtube, "runtime_smoke_test", return_value=True):
             self.assertTrue(youtube.runtime_supported("node", "/usr/local/bin/node"))
         with patch(
             "subprocess.run",
-            return_value=SimpleNamespace(stdout="deno 2.9.10\n", stderr=""),
-        ):
+            return_value=SimpleNamespace(stdout="deno 2.9.10\n", stderr="", returncode=0),
+        ), patch.object(youtube, "runtime_smoke_test", return_value=True):
             self.assertTrue(youtube.runtime_supported("deno", "/x/deno"))
+
+    def test_broken_deno_fails_the_smoke_test(self) -> None:
+        """A deno that prints a version but dies running a script must be rejected."""
+        from timerbot.infrastructure.integrations import youtube
+
+        completed = SimpleNamespace(stdout="", stderr="error: cache corrupt", returncode=1)
+        with patch.object(youtube, "runtime_version", return_value=(2, 9, 10)), patch(
+            "subprocess.run", return_value=completed
+        ):
+            self.assertFalse(youtube.runtime_supported("deno", "/broken/deno"))
+
+    def test_smoke_test_passes_for_a_working_runtime(self) -> None:
+        from timerbot.infrastructure.integrations import youtube
+
+        completed = SimpleNamespace(stdout="ok\n", stderr="", returncode=0)
+        with patch("subprocess.run", return_value=completed):
+            self.assertTrue(youtube.runtime_smoke_test("deno", "/x/deno"))
 
     def test_deno_below_minimum_is_rejected(self) -> None:
         from timerbot.infrastructure.integrations import youtube

@@ -137,7 +137,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (437 tests)
+└── tests/                             offline unittest suite (439 tests)
 ```
 
 ### Layers and dependency rule
@@ -422,7 +422,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **437 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **439 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -506,7 +506,13 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
   wrapper rejecting `--permission`) is retried with the next supported runtime
   (`_runtime_choices` / `_binary_attempts`); non-challenge errors are not
   retried. The binary error keeps the whole stderr tail (the generic last line
-  alone hid "n challenge solving failed"). The failure hint ends
+  alone hid "n challenge solving failed"). The binary is launched WITHOUT
+  `--no-warnings`: yt-dlp prints the real reason a runtime failed
+  ("Error solving 2 challenge requests using deno provider: ...") as a
+  WARNING. `runtime_smoke_test()` pipes a one-line script through every
+  candidate runtime, so a deno that answers `--version` but cannot execute
+  (corrupt cache, truncated binary) is rejected and `ensure_js_runtime()`
+  re-downloads it. The failure hint ends
   with a `🔧` diagnostic line naming the chosen runtime and any rejected ones
   (`ditolak: node 18.19.0 @ /path (butuh >= 22.0.0)`). The lookup resolves
   against the package `BASE_DIR`, not the process cwd (PM2 starts the bot from
