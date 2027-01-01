@@ -437,7 +437,7 @@ script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.
 * `/restart_pull` resolves the branch automatically: `GIT_BRANCH` when it
   exists on the remote, otherwise the checked-out branch; files deleted
   upstream are skipped instead of failing the syntax check. It still keeps the
-  production layout (`:!config.py` exclude, `os.execl`) and was exercised only
+  production layout (`:(exclude,glob)**/config.py` exclude, `os.execl`) and was exercised only
   against mocked git output.
 * `nudenet` is optional: if not installed, the NSFW filter logs a single warning
   and skips detection. It loads an ONNX model (~100 MB) on first use;
