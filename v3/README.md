@@ -398,7 +398,9 @@ These are bugs in master that would crash or misbehave; feature intent is kept:
   target differs), fetches, AST-checks changed `.py` files with
   `domain.safety.check_code_safety`, pulls, writes
   `/tmp/bot_restart_info.json`, then hands off to `pm2 restart` (or `os.execl`
-  when PM2 is unset); `post_init` reports the result to the originating chat.
+  when PM2 is unset); `post_init` edits the status message once the bot is
+  online again with a full report (uptime since the request, branch, short
+  commit, reason, Python/bot version, pid) or falls back to a new message.
   A failing `pm2 restart` falls back to `os.execl` so the new code still starts.
 * **Backups:** `daily-backup` job (18:00 `TZ`) copies the DB and tars `*.py` +
   database, then sends it to `BOT_CHAT_ID`.
