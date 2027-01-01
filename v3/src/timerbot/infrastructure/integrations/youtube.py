@@ -1018,6 +1018,8 @@ def _binary_common_args(cookies: str | None, runtime: dict | None = None) -> lis
         # a --progress-template to stream samples; --no-progress would cancel
         # it and every status message stayed frozen until the file finished.
         "--no-playlist",
+        "--playlist-items",
+        "1",
         "--socket-timeout",
         "30",
         "--retries",
@@ -1511,6 +1513,9 @@ def _base_options(out_dir: Path | None = None) -> dict:
         "no_warnings": True,
         "noprogress": True,
         "noplaylist": True,
+        # /playlist?list=... URLs (e.g. RD mixes) would otherwise download every
+        # entry; /cyt only ever wants the first video.
+        "playlist_items": "1",
         "socket_timeout": 30,
         "retries": 3,
         "cachedir": False,

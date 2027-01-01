@@ -175,6 +175,26 @@ class LegacyCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0].get("read_timeout"), 120)
 
+    def test_cyt_audio_flag_parsing(self) -> None:
+        self.assertIsNone(legacy._cyt_audio_format([]))
+        self.assertIsNone(legacy._cyt_audio_format(["https://youtu.be/x"]))
+        self.assertEqual(legacy._cyt_audio_format(["--audio", "https://youtu.be/x"]), "opus")
+        self.assertEqual(legacy._cyt_audio_format(["--audio", "mp3", "https://youtu.be/x"]), "mp3")
+        self.assertEqual(legacy._cyt_audio_format(["--audio=flac", "https://youtu.be/x"]), "flac")
+        self.assertEqual(legacy._cyt_audio_format(["--audio=bogus", "https://youtu.be/x"]), "opus")
+
+    async def test_cyt_audio_flag_passes_format_to_download(self) -> None:
+        calls: list[dict] = []
+
+        async def fake_ytdlp(update, context, url, **kwargs):
+            calls.append({"url": url, **kwargs})
+
+        update, context = self.invoke("/cyt --audio https://youtu.be/abc", ["--audio", "https://youtu.be/abc"])
+        with patch.object(legacy, "_ytdlp_download", side_effect=fake_ytdlp):
+            await legacy.cyt(update, context)
+        self.assertEqual(calls[0]["url"], "https://youtu.be/abc")
+        self.assertEqual(calls[0]["audio_format"], "opus")
+
     # --- /cyt ---------------------------------------------------------------
     async def test_cyt_success_sends_video(self) -> None:
         client = FakeLegacyClient(
@@ -197,7 +217,7 @@ class LegacyCommandTests(unittest.IsolatedAsyncioTestCase):
         self.with_client(client, youtube_api_key="KEY")
         calls: list[tuple] = []
 
-        async def fake_ytdlp(update, context, url):
+        async def fake_ytdlp(update, context, url, **kwargs):
             calls.append(url)
 
         update, context = self.invoke(
@@ -214,7 +234,7 @@ class LegacyCommandTests(unittest.IsolatedAsyncioTestCase):
         self.h.runtime.settings = replace(self.h.runtime.settings, youtube_api_key="KEY")
         calls: list[str] = []
 
-        async def fake_ytdlp(update, context, url):
+        async def fake_ytdlp(update, context, url, **kwargs):
             calls.append(url)
 
         update, context = self.invoke(
@@ -227,7 +247,7 @@ class LegacyCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_cyt_without_api_key_goes_straight_to_ytdlp(self) -> None:
         calls: list[str] = []
 
-        async def fake_ytdlp(update, context, url):
+        async def fake_ytdlp(update, context, url, **kwargs):
             calls.append(url)
 
         update, context = self.invoke(
@@ -240,7 +260,7 @@ class LegacyCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_cyt_ignores_non_youtube_links(self) -> None:
         calls: list[str] = []
 
-        async def fake_ytdlp(update, context, url):
+        async def fake_ytdlp(update, context, url, **kwargs):
             calls.append(url)
 
         update, context = self.invoke(

@@ -776,6 +776,7 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         # fall through: a YouTube link in the same command downloads right away
         if not any(_is_youtube(url) for url in _all_urls(message)):
             return
+    audio_format = _cyt_audio_format(args)
     url = _first_url(message)
     if not url:
         url = next((item for item in _all_urls(message) if _is_youtube(item)), None)
@@ -783,6 +784,7 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await message.reply_text(
             "**Pakai:**\n"
             "`/cyt <url youtube>` — unduh video\n"
+            "`/cyt --audio [mp3|aac|flac|wav|opus|ogg] <url>` — unduh audio (default opus)\n"
             "`/cyt --cookies <url>` — simpan cookies\n"
             "`/cyt --cookies` (reply ke file cookies)",
             parse_mode="Markdown",
@@ -799,12 +801,27 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     try:
         async with lock:
-            await _cyt_dispatch(update, context, runtime, message, url, user_id)
+            await _cyt_dispatch(update, context, runtime, message, url, user_id, audio_format)
     finally:
         _drop_yt_lock(lock_key)
 
 
-async def _cyt_dispatch(update, context, runtime, message, url: str, user_id: int | None) -> None:
+def _cyt_audio_format(args: list[str]) -> str | None:
+    """``--audio`` flag: optional format argument, ``opus`` when omitted."""
+    formats = ("mp3", "aac", "flac", "wav", "opus", "ogg")
+    for index, arg in enumerate(args):
+        if arg == "--audio":
+            if index + 1 < len(args) and args[index + 1].lower() in formats:
+                return args[index + 1].lower()
+            return "opus"
+        if arg.lower().startswith("--audio="):
+            fmt = arg.split("=", 1)[1].lower()
+            return fmt if fmt in formats else "opus"
+    return None
+
+
+async def _cyt_dispatch(update, context, runtime, message, url: str, user_id: int | None,
+                        audio_format: str | None = None) -> None:
     """Run the qiospay attempt then fall back to yt-dlp for one /cyt call."""
     logger.info("/cyt start url=%s chat=%s user=%s", url, message.chat.id, user_id)
     settings = runtime.settings
@@ -827,7 +844,7 @@ async def _cyt_dispatch(update, context, runtime, message, url: str, user_id: in
         except Exception:
             # qiospay.site is NXDOMAIN since 2025: fall through to yt-dlp.
             logger.info("qiospay ytdl unavailable, falling back to yt-dlp")
-    await _ytdlp_download(update, context, url)
+    await _ytdlp_download(update, context, url, audio_format=audio_format)
 
 
 def _user_id(update: Update) -> int | None:
@@ -835,15 +852,17 @@ def _user_id(update: Update) -> int | None:
     return getattr(user, "id", None)
 
 
-async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, url: str) -> None:
-    """Download a YouTube video with yt-dlp, send it with the metadata card."""
+async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, url: str,
+                          audio_format: str | None = None) -> None:
+    """Download a YouTube video (or audio with ``--audio``) and send the card."""
     from timerbot.infrastructure.integrations import youtube
 
     message = update.effective_message
     user = update.effective_user
     if message is None:
         return
-    status = await message.reply_text("⏳ Mengunduh video...")
+    label = audio_format.upper() if audio_format else "video"
+    status = await message.reply_text(f"⏳ Mengunduh {label.lower()}...")
     from timerbot.infrastructure.integrations import youtube_cookies
 
     if not await _ensure_runtime(context, status):
@@ -876,20 +895,22 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
         cookie_arg = str(temp_cookies) if temp_cookies else None
         live = _LiveStatus(context, status)
         started = time.monotonic()
-        timeout_tick = asyncio.create_task(_tick_status(live, started, "video"))
+        timeout_tick = asyncio.create_task(_tick_status(live, started, label))
         try:
             info = await asyncio.to_thread(youtube.probe_sync, url, cookies=cookie_arg)
             if info.title:
                 live.update(
-                    youtube.render_download_status("video", None, title=info.title),
+                    youtube.render_download_status(label, None, title=info.title),
                     force=True,
                 )
             download = await asyncio.to_thread(
                 youtube.download_sync, url, out_dir=out_dir, cookies=cookie_arg,
                 max_filesize=limit,
+                audio_only=bool(audio_format),
+                audio_format=audio_format or "opus",
                 on_progress=lambda sample: live.update(
                     youtube.render_download_status(
-                        "video", sample, title=info.title or sample.title,
+                        label, sample, title=info.title or sample.title,
                         elapsed=time.monotonic() - started,
                     ),
                     progress=not sample.status.startswith("stage:"),
@@ -933,16 +954,20 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
             duration=download.duration or info.duration,
             view_count=download.view_count if download.view_count is not None else info.view_count,
             filesize=download.filesize,
-            height=height,
+            audio_only=bool(audio_format),
+            audio_format=audio_format or "",
+            height=None if audio_format else height,
         )
         markup = youtube.build_keyboard(video_id, watch, user.id if user else None) if video_id else None
         upload_started = time.monotonic()
         await live.flush(
-            youtube.render_upload_status("video", 0, download.filesize, title=download.title)
+            youtube.render_upload_status(label, 0, download.filesize, title=download.title)
         )
         await _send_youtube_media(
             context, message, download.path, caption, markup, thumbnail,
-            duration=download.duration, tracker=live, label="video",
+            duration=download.duration, audio=bool(audio_format),
+            title=download.title, performer=download.channel,
+            tracker=live, label=label,
         )
         logger.info(
             "/cyt ok url=%s id=%s size=%s thumb=%s upload=%.1fs",
