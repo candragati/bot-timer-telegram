@@ -1036,6 +1036,13 @@ class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("set:reddit:ON", datas)
         for platform in ("ig", "fb", "tiktok", "twitter", "threads", "capcut"):
             self.assertIn(f"set:{platform}:ON", datas)
+        # single toggle buttons for spam/nsfw (checked = ON), no separate OFF flags
+        self.assertIn("set:spam:ON", datas)
+        self.assertIn("set:nsfw:ON", datas)
+        self.assertFalse(any(d in ("set:spam:OFF", "set:nsfw:OFF", "set:en:OFF") for d in datas))
+        # days toggle: inactive day sets it, no 'en OFF' button
+        self.assertIn("set:en:Mon", datas)
+        self.assertEqual(sum(1 for d in datas if d.startswith("set:en:")), 7)
         self.assertTrue(any(d.startswith("set:en:") for d in datas))
 
     async def test_sudo_non_admin_can_use_setting(self) -> None:
@@ -1059,6 +1066,19 @@ class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
         update, context = self.h.invoke("/setting sosmed off", ["sosmed", "off"])
         await setting_handler.setting(update, context)
         self.assertIn("gak bisa", update.effective_message.replies[0])
+
+    async def test_active_day_button_turns_english_day_off(self) -> None:
+        from timerbot.infrastructure.telegram.handlers import setting as setting_handler
+
+        await self.h.runtime.services.settings.set_english_day(-100555, "supergroup", "Mon")
+        text, markup = await setting_handler.build_menu(self.h.runtime, -100555)
+        datas = {btn.callback_data: btn.text for row in markup.inline_keyboard for btn in row}
+        self.assertEqual(datas.get("set:en:OFF"), "✅ Mon")
+        self.assertIn("set:en:Tue", datas)
+
+        update, context = self.h.invoke("/setting en off", ["en", "off"])
+        await setting_handler.setting(update, context)
+        self.assertIsNone(await self.h.runtime.services.settings.english_day(-100555))
 
     async def test_setting_sosmed_text_command(self) -> None:
         from timerbot.infrastructure.telegram.handlers import setting as setting_handler

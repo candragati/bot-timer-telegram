@@ -52,6 +52,13 @@ async def build_menu(runtime, chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
         "",
         "tap tombol buat ubah; `/setting <fitur> <nilai>` tetap bisa",
     ]
+    day_buttons = [
+        InlineKeyboardButton(
+            _mark(day == abbr) + abbr,
+            callback_data=f"set:en:{'OFF' if day == abbr else abbr}",
+        )
+        for abbr in calendar.day_abbr
+    ]
     rows = [
         [_toggle_button("sosmed", "sosmed (master)", on("sosmed"))],
         [_toggle_button(p, p, on(p)) for p in ("ig", "fb", "tiktok")],
@@ -62,21 +69,9 @@ async def build_menu(runtime, chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
             InlineKeyboardButton(_mark(asl == "UMUR") + "UMUR", callback_data="set:asl:UMUR"),
             InlineKeyboardButton(_mark(asl in (None, "OFF")) + "asl OFF", callback_data="set:asl:OFF"),
         ],
-        [
-            InlineKeyboardButton(_mark(flags.get("spam") == "ON") + "spam ON", callback_data="set:spam:ON"),
-            InlineKeyboardButton(_mark(flags.get("spam") in (None, "OFF")) + "spam OFF", callback_data="set:spam:OFF"),
-            InlineKeyboardButton(_mark(flags.get("nsfw") == "ON") + "nsfw ON", callback_data="set:nsfw:ON"),
-            InlineKeyboardButton(_mark(flags.get("nsfw") in (None, "OFF")) + "nsfw OFF", callback_data="set:nsfw:OFF"),
-        ],
-        [
-            InlineKeyboardButton(_mark(day == abbr) + abbr, callback_data=f"set:en:{abbr}")
-            for abbr in calendar.day_abbr[:4]
-        ],
-        [
-            InlineKeyboardButton(_mark(day == abbr) + abbr, callback_data=f"set:en:{abbr}")
-            for abbr in calendar.day_abbr[4:]
-        ]
-        + [InlineKeyboardButton(_mark(day is None) + "en OFF", callback_data="set:en:OFF")],
+        [_toggle_button("spam", "spam", on("spam")), _toggle_button("nsfw", "nsfw", on("nsfw"))],
+        day_buttons[:4],
+        day_buttons[4:],
     ]
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
