@@ -289,14 +289,14 @@ Handlers obtain it with `get_runtime(context)` from `bot_data[RUNTIME_KEY]`.
   `run_polling(drop_pending_updates=...)`, so updates that queued while the bot
   was offline are discarded instead of being replayed as a burst of old
   commands; set `false` to process the backlog after an outage.
-* **Bot API endpoint:** `BOT_API_URL` (optional, e.g. `http://127.0.0.1:8082/` for a
-  `--local` Local Bot API Server) is the primary endpoint when `botapi.pick_bot_api`
-  sees `getMe` answer at startup (localhost hop, no TCP/TLS handshake, persistent
-  MTProto connection: measured ~185 ms per DC-bound call vs ~230 ms warm / ~500 ms
-  after an idle reconnect on `api.telegram.org`); otherwise `https://api.telegram.org`.
-  `botapi.install_large_file_fallback` remains available for official-primary setups
-  (replays "file is too big" uploads against the local server). `sendRichMessage`
-  and webhook notifications post to `BOT_API_URL` when set.
+* **Bot API endpoint:** the PTB `Application` always polls and sends through the
+  official `https://api.telegram.org` endpoint (lowest latency). `BOT_API_URL`
+  (optional, e.g. `http://127.0.0.1:8082/` for a `--local` Local Bot API Server)
+  is registered via `botapi.install_large_file_fallback`: a `Bot._post` wrapper
+  catches `BadRequest` matching "file is too big"/413, rewinds the InputFile
+  handles and replays the same call against the local server with long upload
+  timeouts (2 GB limit). `sendRichMessage`/webhook notifications still post to
+  `BOT_API_URL` when set.
 * **Timer poll:** deliveries in one tick run concurrently (`asyncio.gather`), so
   one slow Telegram send cannot stretch the 1 s poll past its interval and make
   APScheduler log `skipped: maximum number of running instances reached`; the job

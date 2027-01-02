@@ -9,7 +9,6 @@ import json
 import logging
 import os
 import platform
-from dataclasses import replace
 from zoneinfo import ZoneInfo
 
 from telegram import Update
@@ -18,12 +17,7 @@ from telegram.request import HTTPXRequest
 from telegram.helpers import escape_markdown
 
 from timerbot import __version__
-from timerbot.botapi import (
-    OFFICIAL_BOT_API,
-    bot_api_base,
-    install_official_fallback,
-    pick_bot_api,
-)
+from timerbot.botapi import install_large_file_fallback
 from timerbot.config import Settings, load_settings
 from timerbot.infrastructure.database import Database
 from timerbot.infrastructure.telegram.handlers import register_handlers
@@ -258,11 +252,9 @@ def build_application(
     """
     settings.ensure_directories()
     database = database or Database(settings.db_path)
-    # BOT_API_URL (local Bot API server on the same host) is the primary endpoint
-    # when configured: localhost hop without TCP/TLS handshakes + a persistent
-    # MTProto connection to the DC (measured ~185 ms vs ~230 ms warm / ~500 ms
-    # cold handshake on api.telegram.org). Unset -> official endpoint.
-    base_url = bot_api_base(settings.bot_api_url)
+    # Official Bot API for updates/messages (lowest latency). When BOT_API_URL
+    # points at a local Bot API server it is only used as the large-file fallback:
+    # uploads that fail with "file is too big" are replayed against it.
     request, get_updates_request = _build_requests()
     builder = (
         ApplicationBuilder()
@@ -274,12 +266,8 @@ def build_application(
         .post_init(post_init)
         .post_shutdown(post_shutdown)
     )
-    if base_url != OFFICIAL_BOT_API:
-        builder = builder.base_url(base_url).base_file_url(base_url)
     application = builder.build()
-    if base_url != OFFICIAL_BOT_API:
-        # local Bot API is primary: if it goes down, replay on api.telegram.org
-        install_official_fallback(application.bot, OFFICIAL_BOT_API)
+    install_large_file_fallback(application.bot, settings.bot_api_url)
     runtime = runtime or build_runtime(settings, database, application.bot)
     application.bot_data[RUNTIME_KEY] = runtime
     application.bot_data[DATABASE_KEY] = database
@@ -293,9 +281,6 @@ def main() -> None:
     """Load settings, configure logging and start long polling."""
     settings = load_settings()
     setup_logging(settings)
-    # Use the local Bot API when it answers getMe, otherwise the official one.
-    chosen = pick_bot_api(settings)
-    settings = replace(settings, bot_api_url=None if chosen == OFFICIAL_BOT_API else chosen)
     application = build_application(settings)
     logger.info(
         "Starting bot in timezone %s (timer poll every 1s, %d handlers)",

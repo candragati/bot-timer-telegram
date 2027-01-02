@@ -80,7 +80,7 @@ class BotApiPickTests(unittest.TestCase):
 
 
 class ApplicationBaseUrlTests(unittest.TestCase):
-    def test_build_application_uses_local_base_url_when_configured(self) -> None:
+    def test_build_application_uses_official_and_local_as_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             settings = Settings(
@@ -88,9 +88,13 @@ class ApplicationBaseUrlTests(unittest.TestCase):
                 gambar_dir=base / "g", static_dir=base / "s",
                 bot_api_url="http://127.0.0.1:8082/",
             )
+            from timerbot.botapi import _FALLBACK_BASE
+
             application = build_application(settings)
-            self.assertEqual(application.bot.base_url, "http://127.0.0.1:8082/bot1:T")
-            self.assertEqual(application.bot.base_file_url, "http://127.0.0.1:8082/bot1:T")
+            # regular traffic stays on the official endpoint (latency)
+            self.assertEqual(application.bot.base_url, "https://api.telegram.org/bot1:T")
+            # the local Bot API is registered as the large-file fallback
+            self.assertEqual(_FALLBACK_BASE.get(id(application.bot)), "http://127.0.0.1:8082/bot")
 
     def test_build_application_defaults_to_official(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -226,52 +230,6 @@ class LargeFileFallbackTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(botapi, "_ORIGINAL_POST", fake_post):
             with self.assertRaises(BadRequest):
                 await bot._post("sendMessage", {"chat_id": 1})
-
-class OfficialFallbackTests(unittest.IsolatedAsyncioTestCase):
-    async def test_connection_error_replays_on_official(self) -> None:
-        from unittest.mock import patch
-
-        from telegram import Bot
-        from telegram.error import NetworkError
-
-        from timerbot import botapi
-
-        bot = Bot("1:T", base_url="http://127.0.0.1:8082/bot")
-        botapi.install_official_fallback(bot)
-        replayed: list[tuple[str, str]] = []
-
-        async def fake_post(self, endpoint, data=None, **kwargs):
-            if self is bot:
-                raise NetworkError("httpx.ConnectError: [Errno 111] Connection refused")
-            replayed.append((endpoint, self.base_url))
-            return {"ok": True}
-
-        with patch.object(botapi, "_ORIGINAL_POST", fake_post):
-            result = await bot._post("sendMessage", {"chat_id": 1})
-        self.assertEqual(result, {"ok": True})
-        self.assertEqual(replayed[0][0], "sendMessage")
-        self.assertEqual(replayed[0][1], "https://api.telegram.org/bot1:T")
-
-    async def test_timeout_is_not_replayed(self) -> None:
-        from unittest.mock import patch
-
-        from telegram import Bot
-        from telegram.error import TimedOut
-
-        from timerbot import botapi
-
-        bot = Bot("1:T", base_url="http://127.0.0.1:8082/bot")
-        botapi.install_official_fallback(bot)
-        calls: list[str] = []
-
-        async def fake_post(self, endpoint, data=None, **kwargs):
-            calls.append(endpoint)
-            raise TimedOut("slow")
-
-        with patch.object(botapi, "_ORIGINAL_POST", fake_post):
-            with self.assertRaises(TimedOut):
-                await bot._post("sendMessage", {"chat_id": 1})
-        self.assertEqual(calls, ["sendMessage"])
 
 if __name__ == "__main__":
     unittest.main()
