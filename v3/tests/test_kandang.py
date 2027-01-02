@@ -349,5 +349,56 @@ class TakeoverTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Traceback: boom", sent[2]["text"])
             self.assertEqual(sent[0]["chat_id"], 42)
 
+class TakeoverRestartPullTests(unittest.IsolatedAsyncioTestCase):
+    async def test_takeover_restart_pull_runs_git_pull_and_pm2_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            settings = Settings(token="1:T", base_dir=base, bot_chat_id=42,
+                                pm2_process_name="timerbot31")
+            updates = [
+                {"update_id": 20, "message": {"text": "/restart_pull", "chat": {"id": 42}, "message_id": 5}},
+            ]
+            sent: list[dict] = []
+            restarts: list[str] = []
+            control: dict = {}
+            stop = asyncio.Event()
+            polls = {"n": 0}
+
+            async def fake_tg_call(_settings, method, payload, timeout=40.0):
+                if method == "getUpdates":
+                    polls["n"] += 1
+                    if polls["n"] == 1:
+                        return {"ok": True, "result": updates}
+                    stop.set()
+                    return {"ok": True, "result": []}
+                sent.append(payload)
+                return {"ok": True}
+
+            async def fake_restart(_settings, name):
+                restarts.append(name)
+
+            async def fake_jlist(_settings):
+                return [{"pm2_env": {"name": "timerbot31", "status": "online"}}]
+
+            async def fake_pull(_settings):
+                return "Already up to date."
+
+            with patch.object(kandang, "_tg_call", fake_tg_call), \
+                 patch.object(kandang, "_pm2_restart", fake_restart), \
+                 patch.object(kandang, "_pm2_jlist", fake_jlist), \
+                 patch.object(kandang, "_git_pull_text", fake_pull), \
+                 patch.object(kandang, "RESTART_SETTLE_SECONDS", 0.01), \
+                 patch.object(kandang, "ONLINE_WAIT_SECONDS", 0.0):
+                await asyncio.wait_for(
+                    kandang.takeover_loop(settings, "timerbot31", stop, control), 5
+                )
+
+            self.assertEqual(restarts, ["timerbot31"])
+            self.assertEqual(len(sent), 2)
+            self.assertIn("git pull + restart", sent[0]["text"])
+            self.assertIn("online lagi", sent[1]["text"])
+            self.assertIn("Already up to date.", sent[1]["text"])
+            self.assertGreater(control["restart_requested_at"], 0)
+
 if __name__ == "__main__":
     unittest.main()

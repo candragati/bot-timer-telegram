@@ -369,12 +369,64 @@ async def dead_error_report(settings: Settings, name: str) -> str:
     )
 
 
-async def takeover_loop(settings: Settings, name: str, stop: asyncio.Event) -> None:
-    """Answer ``/status``, ``/error``, ``/ping`` while ``timerbot31`` is dead.
+async def _git_pull_text(settings: Settings) -> str:
+    """Run ``git pull`` in the project dir; returns the last 1500 chars of output."""
+    args = ["git", "pull"]
+    if settings.git_branch:
+        args = ["git", "pull", "origin", settings.git_branch]
+    process = await asyncio.create_subprocess_exec(
+        *args, cwd=str(settings.base_dir),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    stdout, _ = await process.communicate()
+    return stdout.decode(errors="replace").strip()[-1500:]
+
+
+async def pull_and_restart(settings: Settings, name: str, do_pull: bool = True) -> str:
+    """``git pull`` (optional) + ``pm2 restart`` + wait for online; HTML result."""
+    parts: list[str] = []
+    if do_pull:
+        try:
+            output = await _git_pull_text(settings)
+            parts.append("git pull:\n" + (output or "(no output)"))
+        except Exception as exc:  # pragma: no cover - subprocess failure
+            parts.append(f"git pull gagal: {exc}")
+    await _pm2_restart(settings, name)
+    await asyncio.sleep(RESTART_SETTLE_SECONDS)
+    deadline = time.monotonic() + ONLINE_WAIT_SECONDS
+    env: dict = {}
+    status = "unknown"
+    while True:
+        env = await _pm2_env(settings, name)
+        status = str(env.get("status") or "unknown")
+        if status == "online" or time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(1.0)
+    head = f"✅ {name} online lagi" if status == "online" else f"⚠️ {name} masih {status}"
+    text = f"<b>{html.escape(head)}</b>"
+    if parts:
+        text += f"\n<pre>{html.escape(chr(10).join(parts))}</pre>"
+    if status != "online":
+        log_path = env.get("pm_err_log_path") or env.get("pm_out_log_path")
+        tail = tail_text(log_path, max_lines=10)
+        if tail:
+            text += f"\n<pre>{html.escape(tail)}</pre>"
+    return text[:4000]
+
+
+async def takeover_loop(
+    settings: Settings,
+    name: str,
+    stop: asyncio.Event,
+    control: dict | None = None,
+) -> None:
+    """Answer ``/status``, ``/error``, ``/ping``, ``/restart_pull`` while the bot is dead.
 
     Only runs when the bot process is not polling (status != online), so the
     shared token has no ``getUpdates`` conflict; it stops before a restart.
+    ``control["restart_requested_at"]`` tells the monitor a restart is in flight.
     """
+    control = control if control is not None else {}
     offset: int | None = None
     while not stop.is_set():
         payload: dict = {"timeout": 20}
@@ -398,6 +450,28 @@ async def takeover_loop(settings: Settings, name: str, stop: asyncio.Event) -> N
                 body = await dead_status_report(settings, name)
             elif command in {"/error", "/log"}:
                 body = await dead_error_report(settings, name)
+            elif command in {"/restart_pull", "/restart"}:
+                await _tg_call(
+                    settings,
+                    "sendMessage",
+                    {
+                        "chat_id": chat_id,
+                        "text": (
+                            "⏳ git pull + restart " + name + "..."
+                            if command == "/restart_pull"
+                            else "⏳ restart " + name + "..."
+                        ),
+                        "reply_to_message_id": message.get("message_id"),
+                    },
+                )
+                control["restart_requested_at"] = time.time()
+                result = await pull_and_restart(settings, name, command == "/restart_pull")
+                await _tg_call(
+                    settings,
+                    "sendMessage",
+                    {"chat_id": chat_id, "text": result, "parse_mode": "HTML"},
+                )
+                return
             else:
                 continue
             await _tg_call(
@@ -428,6 +502,7 @@ async def monitor_pm2(settings: Settings, name: str) -> None:
     dead_since: float | None = None
     takeover_task: asyncio.Task | None = None
     takeover_stop = asyncio.Event()
+    control: dict = {"restart_requested_at": 0.0}
 
     async def _stop_takeover() -> None:
         nonlocal takeover_task, takeover_stop
@@ -441,9 +516,11 @@ async def monitor_pm2(settings: Settings, name: str) -> None:
 
     async def _start_takeover() -> None:
         nonlocal takeover_task
+        if takeover_task is not None and takeover_task.done():
+            takeover_task = None
         if not TAKEOVER_ENABLED or takeover_task is not None:
             return
-        takeover_task = asyncio.create_task(takeover_loop(settings, name, takeover_stop))
+        takeover_task = asyncio.create_task(takeover_loop(settings, name, takeover_stop, control))
 
     async def _wait_online(timeout: float | None = None) -> tuple[str, dict]:
         """Poll pm2 until the process is online (pm2 restart takes a few seconds)."""
@@ -556,6 +633,9 @@ async def monitor_pm2(settings: Settings, name: str) -> None:
                     await _start_takeover()
                     if dead_since is None:
                         dead_since = now
+                    if control.get("restart_requested_at", 0.0) > dead_since:
+                        # takeover already ran git pull + pm2 restart: restart grace
+                        dead_since = control["restart_requested_at"]
                     if alerted != "dead" or now - last_alert > ALERT_COOLDOWN:
                         await send_telegram_message(
                             settings,

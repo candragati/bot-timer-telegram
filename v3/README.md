@@ -469,8 +469,11 @@ These are bugs in master that would crash or misbehave; feature intent is kept:
     `KANDANG_ONLINE_WAIT` (25 s) for `online`, and the "masih <status> setelah
     restart" report carries the same exit code + error-log tail;
   - while the bot is dead (`KANDANG_TAKEOVER`, default on) kandang answers
-    `/status`, `/error`, `/ping` itself via `getUpdates` (free when the bot is
-    not polling; stopped before the restart);
+    `/status`, `/error`, `/ping`, `/restart_pull` (and `/restart`) itself via
+    `getUpdates` (free when the bot is not polling; stopped before the restart).
+    `/restart_pull` runs `git pull` in the project dir, `pm2 restart <name>`,
+    waits for `online` and replies with the pull output + result, so a fix pushed
+    to GitHub can be deployed straight from chat while the bot is down;
   - `online` but heartbeat older than `KANDANG_STUCK_TIMEOUT` (90 s) → report
     STUCK + `pm2 restart` right away;
   - `restart_time` bumped (pm2 auto-restarted a crash) → report the crash with
