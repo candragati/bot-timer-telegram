@@ -437,6 +437,7 @@ def _run_widths(draw, text: str, size: int, base_dir, *, bold: bool = False):
 def _draw_runs(
     draw, x: float, y: float, text: str, size: int, base_dir, fill: str,
     *, bold: bool = False, max_right: float | None = None, ellipsis: bool = True,
+    anchor: str | None = None,
 ) -> float:
     """Draw text with one font per script/emoji run; optionally truncate to max_right."""
     if max_right is not None:
@@ -452,18 +453,18 @@ def _draw_runs(
             text = text.rstrip()[:-1].rstrip() + "…"
     runs = _run_widths(draw, text, size, base_dir, bold=bold)
     for _script, run, font in runs:
-        draw.text((x, y), run, font=font, fill=fill)
+        draw.text((x, y), run, font=font, fill=fill, anchor=anchor)
         x += draw.textlength(run, font=font)
     return x
 
 
 def _draw_mixed_name(draw, text: str, y: float, size: int, base_dir, fill: str, width: int) -> None:
-    """Draw a multi-script/emoji name centered, one font per run."""
+    """Draw a multi-script/emoji name centered on a baseline, one font per run."""
     runs = _run_widths(draw, text, size, base_dir, bold=True)
     total = sum(draw.textlength(run, font=font) for _s, run, font in runs)
     x = (width - total) / 2
     for _script, run, font in runs:
-        draw.text((x, y), run, font=font, fill=fill)
+        draw.text((x, y), run, font=font, fill=fill, anchor="ls")
         x += draw.textlength(run, font=font)
 
 
@@ -516,7 +517,7 @@ def _paste_avatar(image, draw, avatar: bytes, cx: int, cy: int, radius: int) -> 
         ImageDraw.Draw(mask).ellipse([0, 0, radius * 2 - 1, radius * 2 - 1], fill=255)
         image.paste(photo, (cx - radius, cy - radius), mask)
         draw.ellipse(
-            [cx - radius, cy - radius, cx + radius, cy + radius], outline="#c8a63a", width=5
+            [cx - radius, cy - radius, cx + radius, cy + radius], outline="#a88919", width=4
         )
     except Exception:
         logger.debug("certificate avatar paste failed", exc_info=True)
@@ -541,127 +542,165 @@ def _render_pillow(
             ensure_fonts(base_dir)
         except Exception:
             logger.debug("certificate fonts ensure failed", exc_info=True)
-    width = 960
-    if reviews:
-        height = 606 + len(reviews) * 28 + 22 + 110
-    else:
-        height = 700
-    image = Image.new("RGB", (width, height), "#f7f1df")
+    width, height = 1200, 900
+    image = Image.new("RGB", (width, height), "#f5f0df")
     draw = ImageDraw.Draw(image)
 
-    gold = "#a67c00"
+    gold = "#a88919"
     dark = "#2b2b2b"
-    ink = "#7a1f1f"
+    maroon = "#7a1f1f"
+    muted = "#6b6b6b"
+    review_date = "#5a4a1f"
+    star_fill = "#c9991e"
 
-    draw.rectangle([16, 16, width - 16, height - 16], outline=gold, width=6)
-    draw.rectangle([34, 34, width - 34, height - 34], outline="#c8a63a", width=2)
-
-    title_font = _font(48, bold=True, base_dir=base_dir)
-    sub_font = _font(20, base_dir=base_dir)
-    tier_font = _font(28, bold=True, base_dir=base_dir)
-    small_font = _font(20, base_dir=base_dir)
-    count_font = _font(24, bold=True, base_dir=base_dir)
+    draw.rectangle([24, 24, width - 24, height - 24], outline=gold, width=3)
+    draw.rectangle([40, 40, width - 40, height - 40], outline=gold, width=1)
 
     def center(text: str, y: float, font, fill: str = dark) -> None:
-        text_width = draw.textlength(text, font=font)
-        draw.text(((width - text_width) / 2, y), text, font=font, fill=fill)
+        draw.text((width / 2, y), text, font=font, fill=fill, anchor="ms")
 
-    center("SERTIFIKAT", 42, title_font, gold)
-    center("REPUTASI MEMBER", 102, sub_font, gold)
+    def spaced_center(text: str, y: float, font, fill: str, spacing: float) -> None:
+        chars = list(text)
+        widths = [draw.textlength(ch, font=font) for ch in chars]
+        total = sum(widths) + spacing * max(0, len(chars) - 1)
+        x = (width - total) / 2
+        for ch, ch_width in zip(chars, widths):
+            draw.text((x, y), ch, font=font, fill=fill, anchor="ls")
+            x += ch_width + spacing
+
+    spaced_center("SERTIFIKAT", 122, _font(68, bold=True, base_dir=base_dir), gold, 10)
+    spaced_center("REPUTASI MEMBER", 160, _font(22, bold=True, base_dir=base_dir), gold, 5)
 
     # avatar circle (photo or initial placeholder)
-    cx, cy, radius = width // 2, 196, 54
+    cx, cy, radius = width // 2, 244, 66
     if avatar:
         _paste_avatar(image, draw, avatar, cx, cy, radius)
     else:
         draw.ellipse(
             [cx - radius, cy - radius, cx + radius, cy + radius],
-            fill="#efe6cc", outline="#c8a63a", width=5,
+            fill="#efe6cc", outline=gold, width=4,
         )
         initial = (name.strip()[:1] or "?").upper()
-        initial_font = _font_for_text(initial, 48, base_dir, bold=True)
-        initial_width = draw.textlength(initial, font=initial_font)
-        draw.text((cx - initial_width / 2, cy - 30), initial, font=initial_font, fill="#b08a1e")
+        initial_font = _font_for_text(initial, 62, base_dir, bold=True)
+        draw.text((cx, cy + 2), initial, font=initial_font, fill="#b08a1e", anchor="mm")
 
-    center("Diberikan kepada", 266, sub_font)
-    _draw_mixed_name(draw, name[:40], 298, 48, base_dir, dark, width)
-    draw.line([(width / 2 - 270, 386), (width / 2 + 270, 386)], fill="#c8a63a", width=2)
-    center(tier.upper(), 398, tier_font, ink)
+    center("Diberikan kepada", 348, _font(21, base_dir=base_dir), dark)
 
-    # good reputation: gold stars; bad reputation: poop emoji 💩
-    # rows with a zero count are skipped entirely (no "+0"/"-0" row)
-    poop = _poop_image(28, base_dir=base_dir)
-    rows = []
+    name_size = 56
+    while name_size > 22:
+        runs = _run_widths(draw, name[:40], name_size, base_dir, bold=True)
+        total = sum(draw.textlength(run, font=font) for _s, run, font in runs)
+        if total <= 920:
+            break
+        name_size -= 2
+    _draw_mixed_name(draw, name[:40], 404, name_size, base_dir, dark, width)
+
+    draw.line([(width / 2 - 260, 442), (width / 2 + 260, 442)], fill=gold, width=2)
+
+    tier_text = tier.upper()
+    tier_size = 36
+    while tier_size > 20:
+        tier_font = _font(tier_size, bold=True, base_dir=base_dir)
+        if draw.textlength(tier_text, font=tier_font) <= 920:
+            break
+        tier_size -= 2
+    tier_font = _font(tier_size, bold=True, base_dir=base_dir)
+    center(tier_text, 490, tier_font, maroon)
+
+    # reputation rows: gold star + count, poop emoji + count (zero rows skipped)
+    # Rows share one label column so the icons line up vertically.
+    poop = _poop_image(30, base_dir=base_dir)
+    count_font = _font(28, bold=True, base_dir=base_dir)
+    indicator_rows: list[tuple[str, str]] = []
     if good > 0:
-        rows.append(("good", good, min(good, 10)))
+        indicator_rows.append(("good", f"+{good}"))
     if bad > 0:
-        rows.append(("bad", bad, min(bad, 10)))
-    for row_index, (row_kind, count, shown) in enumerate(rows):
-        y = 470 + row_index * 56
-        label = f"+{count}" if row_kind == "good" else f"-{count}"
-        label_width = draw.textlength(label, font=count_font)
-        spacing = 40
-        row_width = shown * spacing
-        start_x = (width - (row_width + 10 + label_width)) / 2
-        if row_kind == "good":
-            for index in range(shown):
-                _star(draw, start_x + index * spacing + spacing / 2, y, 15, "#d4a017")
-        elif poop is not None:
-            for index in range(shown):
-                image.paste(
-                    poop,
-                    (int(start_x + index * spacing + 6), int(y - 14)),
-                    poop,
-                )
-        else:
-            for index in range(shown):
-                draw.ellipse(
-                    [start_x + index * spacing + 8, y - 12, start_x + index * spacing + 32, y + 12],
-                    fill="#7a4a1f",
-                )
-        draw.text(
-            (start_x + row_width + 10, y - 16), label,
-            font=count_font, fill=dark if row_kind == "good" else "#4a4a4a",
-        )
-
-    footer_y = 590
-    if reviews:
-        review_head_font = _font(18, bold=True, base_dir=base_dir)
-        date_font = _font(12, bold=True, base_dir=base_dir)
-        center("Review terakhir", 582, review_head_font, gold)
-        left = 56
-        max_right = width - 56
-        for index, review in enumerate(reviews):
-            y = 606 + index * 28
-            x = left
-            date_text = review["date"]
-            if date_text:
-                draw.text((x, y + 3), date_text, font=date_font, fill="#5a4a1f")
-                x += draw.textlength(date_text, font=date_font) + 8
-            if review["kind"] == "good":
-                _star(draw, x + 8, y + 12, 7.5, "#d4a017")
-                x += 23
+        indicator_rows.append(("bad", f"-{bad}"))
+    if indicator_rows:
+        icon_width = 34
+        gap = 14
+        label_width = max(draw.textlength(label, font=count_font) for _k, label in indicator_rows)
+        start_x = (width - (icon_width + gap + label_width)) / 2
+        for index, (kind, label) in enumerate(indicator_rows):
+            row_y = 534 + index * 42
+            if kind == "good":
+                _star(draw, start_x + icon_width / 2, row_y, 16, star_fill)
+            elif poop is not None:
+                image.paste(poop, (int(start_x + (icon_width - 30) / 2), int(row_y - 15)), poop)
             else:
-                if poop is not None:
-                    image.paste(poop.resize((16, 16), Image.LANCZOS), (int(x), int(y + 3)), poop.resize((16, 16), Image.LANCZOS))
-                    x += 23
-                else:
-                    draw.ellipse([x, y + 4, x + 14, y + 18], fill="#7a4a1f")
-                    x += 23
+                draw.ellipse(
+                    [start_x + 4, row_y - 13, start_x + 30, row_y + 13], fill="#7a4a1f"
+                )
+            draw.text(
+                (start_x + icon_width + gap, row_y + 1), label,
+                font=count_font, fill=dark, anchor="lm",
+            )
+
+    spaced_center("Review terakhir", 632, _font(22, bold=True, base_dir=base_dir), gold, 1)
+    if reviews:
+        def runs_width(text: str, size: int, bold: bool) -> float:
+            runs = _run_widths(draw, text, size, base_dir, bold=bold)
+            return sum(draw.textlength(run, font=font) for _s, run, font in runs)
+
+        def giver_label(review: dict) -> str:
             giver = review["from"]
             if len(giver) > 20:
                 giver = giver[:19].rstrip() + "…"
-            if giver:
-                x = _draw_runs(draw, x, y + 1, f"{giver}: ", 14, base_dir, dark, bold=True)
-            text = review["alasan"].replace("\n", " ")
-            _draw_runs(
-                draw, x, y + 1, text, 14, base_dir,
-                dark if review["kind"] == "good" else "#3f3f3f",
-                max_right=max_right,
+            return giver
+
+        def comment_label(review: dict) -> str:
+            return review["alasan"].replace("\n", " ")
+
+        date_column = 112
+        icon_column = 26
+        max_block = width - 220
+        row_widths = []
+        for review in reviews:
+            giver = giver_label(review)
+            giver_width = (
+                runs_width(giver, 16, True) + runs_width(": ", 16, True) if giver else 0
             )
-        footer_y = 606 + len(reviews) * 28 + 22
-    center(f"{date_str} · lintas grup · {groups} grup", footer_y, small_font, "#6b6b6b")
-    center("SrabatSrobot", footer_y + 28, small_font, gold)
+            row_widths.append(
+                date_column + icon_column + giver_width
+                + runs_width(comment_label(review), 16, False)
+            )
+        block_width = min(max_block, max(row_widths))
+        left = (width - block_width) / 2
+        max_right = left + block_width
+        date_font = _font(14, bold=True, base_dir=base_dir)
+        for index, review in enumerate(reviews):
+            y = 662 + index * 28
+            date_text = review["date"]
+            if date_text:
+                draw.text((left, y), date_text, font=date_font, fill=review_date, anchor="ls")
+            x = left + date_column
+            if review["kind"] == "good":
+                _star(draw, x + 8, y - 5, 7.5, star_fill)
+                x += icon_column
+            else:
+                if poop is not None:
+                    small = poop.resize((18, 18), Image.LANCZOS)
+                    image.paste(small, (int(x), int(y - 14)), small)
+                    x += icon_column
+                else:
+                    draw.ellipse([x, y - 14, x + 14, y], fill="#7a4a1f")
+                    x += icon_column
+            giver = giver_label(review)
+            if giver:
+                x = _draw_runs(
+                    draw, x, y, f"{giver}: ", 16, base_dir, dark, bold=True, anchor="ls"
+                )
+            text = comment_label(review)
+            _draw_runs(
+                draw, x, y, text, 16, base_dir,
+                dark if review["kind"] == "good" else "#3f3f3f",
+                max_right=max_right, anchor="ls",
+            )
+    else:
+        center("Belum ada review", 670, _font(18, base_dir=base_dir), muted)
+
+    center(f"{date_str} · lintas grup · {groups} grup", 806, _font(18, base_dir=base_dir), muted)
+    center("SrabatSrobot", 832, _font(20, bold=True, base_dir=base_dir), gold)
 
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", optimize=True)

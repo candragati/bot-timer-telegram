@@ -259,7 +259,7 @@ class CertificateRendererTests(unittest.TestCase):
         import io as _io
 
         image = Image.open(_io.BytesIO(png))
-        self.assertEqual(image.size, (960, 606 + 2 * 28 + 22 + 110))
+        self.assertEqual(image.size, (1200, 900))
 
     def test_normalize_reviews_formats_date(self) -> None:
         from timerbot.infrastructure.certificate import _normalize_reviews

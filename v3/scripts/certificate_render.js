@@ -2,14 +2,29 @@
 /**
  * Reputation certificate renderer (Skia via @napi-rs/canvas).
  *
- * Reads one JSON object from stdin:
+ * Reads one JSON object from stdin (or from a request-file argv path):
  *   {name, good, bad, tier, groups, date, avatar, out, fonts: [paths...]}
- * and writes the PNG to `out`. Skia shapes complex scripts and falls back per
- * glyph across the registered Noto fonts + system fontconfig fonts, so names
- * with emoji / Javanese / Arabic / CJK render instead of tofu boxes.
+ * and writes the PNG to `out`.
+ *
+ * Layout: 1200x900 (4:3 landscape). Warm cream background, double antique-gold
+ * border, centred avatar / name / tier, two horizontal reputation indicator
+ * rows (gold star + positive count, poop emoji + negative count) and up to five
+ * recent reviews. Skia shapes complex scripts and falls back per glyph across
+ * the registered Noto fonts + system fontconfig fonts, so names with emoji /
+ * Javanese / Arabic / CJK render instead of tofu boxes.
  */
 const fs = require("fs");
 const { createCanvas, GlobalFonts, loadImage } = require("@napi-rs/canvas");
+
+const WIDTH = 1200;
+const HEIGHT = 900;
+const BG = "#F5F0DF";
+const GOLD = "#A88919";
+const DARK = "#2B2B2B";
+const MAROON = "#7A1F1F";
+const MUTED = "#6B6B6B";
+const REVIEW_DATE = "#5A4A1F";
+const STAR_FILL = "#C9991E";
 
 function readStdin() {
   return new Promise((resolve, reject) => {
@@ -63,8 +78,6 @@ async function main() {
   const groups = Number(input.groups || 0);
   const date = String(input.date || "");
   const reviews = Array.isArray(input.reviews) ? input.reviews.slice(0, 5) : [];
-  const width = 960;
-  const height = reviews.length ? 616 + reviews.length * 28 + 22 + 88 : 680;
 
   const families = registerFonts(input.fonts);
   const primary =
@@ -122,43 +135,55 @@ async function main() {
     return cursor;
   };
 
-  const canvas = createCanvas(width, height);
+  const canvas = createCanvas(WIDTH, HEIGHT);
   const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#f7f1df";
-  ctx.fillRect(0, 0, width, height);
 
-  const gold = "#a67c00";
-  const dark = "#2b2b2b";
-  const ink = "#7a1f1f";
+  // ---- background + double antique-gold border ------------------------------
+  ctx.fillStyle = BG;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  ctx.strokeStyle = GOLD;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(24, 24, WIDTH - 48, HEIGHT - 48);
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(40, 40, WIDTH - 80, HEIGHT - 80);
 
-  ctx.strokeStyle = gold;
-  ctx.lineWidth = 6;
-  ctx.strokeRect(16, 16, width - 32, height - 32);
-  ctx.strokeStyle = "#c8a63a";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(34, 34, width - 68, height - 68);
-
-  const center = (text, y, size, fill = dark, bold = false) => {
+  const center = (text, y, size, fill = DARK, bold = false) => {
     ctx.font = font(size, bold);
     ctx.fillStyle = fill;
     ctx.textAlign = "center";
     ctx.textBaseline = "alphabetic";
-    ctx.fillText(text, width / 2, y);
+    ctx.fillText(text, WIDTH / 2, y);
+  };
+  const spacedCenter = (text, y, size, fill, bold, spacing) => {
+    ctx.font = font(size, bold);
+    ctx.fillStyle = fill;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    const chars = Array.from(text);
+    const widths = chars.map((ch) => ctx.measureText(ch).width);
+    const total = widths.reduce((a, b) => a + b, 0) + spacing * Math.max(0, chars.length - 1);
+    let x = WIDTH / 2 - total / 2;
+    chars.forEach((ch, i) => {
+      ctx.fillText(ch, x, y);
+      x += widths[i] + spacing;
+    });
+    return total;
   };
 
-  center("SERTIFIKAT", 88, 48, gold, true);
-  center("REPUTASI MEMBER", 120, 20, gold, true);
+  // ---- heading ---------------------------------------------------------------
+  spacedCenter("SERTIFIKAT", 122, 68, GOLD, true, 10);
+  spacedCenter("REPUTASI MEMBER", 160, 22, GOLD, true, 5);
 
-  // ---- avatar (circular, gold ring; initial placeholder when no photo) ----
-  const cx = width / 2;
-  const cy = 198;
-  const radius = 54;
+  // ---- avatar (circular, gold ring; initial placeholder when no photo) ------
+  const cx = WIDTH / 2;
+  const cy = 244;
+  const radius = 66;
   ctx.save();
   ctx.beginPath();
   ctx.arc(cx, cy, radius, 0, Math.PI * 2);
   ctx.closePath();
   ctx.clip();
-  ctx.fillStyle = "#efe6cc";
+  ctx.fillStyle = "#EFE6CC";
   ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
   let drewPhoto = false;
   if (input.avatar && fs.existsSync(input.avatar)) {
@@ -175,8 +200,8 @@ async function main() {
   }
   if (!drewPhoto) {
     const initial = Array.from(name.trim())[0] || "?";
-    ctx.font = fontFor(initial, 56, true);
-    ctx.fillStyle = "#b08a1e";
+    ctx.font = fontFor(initial, 62, true);
+    ctx.fillStyle = "#B08A1E";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(initial.toUpperCase(), cx, cy + 2);
@@ -184,113 +209,147 @@ async function main() {
   ctx.restore();
   ctx.beginPath();
   ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-  ctx.strokeStyle = "#c8a63a";
-  ctx.lineWidth = 5;
+  ctx.strokeStyle = GOLD;
+  ctx.lineWidth = 4;
   ctx.stroke();
 
-  center("Diberikan kepada", 284, 20, dark);
+  // ---- recipient ------------------------------------------------------------
+  center("Diberikan kepada", 348, 21, DARK);
 
-  // ---- name: shrink to fit 840 px ----
-  let nameSize = 48;
-  const maxNameWidth = 840;
-  while (nameSize > 22) {
-    if (measureRuns(richRuns(name), nameSize, true) <= maxNameWidth) break;
-    nameSize -= 2;
-  }
+  let nameSize = 56;
+  const maxNameWidth = 920;
+  while (nameSize > 22 && measureRuns(richRuns(name), nameSize, true) > maxNameWidth) nameSize -= 2;
   const nameRuns = richRuns(name);
   const nameWidth = measureRuns(nameRuns, nameSize, true);
-  drawRuns(nameRuns, width / 2 - nameWidth / 2, 330, nameSize, dark, true);
+  drawRuns(nameRuns, WIDTH / 2 - nameWidth / 2, 404, nameSize, DARK, true);
 
-  ctx.strokeStyle = "#c8a63a";
+  ctx.strokeStyle = GOLD;
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(width / 2 - 270, 368);
-  ctx.lineTo(width / 2 + 270, 368);
+  ctx.moveTo(WIDTH / 2 - 260, 442);
+  ctx.lineTo(WIDTH / 2 + 260, 442);
   ctx.stroke();
 
-  center(tier.toUpperCase(), 402, 28, ink, true);
+  // ---- reputation title (maroon, uppercase, bold) ---------------------------
+  const tierText = tier.toUpperCase();
+  let tierSize = 36;
+  while (tierSize > 20) {
+    ctx.font = font(tierSize, true);
+    if (ctx.measureText(tierText).width <= 920) break;
+    tierSize -= 2;
+  }
+  center(tierText, 490, tierSize, MAROON, true);
 
-  // ---- good: gold stars · bad: poop emoji 💩 (zero rows are skipped) ----
-  const rows = [];
-  if (good > 0) {
-    rows.push({ count: good, shown: Math.min(good, 10), color: dark, label: `+${good}`, kind: "star" });
-  }
-  if (bad > 0) {
-    rows.push({ count: bad, shown: Math.min(bad, 10), color: "#4a4a4a", label: `-${bad}`, kind: "poop" });
-  }
-  rows.forEach((row, index) => {
-    const y = 468 + index * 56;
-    const starRadius = 15;
-    const spacing = 40;
-    ctx.font = font(24, true);
-    const labelWidth = ctx.measureText(row.label).width;
-    const starsWidth = row.shown * spacing;
-    const startX = (width - (starsWidth + 10 + labelWidth)) / 2;
-    for (let i = 0; i < row.shown; i++) {
-      const cx = startX + i * spacing + spacing / 2;
-      if (row.kind === "star") {
-        star(ctx, cx, y, starRadius, "#d4a017");
+  // ---- reputation indicators (gold star + count, poop emoji + count) --------
+  // Rows share one label column so the icons line up vertically.
+  const indicatorRows = [];
+  if (good > 0) indicatorRows.push({ kind: "good", label: `+${good}` });
+  if (bad > 0) indicatorRows.push({ kind: "bad", label: `-${bad}` });
+  if (indicatorRows.length) {
+    const iconWidth = 34;
+    const gap = 14;
+    ctx.font = font(28, true);
+    const labelWidth = Math.max(...indicatorRows.map((row) => ctx.measureText(row.label).width));
+    const startX = WIDTH / 2 - (iconWidth + gap + labelWidth) / 2;
+    indicatorRows.forEach((row, index) => {
+      const rowY = 534 + index * 42;
+      if (row.kind === "good") {
+        star(ctx, startX + iconWidth / 2, rowY, 16, STAR_FILL);
       } else {
-        ctx.font = `26px "Noto Color Emoji", "Noto Emoji", sans-serif`;
-        ctx.fillStyle = row.color;
+        ctx.font = `32px "Noto Color Emoji", "Noto Emoji", sans-serif`;
+        ctx.fillStyle = DARK;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText("💩", cx, y + 1);
+        ctx.fillText("💩", startX + iconWidth / 2, rowY + 1);
       }
-    }
-    ctx.font = font(24, true);
-    ctx.fillStyle = row.color;
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText(row.label, startX + starsWidth + 10, y);
-    ctx.textBaseline = "alphabetic";
-  });
+      ctx.font = font(28, true);
+      ctx.fillStyle = DARK;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(row.label, startX + iconWidth + gap, rowY + 1);
+      ctx.textBaseline = "alphabetic";
+    });
+  }
 
-  let footerY = 596;
+  // ---- reviews (max 5) ------------------------------------------------------
+  spacedCenter("Review terakhir", 632, 22, GOLD, true, 1);
   if (reviews.length) {
-    center("Review terakhir", 582, 18, gold, true);
-    const left = 56;
-    const maxRight = width - 56;
+    const dateColumn = 112;
+    const iconColumn = 26;
+    const maxBlock = WIDTH - 220;
+    const giverLabel = (review) => {
+      let giver = String(review.from || "").trim();
+      if (giver.length > 20) giver = giver.slice(0, 19).trimEnd() + "…";
+      return giver;
+    };
+    const commentLabel = (review) => String(review.alasan || "").trim().replace(/\s+/g, " ");
+    // centre the list as a block: measure every row first, cap the block width
+    const rowWidths = reviews.map((review) => {
+      const giver = giverLabel(review);
+      const giverWidth = giver
+        ? measureRuns(richRuns(giver), 16, true) + measureRuns(richRuns(": "), 16, true)
+        : 0;
+      return dateColumn + iconColumn + giverWidth + measureRuns(richRuns(commentLabel(review)), 16, false);
+    });
+    const blockWidth = Math.min(maxBlock, Math.max(...rowWidths));
+    const left = (WIDTH - blockWidth) / 2;
+    const maxRight = left + blockWidth;
     reviews.forEach((review, index) => {
-      const y = 616 + index * 28;
+      const y = 662 + index * 28;
       const positive = review.kind === "good";
-      let x = left;
       ctx.textAlign = "left";
       ctx.textBaseline = "alphabetic";
       const dateText = String(review.date || "").trim();
       if (dateText) {
-        ctx.font = fontFor(dateText, 12, true);
-        ctx.fillStyle = "#5a4a1f";
-        ctx.fillText(dateText, x, y);
-        x += ctx.measureText(dateText).width + 8;
+        ctx.font = fontFor(dateText, 14, true);
+        ctx.fillStyle = REVIEW_DATE;
+        ctx.fillText(dateText, left, y);
       }
-      ctx.font = `16px "Noto Emoji", "Noto Color Emoji", sans-serif`;
-      ctx.fillStyle = positive ? "#d4a017" : "#4a4a4a";
-      ctx.fillText(positive ? "⭐" : "💩", x, y + 1);
-      x += 23;
-      let giver = String(review.from || "").trim();
-      if (giver.length > 20) giver = giver.slice(0, 19).trimEnd() + "…";
-      const prefix = giver ? `${giver}: ` : "";
-      ctx.font = fontFor(prefix, 14, true);
-      ctx.fillStyle = dark;
-      ctx.fillText(prefix, x, y);
-      x += ctx.measureText(prefix).width;
-      const rawText = String(review.alasan || "").trim().replace(/\s+/g, " ");
+      let x = left + dateColumn;
+      if (positive) {
+        star(ctx, x + 8, y - 5, 7.5, STAR_FILL);
+        x += iconColumn;
+      } else {
+        ctx.font = `18px "Noto Color Emoji", "Noto Emoji", sans-serif`;
+        ctx.fillStyle = DARK;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("💩", x + 9, y - 5);
+        ctx.textAlign = "left";
+        ctx.textBaseline = "alphabetic";
+        x += iconColumn;
+      }
+      const giver = giverLabel(review);
+      if (giver) {
+        // draw the colon separately: a whole "name: " string lets an RTL name
+        // pull the colon to the left of the name
+        x = drawRuns(richRuns(giver), x, y, 16, DARK, true);
+        ctx.font = fontFor(": ", 16, true);
+        ctx.fillStyle = DARK;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "alphabetic";
+        ctx.fillText(": ", x, y);
+        x += ctx.measureText(": ").width;
+      }
+      const rawText = commentLabel(review);
       let chars = Array.from(rawText);
       let text = rawText;
-      while (chars.length && x + measureRuns(richRuns(text), 14, false) > maxRight) {
+      while (chars.length && x + measureRuns(richRuns(text), 16, false) > maxRight) {
         chars = chars.slice(0, -1);
         text = chars.join("");
       }
       if (text !== rawText && text) {
         text = Array.from(text.trimEnd()).slice(0, -1).join("").trimEnd() + "…";
       }
-      drawRuns(richRuns(text), x, y, 14, positive ? dark : "#3f3f3f", false);
+      drawRuns(richRuns(text), x, y, 16, positive ? DARK : "#3F3F3F", false);
     });
-    footerY = 616 + reviews.length * 28 + 22;
+  } else {
+    center("Belum ada review", 670, 18, MUTED);
   }
-  center(`${date} · lintas grup · ${groups} grup`, footerY, 20, "#6b6b6b");
-  center("SrabatSrobot", footerY + 28, 20, gold);
+
+  // ---- footer ---------------------------------------------------------------
+  center(`${date} · lintas grup · ${groups} grup`, 806, 18, MUTED);
+  center("SrabatSrobot", 832, 20, GOLD, true);
 
   fs.writeFileSync(input.out, canvas.toBuffer("image/png"));
 }
