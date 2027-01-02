@@ -422,5 +422,26 @@ class ModerationHandlerTests(HandlerTestBase):
         self.assertIsNotNone(msg)
 
 
+class HelpTrayTests(unittest.TestCase):
+    def test_help_is_folded_into_details_tray_with_tables(self) -> None:
+        from timerbot.infrastructure.telegram.handlers import bantuan
+
+        wrapped = bantuan.wrap_in_tray(bantuan.HELP_MARKDOWN)
+        head, _, rest = wrapped.partition("\n\n")
+        self.assertEqual(head, bantuan.HELP_MARKDOWN.split("\n", 1)[0])
+        self.assertTrue(rest.startswith("<details><summary>"))
+        self.assertTrue(rest.rstrip().endswith("</details>"))
+        # tables stay inside the tray untouched
+        self.assertIn("| Perintah | Fungsi |", rest)
+        self.assertIn("|:---|:---|", rest)
+        self.assertIn("/setting", rest)
+        # every registered command is still listed
+        self.assertIn("/ping", wrapped)
+
+    def test_wrap_in_tray_passthrough_without_body(self) -> None:
+        from timerbot.infrastructure.telegram.handlers import bantuan
+
+        self.assertEqual(bantuan.wrap_in_tray("**only header**"), "**only header**")
+
 if __name__ == "__main__":
     unittest.main()

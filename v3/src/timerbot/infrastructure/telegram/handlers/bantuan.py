@@ -187,6 +187,19 @@ Waktu yang sudah lewat hari ini tidak dijadwalkan; set ulang besok untuk jadwal 
 """
 
 
+def wrap_in_tray(markdown: str, summary: str = "📖 Daftar perintah (tap untuk buka)") -> str:
+    """Keep the first line as a header and fold the rest into a <details> tray.
+
+    Rich messages parse pipe tables inside the tray as real table blocks (the
+    server turns them into nested ``table`` blocks), so the tables keep working.
+    """
+    head, _, body = markdown.partition("\n")
+    body = body.strip()
+    if not body:
+        return markdown
+    return f"{head}\n\n<details><summary>{summary}</summary>\n\n{body}\n\n</details>"
+
+
 async def _send(update: Update, context: ContextTypes.DEFAULT_TYPE, markdown: str) -> None:
     message = update.effective_message
     if message is None:
@@ -198,8 +211,8 @@ async def _send(update: Update, context: ContextTypes.DEFAULT_TYPE, markdown: st
 
 
 async def help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """``/help`` — complete command list as a rich message."""
-    await _send(update, context, HELP_MARKDOWN)
+    """``/help`` — complete command list as a rich message folded into a tray."""
+    await _send(update, context, wrap_in_tray(HELP_MARKDOWN))
 
 
 async def help_timer(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
