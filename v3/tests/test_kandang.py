@@ -420,11 +420,15 @@ class TakeoverRestartPullTests(unittest.IsolatedAsyncioTestCase):
                 sent.append(payload)
                 return {"ok": True}
 
+            state = {"online": False}
+
             async def fake_restart(_settings, name):
                 restarts.append(name)
+                state["online"] = True
 
             async def fake_jlist(_settings):
-                return [{"pm2_env": {"name": "timerbot31", "status": "online"}}]
+                status = "online" if state["online"] else "errored"
+                return [{"pm2_env": {"name": "timerbot31", "status": status}}]
 
             async def fake_pull(_settings):
                 return "Already up to date."

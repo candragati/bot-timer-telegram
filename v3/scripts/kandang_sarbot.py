@@ -58,11 +58,11 @@ HEARTBEAT_NAME = "timerbot.heartbeat"
 #: Heartbeat older than this = event loop stuck.
 STUCK_TIMEOUT = float(os.environ.get("KANDANG_STUCK_TIMEOUT", "90"))
 #: How often the pm2 monitor checks status/heartbeat.
-CHECK_INTERVAL = float(os.environ.get("KANDANG_INTERVAL", "10"))
+CHECK_INTERVAL = float(os.environ.get("KANDANG_INTERVAL", "5"))
 #: Minimum seconds between two reports for the same kind of incident.
 ALERT_COOLDOWN = float(os.environ.get("KANDANG_COOLDOWN", "600"))
 #: Wait after ``pm2 restart`` before checking the new status.
-RESTART_SETTLE_SECONDS = 5.0
+RESTART_SETTLE_SECONDS = 3.0
 #: How long to poll pm2 for ``online`` after a restart before declaring failure.
 ONLINE_WAIT_SECONDS = float(os.environ.get("KANDANG_ONLINE_WAIT", "25"))
 #: A dead process is left to pm2's own autorestart for this long before kandang
@@ -444,6 +444,10 @@ async def takeover_loop(
     control = control if control is not None else {}
     offset: int | None = None
     while not stop.is_set():
+        # The bot polls again as soon as pm2 says online: back off immediately
+        # so both processes never call getUpdates at the same time.
+        if str((await _pm2_env(settings, name)).get("status") or "") == "online":
+            return
         payload: dict = {"timeout": 20}
         if offset is not None:
             payload["offset"] = offset
@@ -488,7 +492,8 @@ async def takeover_loop(
                     "sendMessage",
                     {"chat_id": chat_id, "text": result, "parse_mode": "HTML"},
                 )
-                return
+                # still down -> keep answering commands (loop re-checks status)
+                continue
             else:
                 # Any other registered command (/rqotd, /status bot, ...) cannot run
                 # while the process is down: answer with a minimal crash notice.
