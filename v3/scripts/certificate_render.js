@@ -175,11 +175,14 @@ async function main() {
 
   center(tier.toUpperCase(), 402, 28, ink, true);
 
-  // ---- good: gold stars · bad: poop emoji 💩 ----
-  const rows = [
-    { count: good, shown: Math.min(Math.max(good, 0), 10), color: dark, label: `+${good}`, kind: "star" },
-    { count: bad, shown: Math.min(Math.max(bad, 0), 10), color: "#4a4a4a", label: `-${bad}`, kind: "poop" },
-  ];
+  // ---- good: gold stars · bad: poop emoji 💩 (zero rows are skipped) ----
+  const rows = [];
+  if (good > 0) {
+    rows.push({ count: good, shown: Math.min(good, 10), color: dark, label: `+${good}`, kind: "star" });
+  }
+  if (bad > 0) {
+    rows.push({ count: bad, shown: Math.min(bad, 10), color: "#4a4a4a", label: `-${bad}`, kind: "poop" });
+  }
   rows.forEach((row, index) => {
     const y = 468 + index * 56;
     const starRadius = 15;

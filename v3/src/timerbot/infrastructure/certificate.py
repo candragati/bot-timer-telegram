@@ -549,17 +549,21 @@ def _render_pillow(
     center(tier.upper(), 398, tier_font, ink)
 
     # good reputation: gold stars; bad reputation: poop emoji 💩
-    shown_good = min(max(good, 0), 10)
-    shown_bad = min(max(bad, 0), 10)
+    # rows with a zero count are skipped entirely (no "+0"/"-0" row)
     poop = _poop_image(28, base_dir=base_dir)
-    for row_index, (count, shown) in enumerate(((good, shown_good), (bad, shown_bad))):
+    rows = []
+    if good > 0:
+        rows.append(("good", good, min(good, 10)))
+    if bad > 0:
+        rows.append(("bad", bad, min(bad, 10)))
+    for row_index, (row_kind, count, shown) in enumerate(rows):
         y = 470 + row_index * 56
-        label = f"+{count}" if row_index == 0 else f"-{count}"
+        label = f"+{count}" if row_kind == "good" else f"-{count}"
         label_width = draw.textlength(label, font=count_font)
         spacing = 40
         row_width = shown * spacing
         start_x = (width - (row_width + 10 + label_width)) / 2
-        if row_index == 0:
+        if row_kind == "good":
             for index in range(shown):
                 _star(draw, start_x + index * spacing + spacing / 2, y, 15, "#d4a017")
         elif poop is not None:
@@ -577,7 +581,7 @@ def _render_pillow(
                 )
         draw.text(
             (start_x + row_width + 10, y - 16), label,
-            font=count_font, fill=dark if row_index == 0 else "#4a4a4a",
+            font=count_font, fill=dark if row_kind == "good" else "#4a4a4a",
         )
 
     footer_y = 590
