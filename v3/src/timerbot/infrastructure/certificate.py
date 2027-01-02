@@ -448,7 +448,7 @@ def _render_pillow(
             logger.debug("certificate fonts ensure failed", exc_info=True)
     width = 960
     if reviews:
-        height = 610 + len(reviews) * 46 + 36 + 110
+        height = 606 + len(reviews) * 28 + 22 + 110
     else:
         height = 700
     image = Image.new("RGB", (width, height), "#f7f1df")
@@ -529,26 +529,45 @@ def _render_pillow(
     footer_y = 590
     if reviews:
         review_head_font = _font(18, bold=True, base_dir=base_dir)
-        meta_font = _font(13, bold=True, base_dir=base_dir)
-        review_font = _font(15, base_dir=base_dir)
-        center("Review terakhir", 584, review_head_font, gold)
-        left = 70
+        date_font = _font(12, base_dir=base_dir)
+        name_font_r = _font(14, bold=True, base_dir=base_dir)
+        text_font = _font(14, base_dir=base_dir)
+        center("Review terakhir", 582, review_head_font, gold)
+        left = 56
+        max_right = width - 56
         for index, review in enumerate(reviews):
-            y = 610 + index * 46
+            y = 606 + index * 28
+            x = left
+            date_text = review["date"]
+            if date_text:
+                draw.text((x, y + 3), date_text, font=date_font, fill="#8a8a8a")
+                x += draw.textlength(date_text, font=date_font) + 8
+            if review["kind"] == "good":
+                _star(draw, x + 8, y + 12, 7.5, "#d4a017")
+                x += 20
+            else:
+                if poop is not None:
+                    image.paste(poop.resize((16, 16), Image.LANCZOS), (int(x), int(y + 3)), poop.resize((16, 16), Image.LANCZOS))
+                    x += 20
+                else:
+                    draw.ellipse([x, y + 4, x + 14, y + 18], fill="#7a4a1f")
+                    x += 20
             giver = review["from"]
-            if len(giver) > 24:
-                giver = giver[:23].rstrip() + "…"
-            meta = " · ".join(part for part in (review["date"], giver) if part)
-            marker = "+" if review["kind"] == "good" else "−"
-            draw.text((left, y), f"{marker} {meta}", font=meta_font, fill="#6b6b6b")
+            if len(giver) > 20:
+                giver = giver[:19].rstrip() + "…"
+            prefix = f"{giver}: " if giver else ""
+            draw.text((x, y + 1), prefix, font=name_font_r, fill=dark)
+            x += draw.textlength(prefix, font=name_font_r)
             text = review["alasan"].replace("\n", " ")
-            if len(text) > 74:
-                text = text[:73].rstrip() + "…"
+            while text and x + draw.textlength(text, font=text_font) > max_right:
+                text = text[:-1]
+            if text != review["alasan"] and text:
+                text = text.rstrip()[:-1].rstrip() + "…"
             draw.text(
-                (left, y + 19), text, font=review_font,
+                (x, y + 1), text, font=text_font,
                 fill=dark if review["kind"] == "good" else "#4a4a4a",
             )
-        footer_y = 610 + len(reviews) * 46 + 36
+        footer_y = 606 + len(reviews) * 28 + 22
     center(f"{date_str} · lintas grup · {groups} grup", footer_y, small_font, "#6b6b6b")
     center("SrabatSrobot", footer_y + 28, small_font, gold)
 

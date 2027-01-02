@@ -62,7 +62,7 @@ async function main() {
   const date = String(input.date || "");
   const reviews = Array.isArray(input.reviews) ? input.reviews.slice(0, 5) : [];
   const width = 960;
-  const height = reviews.length ? 610 + reviews.length * 46 + 36 + 88 : 680;
+  const height = reviews.length ? 616 + reviews.length * 28 + 22 + 88 : 680;
 
   const families = registerFonts(input.fonts);
   const primary =
@@ -210,27 +210,42 @@ async function main() {
 
   let footerY = 596;
   if (reviews.length) {
-    center("Review terakhir", 584, 18, gold, true);
-    const left = 70;
+    center("Review terakhir", 582, 18, gold, true);
+    const left = 56;
+    const maxRight = width - 56;
     reviews.forEach((review, index) => {
-      const y = 610 + index * 46;
+      const y = 616 + index * 28;
       const positive = review.kind === "good";
-      let giver = String(review.from || "").trim();
-      if (giver.length > 24) giver = giver.slice(0, 23).trimEnd() + "…";
-      const dateText = String(review.date || "").trim();
-      const meta = [dateText, giver].filter(Boolean).join(" · ");
-      ctx.font = fontFor(meta, 13, true);
-      ctx.fillStyle = "#6b6b6b";
+      let x = left;
       ctx.textAlign = "left";
       ctx.textBaseline = "alphabetic";
-      ctx.fillText(`${positive ? "+" : "−"} ${meta}`, left, y);
-      let text = String(review.alasan || "").trim().replace(/\s+/g, " ");
-      if (text.length > 74) text = text.slice(0, 73).trimEnd() + "…";
-      ctx.font = fontFor(text, 15);
+      const dateText = String(review.date || "").trim();
+      if (dateText) {
+        ctx.font = fontFor(dateText, 12);
+        ctx.fillStyle = "#8a8a8a";
+        ctx.fillText(dateText, x, y);
+        x += ctx.measureText(dateText).width + 8;
+      }
+      ctx.font = `16px "Noto Emoji", "Noto Color Emoji", sans-serif`;
+      ctx.fillStyle = positive ? "#d4a017" : "#4a4a4a";
+      ctx.fillText(positive ? "⭐" : "💩", x, y + 1);
+      x += 20;
+      let giver = String(review.from || "").trim();
+      if (giver.length > 20) giver = giver.slice(0, 19).trimEnd() + "…";
+      const prefix = giver ? `${giver}: ` : "";
+      ctx.font = fontFor(prefix, 14, true);
+      ctx.fillStyle = dark;
+      ctx.fillText(prefix, x, y);
+      x += ctx.measureText(prefix).width;
+      const rawText = String(review.alasan || "").trim().replace(/\s+/g, " ");
+      let text = rawText;
+      ctx.font = fontFor(text, 14);
+      while (text && x + ctx.measureText(text).width > maxRight) text = text.slice(0, -1);
+      if (text !== rawText && text) text = text.trimEnd().slice(0, -1).trimEnd() + "…";
       ctx.fillStyle = positive ? dark : "#4a4a4a";
-      ctx.fillText(text, left, y + 19);
+      ctx.fillText(text, x, y);
     });
-    footerY = 610 + reviews.length * 46 + 36;
+    footerY = 616 + reviews.length * 28 + 22;
   }
   center(`${date} · lintas grup · ${groups} grup`, footerY, 20, "#6b6b6b");
   center("SrabatSrobot", footerY + 28, 20, gold);
