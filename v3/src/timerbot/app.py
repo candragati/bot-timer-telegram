@@ -205,11 +205,54 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
     logger.error("Update %s caused error %s", update, context.error, exc_info=context.error)
 
 
+def pick_ip_family(token: str, timeout: float = 3.0) -> str | None:
+    """Probe IPv4 vs IPv6 to api.telegram.org; return the faster bind address.
+
+    ``"0.0.0.0"`` (IPv4) or ``"::"`` (IPv6), or ``None`` when neither family
+    answered ``getMe`` within ``timeout`` (dual-stack default stays in place).
+    A blackholed family is thus skipped instead of eating the whole connect
+    budget.
+    """
+    import time
+
+    import httpx
+
+    url = f"https://api.telegram.org/bot{token}/getMe"
+    best: tuple[float, str] | None = None
+    for local in ("0.0.0.0", "::"):
+        try:
+            transport = httpx.HTTPTransport(local_address=local)
+            with httpx.Client(transport=transport, timeout=timeout, verify=False) as client:
+                started = time.monotonic()
+                response = client.get(url)
+                elapsed = time.monotonic() - started
+            if response.status_code == 200 and response.json().get("ok"):
+                if best is None or elapsed < best[0]:
+                    best = (elapsed, local)
+        except Exception:
+            continue
+    if best is None:
+        return None
+    logger.info("Bot API IP family probe: %s wins (%.0f ms)", best[1], best[0] * 1000)
+    return best[1]
+
+
+def _request_kwargs(local_address: str | None) -> dict:
+    """httpx kwargs for PTB requests, optionally pinning the IP family."""
+    kwargs: dict = {"verify": False}
+    if local_address:
+        import httpx
+
+        kwargs["transport"] = httpx.AsyncHTTPTransport(local_address=local_address)
+    return kwargs
+
+
 def build_application(
     settings: Settings,
     *,
     database: Database | None = None,
     runtime: Runtime | None = None,
+    ip_local_address: str | None = None,
 ) -> Application:
     """Build the PTB ``Application`` without any network calls.
 
@@ -233,7 +276,18 @@ def build_application(
                 media_write_timeout=120.0,
                 pool_timeout=5.0,
                 http_version="1.1",
-                httpx_kwargs={"verify": False},
+                httpx_kwargs=_request_kwargs(ip_local_address),
+            )
+        )
+        .get_updates_request(
+            HTTPXRequest(
+                connection_pool_size=1,
+                connect_timeout=10.0,
+                read_timeout=30.0,
+                write_timeout=60.0,
+                pool_timeout=5.0,
+                http_version="1.1",
+                httpx_kwargs=_request_kwargs(ip_local_address),
             )
         )
         .defaults(Defaults(tzinfo=build_tzinfo(settings.timezone)))
@@ -256,7 +310,10 @@ def main() -> None:
     """Load settings, configure logging and start long polling."""
     settings = load_settings()
     setup_logging(settings)
-    application = build_application(settings)
+    # Prefer the reachable IP family; a dead IPv6 (or IPv4) route would otherwise
+    # burn the whole connect timeout on getMe.
+    local_address = pick_ip_family(settings.token)
+    application = build_application(settings, ip_local_address=local_address)
     logger.info(
         "Starting bot in timezone %s (timer poll every 1s, %d handlers)",
         settings.timezone,

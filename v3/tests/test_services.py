@@ -85,10 +85,12 @@ class DropPendingUpdatesTests(unittest.TestCase):
         fake_app = MagicMock()
         with patch.object(app_module, "load_settings", return_value=settings), \
              patch.object(app_module, "setup_logging"), \
-             patch.object(app_module, "build_application", return_value=fake_app):
+             patch.object(app_module, "pick_ip_family", return_value="0.0.0.0"), \
+             patch.object(app_module, "build_application", return_value=fake_app) as build:
             app_module.main()
         kwargs = fake_app.run_polling.call_args.kwargs
         self.assertFalse(kwargs["drop_pending_updates"])
+        self.assertEqual(build.call_args.kwargs["ip_local_address"], "0.0.0.0")
         fake_app.run_polling.assert_called_once()
 
 

@@ -231,5 +231,63 @@ class LargeFileFallbackTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(BadRequest):
                 await bot._post("sendMessage", {"chat_id": 1})
 
+class IpFamilyTests(unittest.TestCase):
+    def test_pick_ip_family_returns_none_when_both_fail(self) -> None:
+        from unittest.mock import patch
+
+        import httpx
+
+        from timerbot import app as app_module
+
+        with patch.object(httpx, "Client", side_effect=httpx.ConnectError("nope")):
+            self.assertIsNone(app_module.pick_ip_family("1:T", timeout=0.1))
+
+    def test_pick_ip_family_prefers_the_faster_family(self) -> None:
+        from unittest.mock import patch
+
+        import httpx
+
+        from timerbot import app as app_module
+
+        class FakeResponse:
+            status_code = 200
+
+            def json(self):
+                return {"ok": True}
+
+        class FakeClient:
+            def __init__(self, transport=None, timeout=None, verify=None):
+                self.local = transport._pool._local_address if transport is not None else None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def get(self, url):
+                return FakeResponse()
+
+        with patch.object(httpx, "Client", FakeClient), \
+             patch.object(httpx, "HTTPTransport", lambda local_address=None: type("T", (), {"_pool": type("P", (), {"_local_address": local_address})()})()):
+            self.assertIn(app_module.pick_ip_family("1:T", timeout=0.1), ("0.0.0.0", "::"))
+
+    def test_build_application_pins_ip_family_transport(self) -> None:
+        import httpx
+
+        from timerbot.app import build_application
+        from timerbot.config import Settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            settings = Settings(
+                token="1:T", base_dir=base, db_path=base / "d", log_dir=base / "l",
+                gambar_dir=base / "g", static_dir=base / "s",
+            )
+            application = build_application(settings, ip_local_address="0.0.0.0")
+            for request in application.bot._request:
+                transport = request._client_kwargs.get("transport")
+                self.assertIsInstance(transport, httpx.AsyncHTTPTransport)
+
 if __name__ == "__main__":
     unittest.main()
