@@ -66,6 +66,7 @@ HELP_MARKDOWN = """**🤖 SrabatSrobot — daftar perintah**
 | `/afk <alasan>` | Tandai AFK (auto-reply saat di-mention/reply, sticker saat kembali) |
 | `/rg <alasan>` | Reply member → beri reputasi bagus |
 | `/rb <alasan>` | Reply member → beri reputasi jelek |
+| `/sertifikat [@user]` | Reply/mention member → sertifikat reputasi lintas grup (PNG) |
 
 **🆕 New member (ASL)**
 

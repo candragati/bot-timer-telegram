@@ -37,6 +37,30 @@ class ReputationService:
             user_name_from=giver_name,
         )
 
+    async def global_summary(self, user_id: int) -> tuple[int, int, int]:
+        """Cross-group reputation: (good, bad, groups)."""
+        return await self._profiles.reputation_global(user_id)
+
+    @staticmethod
+    def tier(good: int, bad: int) -> str:
+        """Certificate tier label from the net reputation (good - bad)."""
+        net = good - bad
+        if net >= 50:
+            return "Legenda"
+        if net >= 20:
+            return "Master"
+        if net >= 10:
+            return "Ahli"
+        if net >= 3:
+            return "Terpelajar"
+        if net >= 1:
+            return "Anggota Baik"
+        if net >= 0:
+            return "Anggota Biasa"
+        if net > -3:
+            return "Kontroversial"
+        return "Perusak"
+
     async def render(self, chat_id: int, user_id: int) -> str:
         """Render the ``reputasi`` block (stars / :shit:) for a member."""
         good, bad = await self._profiles.reputation_summary(chat_id, user_id)

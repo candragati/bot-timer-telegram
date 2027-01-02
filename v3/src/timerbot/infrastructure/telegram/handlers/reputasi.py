@@ -1,11 +1,15 @@
 """Reputation commands ``/rg`` and ``/rb``."""
 from __future__ import annotations
 
+import asyncio
+import datetime
+import io
 import logging
 
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from timerbot.infrastructure.certificate import render_certificate
 from timerbot.infrastructure.telegram.runtime import get_runtime
 
 logger = logging.getLogger(__name__)
@@ -63,3 +67,51 @@ async def reputasi_good(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 async def reputasi_bad(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/rb <alasan>`` as a reply — give negative reputation."""
     await _give_reputation(update, context, "bad")
+
+#: Emoji shown in the caption (the PNG itself has no colour-emoji glyphs).
+TIER_EMOJI = {
+    "Legenda": "🏆",
+    "Master": "🥇",
+    "Ahli": "🥈",
+    "Terpelajar": "🥉",
+    "Anggota Baik": "📗",
+    "Anggota Biasa": "📄",
+    "Kontroversial": "⚠️",
+    "Perusak": "☠️",
+}
+
+
+async def sertifikat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """``/sertifikat [@user|id]`` (or reply) — cross-group reputation certificate."""
+    runtime = get_runtime(context)
+    message = update.effective_message
+    chat = update.effective_chat
+    if message is None or chat is None:
+        return
+    target = None
+    reply = message.reply_to_message
+    if reply is not None and reply.from_user is not None:
+        target = reply.from_user
+    elif context.args:
+        arg = context.args[0]
+        try:
+            member = await chat.get_member(int(arg) if arg.lstrip("-").isdigit() else arg)
+            target = member.user
+        except Exception:
+            target = None
+    else:
+        target = message.from_user
+    if target is None:
+        await message.reply_text("reply member atau /sertifikat @username")
+        return
+    user_id = target.id
+    name = getattr(target, "full_name", None) or target.username or str(user_id)
+    good, bad, groups = await runtime.services.reputation.global_summary(user_id)
+    tier = runtime.services.reputation.tier(good, bad)
+    date_str = datetime.date.today().strftime("%d %B %Y")
+    png = await asyncio.to_thread(
+        render_certificate, name, good, bad, tier, groups, date_str
+    )
+    emoji = TIER_EMOJI.get(tier, "📄")
+    caption = f"{emoji} **{tier}** — {name}\n⭐ {good} · 💩 {bad} · lintas {groups} grup"
+    await message.reply_photo(photo=io.BytesIO(png), caption=caption, parse_mode="Markdown")

@@ -79,6 +79,7 @@ def register_handlers(application: Application, settings: Settings) -> None:
         ("hitung", timer.hitung),
         ("rg", reputasi.reputasi_good),
         ("rb", reputasi.reputasi_bad),
+        ("sertifikat", reputasi.sertifikat),
         ("cor", kawal_corona.cor),
         ("corstat", kawal_corona.corstat),
         ("lupaumur", asl.lupaUmur),

@@ -137,6 +137,17 @@ class ProfileRepository(BaseRepository):
             ),
         )
 
+    async def reputation_global(self, user_id: int) -> tuple[int, int, int]:
+        """Cross-group reputation totals: (good, bad, number of groups)."""
+        row = await self._db.fetch_one(
+            "SELECT COALESCE(SUM(reputasi_good), 0), COALESCE(SUM(reputasi_bad), 0), "
+            "COUNT(DISTINCT chat_id) FROM reputasi WHERE CAST(user_id AS TEXT) = ?",
+            (id_text(user_id),),
+        )
+        if row is None:
+            return 0, 0, 0
+        return int(row[0] or 0), int(row[1] or 0), int(row[2] or 0)
+
     async def reputation_summary(self, chat_id: int, user_id: int) -> tuple[int, int]:
         row = await self._db.fetch_one(
             "SELECT SUM(reputasi_good), SUM(reputasi_bad) FROM reputasi "

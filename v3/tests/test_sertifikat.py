@@ -1,0 +1,73 @@
+"""Tests for the reputation certificate (``/sertifikat``) and cross-group totals."""
+from __future__ import annotations
+
+import unittest
+from unittest.mock import AsyncMock
+
+from timerbot.application.reputation import ReputationService
+from timerbot.infrastructure.certificate import render_certificate
+from timerbot.infrastructure.telegram.handlers import reputasi
+from tests.support import BotHarness, FakeChat, FakeMessage, FakeUser
+
+
+class CertificateRenderTests(unittest.TestCase):
+    def test_render_certificate_png(self) -> None:
+        png = render_certificate("Budi Santoso", 12, 2, "Ahli", 3, "02 January 2027")
+        self.assertTrue(png.startswith(b"\x89PNG"))
+        self.assertGreater(len(png), 3000)
+
+    def test_tiers(self) -> None:
+        self.assertEqual(ReputationService.tier(0, 0), "Anggota Biasa")
+        self.assertEqual(ReputationService.tier(1, 0), "Anggota Baik")
+        self.assertEqual(ReputationService.tier(12, 2), "Ahli")
+        self.assertEqual(ReputationService.tier(60, 0), "Legenda")
+        self.assertEqual(ReputationService.tier(0, 5), "Perusak")
+
+
+class SertifikatHandlerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.h = await BotHarness().start()
+
+    async def asyncTearDown(self) -> None:
+        await self.h.stop()
+
+    async def test_sertifikat_cross_group_totals(self) -> None:
+        for chat_id, good, bad in ((-100, 1, 0), (-200, 1, 0), (-200, 0, 1)):
+            await self.h.db.execute(
+                "INSERT INTO reputasi (tanggal, chat_id, chat_type, user_id, user_name, "
+                "reputasi_good, reputasi_bad, alasan, user_id_from, user_name_from) "
+                "VALUES ('2027-01-02', ?, 'supergroup', 777, 'budi', ?, ?, 'alasan', 1, 'a')",
+                (chat_id, good, bad),
+            )
+        target = FakeUser(777, "budi")
+        reply = FakeMessage("pesan", FakeChat(-100), target)
+        message = FakeMessage("", FakeChat(-100), FakeUser(42, "pemberi"), reply_to_message=reply)
+        message.reply_photo = AsyncMock()
+        self.h.chat = message.chat
+        self.h.user = message.from_user
+        update, context = self.h.invoke("/sertifikat", message=message)
+        await reputasi.sertifikat(update, context)
+        message.reply_photo.assert_awaited_once()
+        kwargs = message.reply_photo.await_args.kwargs
+        self.assertIn("Anggota Baik", kwargs["caption"])
+        self.assertIn("⭐ 2", kwargs["caption"])
+        self.assertIn("💩 1", kwargs["caption"])
+        self.assertIn("lintas 2 grup", kwargs["caption"])
+        self.assertTrue(kwargs["photo"].getvalue().startswith(b"\x89PNG"))
+
+    async def test_sertifikat_self_without_reply(self) -> None:
+        me = FakeUser(42, "budi")
+        message = FakeMessage("", FakeChat(-100), me)
+        message.reply_photo = AsyncMock()
+        self.h.chat = message.chat
+        self.h.user = me
+        update, context = self.h.invoke("/sertifikat", message=message)
+        await reputasi.sertifikat(update, context)
+        message.reply_photo.assert_awaited_once()
+        caption = message.reply_photo.await_args.kwargs["caption"]
+        self.assertIn("Anggota Biasa", caption)
+        self.assertIn("lintas 0 grup", caption)
+
+
+if __name__ == "__main__":
+    unittest.main()
