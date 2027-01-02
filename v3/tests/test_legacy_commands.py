@@ -846,6 +846,38 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
         # the user's own message is not a /cm command and must stay
         self.assertFalse(update.effective_message.deleted)
 
+    async def test_cm_command_works_for_non_sudo_in_whitelisted_chat(self) -> None:
+        client = FakeLegacyClient(
+            get=FakeResponse({
+                "success": True,
+                "caption": "cap",
+                "media": [{"url": "https://cdn.test/1.jpg"}],
+            })
+        )
+        self.h.runtime.integrations.legacy = SimpleNamespace(client=client)
+        self.h.runtime.settings = replace(
+            self.h.runtime.settings, api_socmed_base="http://api.test"
+        )
+        self.h.chat = FakeChat(-1001162202776)  # whitelisted, non-sudo user 42
+        update, context = self.h.invoke(
+            "/cm https://www.instagram.com/p/abc/", ["https://www.instagram.com/p/abc/"]
+        )
+        await legacy.cm(update, context)
+        self.assertTrue(client.calls)
+        self.assertTrue(any(name == "send_media_group" for name, _a, _k in self.h.bot.calls))
+
+    async def test_cyt_command_works_for_non_sudo_in_whitelisted_chat(self) -> None:
+        calls: list[dict] = []
+
+        async def fake_ytdlp(update, context, url, **kwargs):
+            calls.append({"url": url, **kwargs})
+
+        self.h.chat = FakeChat(-1001162202776)
+        update, context = self.h.invoke("/cyt https://youtu.be/abc", ["https://youtu.be/abc"])
+        with patch.object(legacy, "_ytdlp_download", side_effect=fake_ytdlp):
+            await legacy.cyt(update, context)
+        self.assertEqual(calls[0]["url"], "https://youtu.be/abc")
+
     async def test_autodl_ignored_outside_whitelist(self) -> None:
         client = FakeLegacyClient(get=FakeResponse({"success": True, "media": []}))
         self.h.runtime.integrations.legacy = SimpleNamespace(client=client)
