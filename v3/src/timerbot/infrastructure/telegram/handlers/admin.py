@@ -541,6 +541,7 @@ async def handle_bash(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             return
 
         success, output = await run_shell_streaming(cmd, on_output)
+        output = strip_ansi(output)
         if success:
             if len(output) > live_limit():
                 # Too big even for a rich message: keep the live view short and
@@ -569,10 +570,22 @@ def live_limit() -> int:
     return DEFAULT_VISIBLE_CHARS
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def strip_ansi(text: str) -> str:
+    """Remove ANSI colour/control sequences and collapse ``\r`` progress lines."""
+    cleaned = _ANSI_RE.sub("", text)
+    if "\r" in cleaned:
+        cleaned = "\n".join(line.split("\r")[-1] for line in cleaned.split("\n"))
+    return cleaned
+
+
 def _bash_preview(output: str) -> str:
     """Code-fenced tail of ``output`` sized for a rich message."""
     from timerbot.infrastructure.telegram.live import code_block, tail_text
 
+    output = strip_ansi(output)
     if not output.strip():
         return "_(no output)_"
     return code_block(tail_text(output))

@@ -329,11 +329,12 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
 
 
 async def autodl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Auto-download links dropped in whitelisted chats (no /cm or /cyt needed).
+    """Auto-download links dropped in chat (no /cm or /cyt needed).
 
-    Only chats in the ``allowed_chats`` whitelist get this privilege. Messages
-    that start with ``/`` are left to the normal command handlers, and bot
-    accounts are ignored.
+    Same gate as the commands: sudo users anywhere (DM or any group) and
+    non-sudo users only inside the ``allowed_chats`` whitelist. Messages that
+    start with ``/`` are left to the normal command handlers, and bot accounts
+    are ignored.
     """
     runtime = get_runtime(context)
     message = update.effective_message
@@ -346,12 +347,7 @@ async def autodl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = message.text or message.caption or ""
     if text.lstrip().startswith("/"):
         return
-    try:
-        allowed = await runtime.bot_config.get_allowed_chats()
-    except Exception:
-        logger.exception("autodl: could not read allowed_chats")
-        return
-    if chat.id not in allowed:
+    if not await _legacy_command_allowed(update, context):
         return
     url = next(
         (

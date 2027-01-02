@@ -992,5 +992,13 @@ class PingCommandTests(unittest.IsolatedAsyncioTestCase):
             await h.stop()
 
 
+class BashAnsiTests(unittest.TestCase):
+    def test_strip_ansi_removes_colours_and_cr(self) -> None:
+        from timerbot.infrastructure.telegram.handlers.admin import strip_ansi
+
+        raw = "\x1b[1m\x1b[36m1\x1b[39m\x1b[22m  kandang\n\x1b[32m\x1b[1monline\x1b[22m\x1b[39m"
+        self.assertEqual(strip_ansi(raw), "1  kandang\nonline")
+        self.assertEqual(strip_ansi("a\rb\rc"), "c")
+
 if __name__ == "__main__":
     unittest.main()
