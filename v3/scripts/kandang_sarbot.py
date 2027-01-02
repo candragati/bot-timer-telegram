@@ -341,11 +341,6 @@ async def _pm2_env(settings: Settings, name: str) -> dict:
     return (_find_pm2_entry(entries, name) or {}).get("pm2_env") or {}
 
 
-async def _status_of(settings: Settings, name: str) -> str:
-    env = await _pm2_env(settings, name)
-    return str(env.get("status") or "unknown")
-
-
 async def dead_status_report(settings: Settings, name: str) -> str:
     """``/status`` answer while the bot is dead (pm2 facts + error tail)."""
     env = await _pm2_env(settings, name)
@@ -419,6 +414,26 @@ async def pull_and_restart(settings: Settings, name: str, do_pull: bool = True) 
     return text[:4000]
 
 
+async def minimal_crash_notice(settings: Settings, name: str, command: str) -> str:
+    """Short crash info for any registered command while the bot is down."""
+    env = await _pm2_env(settings, name)
+    status = str(env.get("status") or "unknown")
+    details: list[str] = []
+    if env.get("exit_code") is not None:
+        details.append(f"exit <code>{env.get('exit_code')}</code>")
+    if env.get("restart_time") is not None:
+        details.append(f"restarts <code>{env.get('restart_time')}</code>")
+    hb_age = heartbeat_age(settings)
+    if hb_age is not None:
+        details.append(f"heartbeat <code>{hb_age:.0f} dtk</code>")
+    lines = [f"🔴 <b>{html.escape(name)}</b> masih <code>{html.escape(status)}</code>"]
+    if details:
+        lines.append(" · ".join(details))
+    lines.append(f"Perintah <code>{html.escape(command)}</code> tidak bisa dijalankan.")
+    lines.append("Detail: /status · /error · /restart_pull")
+    return "\n".join(lines)
+
+
 async def takeover_loop(
     settings: Settings,
     name: str,
@@ -478,14 +493,9 @@ async def takeover_loop(
                 )
                 return
             else:
-                # Any other command (/rqotd, /status bot, ...) cannot run while the
-                # process is down: answer with the crash info instead of silence.
-                body = await dead_status_report(settings, name)
-                body += (
-                    "\n\n<i>Perintah " + html.escape(command) + " tidak bisa dijalankan — "
-                    + html.escape(name) + " masih " + html.escape(str(await _status_of(settings, name)))
-                    + ". Coba /error atau /restart_pull.</i>"
-                )
+                # Any other registered command (/rqotd, /status bot, ...) cannot run
+                # while the process is down: answer with a minimal crash notice.
+                body = await minimal_crash_notice(settings, name, command)
             await _tg_call(
                 settings,
                 "sendMessage",
