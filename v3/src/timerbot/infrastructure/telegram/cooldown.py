@@ -1,26 +1,40 @@
-"""Per-user cooldown gate for message handlers (group -1).
+"""Per-user, per-command message gate: cooldown + FIFO queue.
 
-One message per user per ``MESSAGE_COOLDOWN_SECONDS`` window is dispatched;
-any further message from the same user inside the window raises
-:class:`~telegram.ext.ApplicationHandlerStop` so the whole update is dropped
-across every handler group.  A burst of commands from one user therefore
-serves only the first message.
+The gate sits on the PTB ``Application`` subclass (:class:`QueueApplication`):
+``process_update`` is the single entry point PTB awaits for every update, so
+gating there covers every handler group.  The key is ``(user, command)``:
+different commands (``/cm``, ``/status``, ...) have independent cooldowns and
+queues, and non-command messages share one per-user bucket.
 
-Callback queries are not message updates and stay outside this gate.
+* A message from a user for a command inside the ``MESSAGE_COOLDOWN_SECONDS``
+  window is dropped (a burst of the same command serves only its first message).
+* A message that passes the cooldown while the same user's earlier update for
+  that command is still running waits on that key's ``asyncio.Lock`` and is
+  processed after it finishes, so the bot replies only after the earlier work
+  is done.
+* Non-message updates (callback queries, membership changes, ...) bypass the
+  gate.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
-from typing import Awaitable, Callable
+from collections.abc import Callable, Hashable
 
 from telegram import Update
-from telegram.ext import ApplicationHandlerStop, ContextTypes
+from telegram.ext import Application
 
 logger = logging.getLogger(__name__)
 
-#: Drop old keys once the table grows past this many users.
+#: ``bot_data`` key holding the :class:`MessageGate` instance.
+GATE_KEY = "message_gate"
+
+#: Drop unlocked keys once the table grows past this many users.
 _PRUNE_THRESHOLD = 4096
+
+#: Gate key: ``(user key, command name)``; ``""`` for non-command messages.
+GateKey = tuple[int, str]
 
 
 class MessageCooldown:
@@ -40,9 +54,9 @@ class MessageCooldown:
     ) -> None:
         self.window_seconds = max(0.0, float(window_seconds))
         self._clock = clock
-        self._last: dict[int, float] = {}
+        self._last: dict[Hashable, float] = {}
 
-    def allow(self, key: int) -> bool:
+    def allow(self, key: Hashable) -> bool:
         if self.window_seconds <= 0:
             return True
         now = self._clock()
@@ -60,8 +74,46 @@ class MessageCooldown:
         self._last.clear()
 
 
-def _cooldown_key(update: Update) -> int | None:
-    """Per-user key: the sender, else the channel/sender chat, else the chat."""
+class MessageGate:
+    """Cooldown plus per-user FIFO serialisation for message updates."""
+
+    #: Maximum updates one user may have running or waiting at once; extra
+    #: messages that pass the cooldown are dropped instead of piling up.
+    MAX_PENDING = 5
+
+    def __init__(self, cooldown: MessageCooldown) -> None:
+        self.cooldown = cooldown
+        self._locks: dict[GateKey, asyncio.Lock] = {}
+        self._pending: dict[GateKey, int] = {}
+
+    def lock(self, key: GateKey) -> asyncio.Lock:
+        """The ``asyncio.Lock`` serialising updates from one user."""
+        lock = self._locks.get(key)
+        if lock is None:
+            if len(self._locks) > _PRUNE_THRESHOLD:
+                self._locks = {k: v for k, v in self._locks.items() if v.locked()}
+            lock = asyncio.Lock()
+            self._locks[key] = lock
+        return lock
+
+    def enter(self, key: GateKey) -> bool:
+        """Reserve a queue slot for *key*; ``False`` when the queue is full."""
+        pending = self._pending.get(key, 0)
+        if pending >= self.MAX_PENDING:
+            return False
+        self._pending[key] = pending + 1
+        return True
+
+    def leave(self, key: GateKey) -> None:
+        pending = self._pending.get(key, 0) - 1
+        if pending > 0:
+            self._pending[key] = pending
+        else:
+            self._pending.pop(key, None)
+
+
+def _user_key(update: Update) -> int | None:
+    """Sender id, else the channel/sender chat, else the chat id."""
     user = update.effective_user
     if user is not None:
         return user.id
@@ -73,21 +125,64 @@ def _cooldown_key(update: Update) -> int | None:
     return chat.id if chat is not None else None
 
 
-def make_message_cooldown_gate(
-    cooldown: MessageCooldown,
-) -> Callable[[Update, ContextTypes.DEFAULT_TYPE], Awaitable[None]]:
-    """Build the group -1 handler that enforces ``cooldown`` for messages."""
+def _command_name(update: Update) -> str:
+    """Command name for the update: ``/cm@Bot args`` -> ``cm``; ``""`` otherwise."""
+    message = update.effective_message
+    if message is None:
+        return ""
+    text = (message.text or message.caption or "").lstrip()
+    if not text.startswith("/"):
+        return ""
+    token = text.split(maxsplit=1)[0][1:]
+    return token.split("@", 1)[0].lower()
 
-    async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        key = _cooldown_key(update)
-        if key is None:
-            return None
-        if not cooldown.allow(key):
-            logger.debug("message cooldown: dropped update from user %s", key)
-            raise ApplicationHandlerStop
+
+def _gate_key(update: Update) -> GateKey | None:
+    """Gate key: ``(user, command)``; non-command messages use ``""``."""
+    user = _user_key(update)
+    if user is None:
         return None
+    return (user, _command_name(update))
 
-    return gate
+
+def _is_message_update(update: object) -> bool:
+    return isinstance(update, Update) and update.effective_message is not None
 
 
-__all__ = ["MessageCooldown", "make_message_cooldown_gate"]
+class QueueApplication(Application):
+    """PTB ``Application`` that gates message updates per user and command.
+
+    ``process_update`` wraps the whole handler chain (all groups) for one
+    update, so the key's lock is held until every handler for that update
+    finishes and is released even when a handler raises.
+    """
+
+    async def process_update(self, update: object) -> None:
+        gate: MessageGate | None = self.bot_data.get(GATE_KEY)
+        if gate is None or not _is_message_update(update):
+            await super().process_update(update)
+            return
+        key = _gate_key(update)  # type: ignore[arg-type]
+        if key is None:
+            await super().process_update(update)
+            return
+        if not gate.cooldown.allow(key):
+            logger.debug("message gate: cooldown dropped update for key %s", key)
+            return
+        if not gate.enter(key):
+            logger.debug("message gate: queue full for key %s", key)
+            return
+        try:
+            async with gate.lock(key):
+                await super().process_update(update)
+        finally:
+            gate.leave(key)
+
+
+__all__ = [
+    "GATE_KEY",
+    "GateKey",
+    "MessageCooldown",
+    "MessageGate",
+    "QueueApplication",
+]

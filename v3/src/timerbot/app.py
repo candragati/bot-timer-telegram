@@ -21,6 +21,7 @@ from timerbot.botapi import install_large_file_fallback
 from timerbot.config import Settings, load_settings
 from timerbot.heartbeat import heartbeat_loop
 from timerbot.infrastructure.database import Database
+from timerbot.infrastructure.telegram.cooldown import QueueApplication
 from timerbot.infrastructure.telegram.handlers import register_handlers
 from timerbot.infrastructure.telegram.jobs import register_jobs
 from timerbot.infrastructure.telegram.runtime import RUNTIME_KEY, Runtime, build_runtime
@@ -296,6 +297,7 @@ def build_application(
             )
         )
         .defaults(Defaults(tzinfo=build_tzinfo(settings.timezone)))
+        .application_class(QueueApplication)
         .concurrent_updates(True)
         .post_init(post_init)
         .post_shutdown(post_shutdown)
