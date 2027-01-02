@@ -1,8 +1,6 @@
 """Reputation use cases (``/rg``, ``/rb``) and rendering."""
 from __future__ import annotations
 
-import emoji
-
 from timerbot.domain.ports import ProfileRepositoryPort
 
 
@@ -68,10 +66,10 @@ class ReputationService:
         return "Perusak"
 
     async def render(self, chat_id: int, user_id: int) -> str:
-        """Render the ``reputasi`` block (stars / :shit:) for a member."""
+        """Render the ``reputasi`` block (⭐ stars / 💩 poop) for a member."""
         good, bad = await self._profiles.reputation_summary(chat_id, user_id)
         if good == 0 and bad == 0:
             return ""
-        rep_g = ":star: x {}".format(good) if good > 10 else ":star:" * good
-        rep_b = ":shit: x {}".format(bad) if bad > 10 else ":shit " * bad
-        return emoji.emojize("reputasi\n{}\n{}".format(rep_g, rep_b))
+        rep_g = f"⭐ x {good}" if good > 10 else "⭐" * good
+        rep_b = f"💩 x {bad}" if bad > 10 else "💩" * bad
+        return f"reputasi\n{rep_g}\n{rep_b}"

@@ -427,6 +427,22 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         )
         rendered = await svc.render(-100, 77)
         self.assertIsInstance(rendered, str)
+        self.assertIn("⭐", rendered)
+        self.assertNotIn(":shit", rendered)
+        self.assertNotIn(":star", rendered)
+        await svc.give(
+            kind="bad", chat_id=-100, chat_type="supergroup",
+            target_id=77, target_name="andi", giver_id=42, giver_name="budi",
+            alasan="spam", tanggal="2026-12-31",
+        )
+        await svc.give(
+            kind="bad", chat_id=-100, chat_type="supergroup",
+            target_id=77, target_name="andi", giver_id=42, giver_name="budi",
+            alasan="spam", tanggal="2026-12-31",
+        )
+        rendered = await svc.render(-100, 77)
+        self.assertIn("💩💩", rendered)
+        self.assertNotIn(":shit", rendered)
 
     # --- corona ----------------------------------------------------------------------
     async def test_corona_command_and_stats(self) -> None:
