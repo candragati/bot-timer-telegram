@@ -1014,16 +1014,23 @@ def _format_review_date(value: object) -> str:
 
 
 def _normalize_reviews(reviews: list[dict] | None) -> list[dict]:
+    """Normalise up to five DISTINCT reviews (identical ones collapse to one)."""
     normalized: list[dict] = []
-    for review in (reviews or [])[:5]:
-        normalized.append(
-            {
-                "date": _format_review_date(review.get("tanggal") or review.get("date")),
-                "from": str(review.get("from") or "").strip(),
-                "alasan": str(review.get("alasan") or "").strip(),
-                "kind": "good" if review.get("kind") == "good" else "bad",
-            }
-        )
+    seen: set[tuple[str, str, str]] = set()
+    for review in reviews or []:
+        item = {
+            "date": _format_review_date(review.get("tanggal") or review.get("date")),
+            "from": str(review.get("from") or "").strip(),
+            "alasan": str(review.get("alasan") or "").strip(),
+            "kind": "good" if review.get("kind") == "good" else "bad",
+        }
+        key = (" ".join(item["alasan"].casefold().split()), item["from"].casefold(), item["kind"])
+        if key in seen:
+            continue
+        seen.add(key)
+        normalized.append(item)
+        if len(normalized) >= 5:
+            break
     return normalized
 
 

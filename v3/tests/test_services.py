@@ -444,9 +444,20 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("💩💩", rendered)
         self.assertNotIn(":shit", rendered)
         reviews = await svc.latest_reviews(77, 5)
-        self.assertEqual(len(reviews), 3)
+        self.assertEqual(len(reviews), 2)
         self.assertTrue(all(r["alasan"] for r in reviews))
         self.assertEqual({r["kind"] for r in reviews}, {"good", "bad"})
+        for i in range(3):
+            await svc.give(
+                kind="good", chat_id=-100, chat_type="supergroup",
+                target_id=77, target_name="andi", giver_id=42, giver_name="budi",
+                alasan=f"bantuan {i}", tanggal=f"2026-12-{20 + i}",
+            )
+        distinct = await svc.latest_reviews(77, 5)
+        self.assertEqual(len(distinct), 5)
+        self.assertEqual(
+            len({(r["alasan"].casefold(), r["from"].casefold(), r["kind"]) for r in distinct}), 5
+        )
 
     # --- corona ----------------------------------------------------------------------
     async def test_corona_command_and_stats(self) -> None:

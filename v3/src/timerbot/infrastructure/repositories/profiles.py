@@ -166,24 +166,40 @@ class ProfileRepository(BaseRepository):
         return int(row[0] or 0), int(row[1] or 0), int(row[2] or 0)
 
     async def latest_reviews(self, user_id: int, limit: int = 5) -> list[dict]:
-        """Most recent reputation entries (alasan + giver) across all groups."""
+        """Most recent DISTINCT reputation entries (alasan + giver + kind).
+
+        Identical rows (same reason from the same giver with the same kind,
+        ignoring case/whitespace and date) are collapsed to their newest
+        occurrence before applying ``limit``.
+        """
+        fetch_limit = max(int(limit) * 20, 50)
         rows = await self._db.fetch_all(
             "SELECT alasan, user_name_from, reputasi_good, reputasi_bad, tanggal "
             "FROM reputasi "
             "WHERE CAST(user_id AS TEXT) = ? AND alasan IS NOT NULL AND trim(alasan) <> '' "
             "ORDER BY tanggal DESC, rowid DESC LIMIT ?",
-            (id_text(user_id), int(limit)),
+            (id_text(user_id), fetch_limit),
         )
         reviews: list[dict] = []
+        seen: set[tuple[str, str, str]] = set()
         for row in rows or []:
+            alasan = str(row[0] or "").strip()
+            giver = str(row[1] or "").strip()
+            kind = "good" if int(row[2] or 0) > 0 else "bad"
+            key = (" ".join(alasan.casefold().split()), giver.casefold(), kind)
+            if key in seen:
+                continue
+            seen.add(key)
             reviews.append(
                 {
-                    "alasan": str(row[0] or "").strip(),
-                    "from": str(row[1] or "").strip(),
-                    "kind": "good" if int(row[2] or 0) > 0 else "bad",
+                    "alasan": alasan,
+                    "from": giver,
+                    "kind": kind,
                     "tanggal": str(row[4] or "").strip(),
                 }
             )
+            if len(reviews) >= int(limit):
+                break
         return reviews
 
     async def reputation_summary(self, chat_id: int, user_id: int) -> tuple[int, int]:

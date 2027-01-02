@@ -338,7 +338,20 @@ function renderCertificate() {
 
   const colGap = 20, colW = (contentRight - contentLeft - colGap * 4) / 5;
   const metaBaseline = 734, bodyTop = 752, reviewLine = 19;
-  (d.reviews || []).slice(0, 5).forEach((review, index) => {
+  const uniqueReviews = [];
+  const seenReviews = new Set();
+  for (const review of d.reviews || []) {
+    const key = [
+      String(review.text || "").trim().toLowerCase().replace(/\s+/g, " "),
+      String(review.giver || "").trim().toLowerCase(),
+      review.kind === "good" ? "good" : "bad"
+    ].join("|");
+    if (seenReviews.has(key)) continue;
+    seenReviews.add(key);
+    uniqueReviews.push(review);
+    if (uniqueReviews.length >= 5) break;
+  }
+  uniqueReviews.forEach((review, index) => {
     const x = contentLeft + index * (colW + colGap);
     const positive = review.kind === "good";
     let cursor = x;
@@ -367,7 +380,7 @@ function renderCertificate() {
       });
     });
   });
-  if (!(d.reviews || []).length) {
+  if (!uniqueReviews.length) {
     svg.push(`<text x="640" y="760" text-anchor="middle" font-family="Montserrat" font-size="14" fill="#6B6B6B">Belum ada review</text>`);
   }
 

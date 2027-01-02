@@ -261,6 +261,19 @@ class CertificateRendererTests(unittest.TestCase):
         image = Image.open(_io.BytesIO(png))
         self.assertEqual(image.size, (1280, 920))
 
+    def test_normalize_reviews_dedupes_identical(self) -> None:
+        from timerbot.infrastructure.certificate import _normalize_reviews
+
+        reviews = _normalize_reviews([
+            {"alasan": "Selalu fast respon", "from": "Rian", "kind": "good", "tanggal": "2026-12-31"},
+            {"alasan": "  selalu   FAST respon ", "from": "rian", "kind": "good", "tanggal": "2026-12-30"},
+            {"alasan": "Selalu fast respon", "from": "Maya", "kind": "good", "tanggal": "2026-12-29"},
+            {"alasan": "Selalu fast respon", "from": "Rian", "kind": "bad", "tanggal": "2026-12-28"},
+        ])
+        self.assertEqual(len(reviews), 3)
+        self.assertEqual([r["from"] for r in reviews], ["Rian", "Maya", "Rian"])
+        self.assertEqual([r["kind"] for r in reviews], ["good", "good", "bad"])
+
     def test_normalize_reviews_formats_date(self) -> None:
         from timerbot.infrastructure.certificate import _normalize_reviews
 
