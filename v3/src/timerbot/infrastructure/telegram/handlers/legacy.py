@@ -27,6 +27,7 @@ from telegram.error import BadRequest, RetryAfter, TimedOut
 from telegram.ext import ContextTypes
 
 from timerbot.domain.kamus import kamus
+from timerbot.infrastructure.telegram.rich import send_rich_media
 from timerbot.infrastructure.telegram.runtime import get_runtime
 from timerbot.infrastructure.integrations.slideshow import create_slideshow, download_media
 from timerbot.infrastructure.integrations.social import (
@@ -247,6 +248,40 @@ async def _delete_status(status_msg) -> None:
         pass
 
 
+def _escape_rich(text: str) -> str:
+    out = str(text or "").replace("\\", "\\\\")
+    for ch in ("*", "_", "`", "[", "]", ">", "#"):
+        out = out.replace(ch, "\\" + ch)
+    return out
+
+
+def build_rich_caption(
+    link: str,
+    text: str | None,
+    username: str | None = None,
+    fullname: str | None = None,
+) -> str:
+    """Rich markdown caption: link + author, body as a blockquote."""
+    parts = [f"[🔗 sumber]({link})"]
+    if username:
+        author = "@" + str(username)
+        if (
+            fullname
+            and str(fullname).strip()
+            and str(fullname).strip().lower() != str(username).strip().lower()
+        ):
+            author += f" ({fullname})"
+        parts.append(_escape_rich(author))
+    header = " · ".join(parts)
+    body = (text or "").strip()
+    if not body:
+        return header
+    quoted = "\n".join(
+        ("> " + _escape_rich(line)) if line.strip() else ">" for line in body.split("\n")
+    )
+    return f"{header}\n\n{quoted}"
+
+
 async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
              delete_source: bool = True) -> None:
     """``/cm`` — download media from a social-media link in the message."""
@@ -326,18 +361,36 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
         await _edit_status(status_msg, fallback or "media tidak ditemukan")
         return
     medias = _to_input_media(items)
-    try:
-        await _send_media_chunks(context.bot, chat.id, medias, reply_target)
-    except BadRequest:
-        if not await _resend_downloaded(
-            context.bot, chat.id, items, reply_target, runtime.integrations.legacy.client
-        ):
-            await _edit_status(status_msg, "❌ gagal mengirim media")
+    sent_rich = False
+    if len(items) == 1:
+        try:
+            sent_rich, _detail = await send_rich_media(
+                context,
+                chat.id,
+                markdown=build_rich_caption(
+                    strip_query(url),
+                    caption_text,
+                    username=payload.get("username"),
+                    fullname=payload.get("fullname"),
+                ),
+                items=[{"kind": items[0]["kind"], "url": items[0]["url"]}],
+                reply_to_message_id=reply_target,
+            )
+        except Exception:
+            logger.exception("rich caption send failed")
+    if not sent_rich:
+        try:
+            await _send_media_chunks(context.bot, chat.id, medias, reply_target)
+        except BadRequest:
+            if not await _resend_downloaded(
+                context.bot, chat.id, items, reply_target, runtime.integrations.legacy.client
+            ):
+                await _edit_status(status_msg, "❌ gagal mengirim media")
+                return
+        except Exception as exc:
+            logger.exception("Failed to send media")
+            await _edit_status(status_msg, f"Failed to send media: {exc}")
             return
-    except Exception as exc:
-        logger.exception("Failed to send media")
-        await _edit_status(status_msg, f"Failed to send media: {exc}")
-        return
     await _delete_status(status_msg)
 
     if sosmed == "api/tiktok" and not payload.get("video") and payload.get("music"):
@@ -1297,12 +1350,25 @@ async def _send_youtube_media(
                 kwargs["performer"] = performer
             await context.bot.send_audio(**kwargs)
         else:
-            kwargs["video"] = InputFile(
-                upload_wrapper or handle, filename=path.name,
-                read_file_handle=upload_wrapper is None,
-            )
-            kwargs["supports_streaming"] = True
-            await context.bot.send_video(**kwargs)
+            rich_ok = False
+            try:
+                rich_ok, _detail = await send_rich_media(
+                    context,
+                    message.chat.id,
+                    markdown=caption,
+                    items=[{"kind": "video", "path": path, "filename": path.name}],
+                    reply_to_message_id=kwargs.get("reply_to_message_id"),
+                    reply_markup=markup,
+                )
+            except Exception:
+                logger.exception("rich youtube video failed")
+            if not rich_ok:
+                kwargs["video"] = InputFile(
+                    upload_wrapper or handle, filename=path.name,
+                    read_file_handle=upload_wrapper is None,
+                )
+                kwargs["supports_streaming"] = True
+                await context.bot.send_video(**kwargs)
     finally:
         await asyncio.to_thread(handle.close)
         if thumb_handle is not None:

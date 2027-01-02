@@ -243,7 +243,11 @@ class BotHarness:
     def _stub_network(self) -> None:
         runtime = self.runtime
         assert runtime is not None
-        integ = runtime.integrations
+        integ = runtime.integrations        # rich media captions are opt-in in tests: default to "not sent" so the
+        # legacy send_media_group/send_video assertions keep working
+        from timerbot.infrastructure.telegram.handlers import legacy as legacy_module
+        legacy_module.send_rich_media = AsyncMock(return_value=(False, "stubbed"))
+
         integ.sholat.cities = AsyncMock(return_value=[{"id": "1301", "nama": "KOTA JAKARTA"}])
         integ.sholat.schedule = AsyncMock(
             return_value={

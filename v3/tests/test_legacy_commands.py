@@ -1182,6 +1182,76 @@ class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("• youtube: ❌ OFF", query.edits[0])
 
 
+class RichCaptionTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.h = await BotHarness().start()
+        self.h.user = FakeUser(self.h.sudo_id, "owner")
+        self.h.chat = FakeChat(-100555)
+        self.h.runtime.settings = replace(
+            self.h.runtime.settings, api_socmed_base="http://api.test"
+        )
+
+    async def asyncTearDown(self) -> None:
+        await self.h.stop()
+
+    def test_build_rich_caption_blockquote(self) -> None:
+        caption = legacy.build_rich_caption(
+            "https://instagram.com/p/x", "baris satu\nbaris dua", username="tvonenews", fullname="tvOne"
+        )
+        self.assertIn("[🔗 sumber](https://instagram.com/p/x)", caption)
+        self.assertIn("@tvonenews (tvOne)", caption)
+        self.assertIn("> baris satu\n> baris dua", caption)
+
+    async def test_cm_single_media_uses_rich_caption(self) -> None:
+        client = FakeLegacyClient(
+            get=FakeResponse({
+                "success": True, "caption": "Stasiun radio misterius",
+                "username": "tvonenews", "fullname": "tvOne",
+                "media": [{"url": "https://cdn.test/1.mp4", "type": "video"}],
+            })
+        )
+        self.h.runtime.integrations.legacy = SimpleNamespace(client=client)
+        rich_calls: list[dict] = []
+
+        async def fake_rich(context, chat_id, **kwargs):
+            rich_calls.append({"chat_id": chat_id, **kwargs})
+            return True, ""
+
+        update, context = self.h.invoke(
+            "/cm https://www.instagram.com/p/abc/", ["https://www.instagram.com/p/abc/"]
+        )
+        with patch.object(legacy, "send_rich_media", side_effect=fake_rich):
+            await legacy.cm(update, context)
+        self.assertEqual(len(rich_calls), 1)
+        call = rich_calls[0]
+        self.assertIn("> Stasiun radio misterius", call["markdown"])
+        self.assertEqual(call["items"], [{"kind": "video", "url": "https://cdn.test/1.mp4"}])
+        self.assertFalse(any(name == "send_media_group" for name, _a, _k in self.h.bot.calls))
+
+    async def test_youtube_video_uses_rich_caption(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "v.mp4"
+            path.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+            update, context = self.h.invoke("/x")
+            rich_calls: list[dict] = []
+
+            async def fake_rich(context, chat_id, **kwargs):
+                rich_calls.append({"chat_id": chat_id, **kwargs})
+                return True, ""
+
+            with patch.object(legacy, "send_rich_media", side_effect=fake_rich):
+                await legacy._send_youtube_media(
+                    context, update.effective_message, path, "**🎬 Judul**", None, None,
+                    duration=10, audio=False, title="Judul", performer="chan", reply=False,
+                )
+        self.assertEqual(len(rich_calls), 1)
+        self.assertEqual(rich_calls[0]["items"][0]["kind"], "video")
+        self.assertIn("**🎬 Judul**", rich_calls[0]["markdown"])
+        self.assertFalse(any(name == "send_video" for name, _a, _k in self.h.bot.calls))
+
 class PingCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_ping_replies_pong_then_edits_with_ms(self) -> None:
         from timerbot.infrastructure.telegram.handlers import status

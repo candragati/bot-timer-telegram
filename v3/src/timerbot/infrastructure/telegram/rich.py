@@ -7,7 +7,10 @@ a plain reply instead of raising.
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+from pathlib import Path
 
 import httpx
 
@@ -96,3 +99,73 @@ async def edit_rich(
         {"chat_id": chat_id, "message_id": message_id, "rich_message": rich},
     )
     return ok, detail
+
+
+async def send_rich_media(
+    context,
+    chat_id: int,
+    *,
+    markdown: str,
+    items: list[dict],
+    reply_to_message_id: int | None = None,
+    reply_markup: dict | None = None,
+    timeout: float = 180.0,
+) -> tuple[bool, str]:
+    """``sendRichMessage`` with media (photo/video) and a rich markdown caption.
+
+    ``items`` entries: ``{"kind": "photo"|"video", "url": ...}`` (Telegram fetches
+    the URL) or ``{"kind": ..., "path": Path, "filename": ...}`` (multipart upload
+    as ``attach://mN``). Returns ``(ok, detail)``.
+    """
+    settings = get_runtime(context).settings
+    url = f"{bot_api_base(settings.bot_api_url)}{settings.token}/sendRichMessage"
+    media: list[dict] = []
+    files: dict = {}
+    handles: list = []
+    try:
+        for index, item in enumerate(items):
+            media_id = f"m{index}"
+            kind = str(item.get("kind") or "photo")
+            path = item.get("path")
+            if path:
+                media.append(
+                    {"id": media_id, "media": {"type": kind, "media": f"attach://{media_id}"}}
+                )
+                handle = await asyncio.to_thread(Path(path).open, "rb")
+                handles.append(handle)
+                filename = item.get("filename") or Path(path).name
+                mime = "video/mp4" if kind == "video" else "image/jpeg"
+                files[media_id] = (filename, handle, mime)
+            else:
+                media.append({"id": media_id, "media": {"type": kind, "media": item["url"]}})
+        rich = {"markdown": markdown, "media": media}
+        payload: dict = {"chat_id": chat_id, "rich_message": rich}
+        if reply_to_message_id is not None:
+            payload["reply_to_message_id"] = reply_to_message_id
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            if files:
+                data = {
+                    "chat_id": str(chat_id),
+                    "rich_message": json.dumps(rich),
+                }
+                if reply_to_message_id is not None:
+                    data["reply_to_message_id"] = str(reply_to_message_id)
+                if reply_markup is not None:
+                    data["reply_markup"] = json.dumps(reply_markup)
+                response = await client.post(url, data=data, files=files)
+            else:
+                response = await client.post(url, json=payload)
+        result = response.json()
+    except Exception as exc:  # network / decode errors -> caller falls back
+        logger.warning("sendRichMessage media failed: %s", exc)
+        return False, str(exc)
+    finally:
+        for handle in handles:
+            await asyncio.to_thread(handle.close)
+    if not result.get("ok"):
+        description = str(result.get("description") or "rejected")
+        logger.warning("sendRichMessage media rejected: %s", description)
+        return False, description
+    return True, ""
