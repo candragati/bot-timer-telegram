@@ -1114,13 +1114,13 @@ class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
                 self.data = "set:close"
                 self.message = FakeMessage("menu", chat, user)
                 self.answers: list[tuple] = []
-                self.markups: list[object] = []
+                self.edits: list[tuple[str, object]] = []
 
             async def answer(self, text=None, show_alert=False):
                 self.answers.append((text, show_alert))
 
-            async def edit_message_reply_markup(self, reply_markup=None):
-                self.markups.append(reply_markup)
+            async def edit_message_text(self, text, reply_markup=None, parse_mode=None):
+                self.edits.append((text, reply_markup))
 
         chat = FakeChat(-100555)
         user = FakeUser(self.h.sudo_id, "owner")
@@ -1131,7 +1131,11 @@ class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
         )
         _, context = self.h.invoke("/setting")
         await setting_handler.setting_callback(update, context)
-        self.assertEqual(query.markups, [None])
+        self.assertEqual(len(query.edits), 1)
+        text, markup = query.edits[0]
+        self.assertIsNone(markup)
+        self.assertNotIn("Tekan tombol", text)
+        self.assertIn("• ig:", text)
         self.assertTrue(any("ditutup" in str(a[0]) for a in query.answers))
 
     async def test_setting_callback_toggles_and_edits_message(self) -> None:

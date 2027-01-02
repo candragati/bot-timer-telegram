@@ -162,7 +162,9 @@ async def setting_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if (query.data or "") == "set:close":
         await query.answer("ditutup")
         try:
-            await query.edit_message_reply_markup(reply_markup=None)
+            text, _ = await build_menu(runtime, chat.id)
+            text = text.replace("\n\nTekan tombol di bawah untuk ubah.", "")
+            await query.edit_message_text(text, parse_mode="Markdown", reply_markup=None)
         except Exception:
             logger.debug("setting_callback: close edit failed", exc_info=True)
         return
