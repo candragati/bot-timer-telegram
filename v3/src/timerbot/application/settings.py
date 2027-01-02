@@ -11,7 +11,6 @@ VALID_VALUES: dict[str, tuple[str, ...]] = {
     "asl": ("ON", "OFF", "UMUR"),
     "spam": ("ON", "OFF"),
     "nsfw": ("ON", "OFF"),
-    "sosmed": ("ON", "OFF"),
     "youtube": ("ON", "OFF"),
     "reddit": ("ON", "OFF"),
     "ig": ("ON", "OFF"),

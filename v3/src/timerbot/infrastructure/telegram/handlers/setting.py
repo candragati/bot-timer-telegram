@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 #: Feature switches shown in the callback menu.
 PLATFORM_FIELDS = ("ig", "fb", "tiktok", "twitter", "threads")
-TOGGLE_FIELDS = ("sosmed", "youtube", "reddit", "asl", "spam", "nsfw") + PLATFORM_FIELDS
+TOGGLE_FIELDS = ("youtube", "reddit", "asl", "spam", "nsfw") + PLATFORM_FIELDS
 
 
 def _mark(active: bool) -> str:
@@ -43,7 +43,6 @@ async def build_menu(runtime, chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
     lines = [
         "**⚙️ Setting grup ini**",
         "",
-        f"sosmed (master): {'ON' if on('sosmed') else 'OFF'}",
         " · ".join(f"{p}: {'ON' if on(p) else 'OFF'}" for p in ("ig", "fb", "tiktok")),
         " · ".join(f"{p}: {'ON' if on(p) else 'OFF'}" for p in ("twitter", "threads")),
         f"youtube: {'ON' if on('youtube') else 'OFF'} · reddit: {'ON' if on('reddit') else 'OFF'}",
@@ -60,14 +59,18 @@ async def build_menu(runtime, chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
         for abbr in calendar.day_abbr
     ]
     rows = [
-        [_toggle_button("sosmed", "sosmed (master)", on("sosmed"))],
         [_toggle_button(p, p, on(p)) for p in ("ig", "fb", "tiktok")],
         [_toggle_button(p, p, on(p)) for p in ("twitter", "threads")],
         [_toggle_button("youtube", "youtube", on("youtube")), _toggle_button("reddit", "reddit", on("reddit"))],
         [
-            InlineKeyboardButton(_mark(asl == "ON") + "asl ON", callback_data="set:asl:ON"),
-            InlineKeyboardButton(_mark(asl == "UMUR") + "UMUR", callback_data="set:asl:UMUR"),
-            InlineKeyboardButton(_mark(asl in (None, "OFF")) + "asl OFF", callback_data="set:asl:OFF"),
+            InlineKeyboardButton(
+                _mark(asl == "ON") + "asl",
+                callback_data="set:asl:OFF" if asl == "ON" else "set:asl:ON",
+            ),
+            InlineKeyboardButton(
+                _mark(asl == "UMUR") + "umur",
+                callback_data="set:asl:OFF" if asl == "UMUR" else "set:asl:UMUR",
+            ),
         ],
         [_toggle_button("spam", "spam", on("spam")), _toggle_button("nsfw", "nsfw", on("nsfw"))],
         day_buttons[:4],
@@ -110,7 +113,7 @@ async def setting(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         except ValidationError as exc:
             await message.reply_text(str(exc))
         return
-    if cmd in ("asl", "spam", "nsfw", "sosmed", "youtube", "reddit", *PLATFORM_FIELDS):
+    if cmd in ("asl", "spam", "nsfw", "youtube", "reddit", *PLATFORM_FIELDS):
         if len(args) < 2:
             text, markup = await build_menu(runtime, chat.id)
             await message.reply_text(text, reply_markup=markup, parse_mode="Markdown")
@@ -159,7 +162,7 @@ async def setting_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 await runtime.services.settings.clear_english_day(chat.id)
             else:
                 await runtime.services.settings.set_english_day(chat.id, chat.type, value)
-        elif field in ("asl", "spam", "nsfw", "sosmed", "youtube", "reddit", *PLATFORM_FIELDS):
+        elif field in ("asl", "spam", "nsfw", "youtube", "reddit", *PLATFORM_FIELDS):
             await runtime.services.settings.set_flag(chat.id, chat.type, field, value)
         else:
             await query.answer("fitur tidak dikenal", show_alert=True)

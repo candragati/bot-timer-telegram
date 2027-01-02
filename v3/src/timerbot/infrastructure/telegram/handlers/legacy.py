@@ -76,9 +76,9 @@ _SOCIAL_FEATURES = {
 
 
 def _features_for_url(url: str | None) -> tuple[str, ...]:
-    """Settings fields that must be ON for ``url`` (sosmed master + platform)."""
+    """Settings fields that must be ON for ``url`` (per-platform switches)."""
     if not url:
-        return ("sosmed",)
+        return ()
     if _is_youtube(url):
         return ("youtube",)
     endpoint = detect_social_endpoint(urlparse(url).hostname)
@@ -86,8 +86,11 @@ def _features_for_url(url: str | None) -> tuple[str, ...]:
         return ("reddit",)
     platform = _SOCIAL_FEATURES.get(endpoint or "")
     if platform:
-        return ("sosmed", platform)
-    return ("sosmed",)
+        return (platform,)
+    if endpoint:
+        # e.g. capcut: no feature switch exists -> never enabled for non-sudo
+        return ("capcut",)
+    return ()
 
 
 async def _legacy_command_allowed(update: Update, context: ContextTypes.DEFAULT_TYPE,

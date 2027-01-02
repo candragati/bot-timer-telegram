@@ -797,8 +797,7 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
         for field in fields:
             await self.h.runtime.services.settings.set_flag(chat_id, "supergroup", field, "ON")
 
-    async def test_cm_silent_for_non_sudo_when_sosmed_off(self) -> None:
-        await self.h.runtime.services.settings.set_flag(-100, "supergroup", "sosmed", "OFF")
+    async def test_cm_silent_for_non_sudo_when_ig_off(self) -> None:
         update, context = self.invoke(
             "/cm https://www.instagram.com/p/abc/", ["https://www.instagram.com/p/abc/"]
         )
@@ -822,7 +821,6 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cm_non_sudo_allowed_in_whitelisted_chat(self) -> None:
         self.h.chat = FakeChat(-1001162202776)
-        await self.enable(-1001162202776, "sosmed")
         update, context = self.invoke("/cm", [])
         await legacy.cm(update, context)
         self.assertIn("/cm <link sosmed>", update.effective_message.replies[0])
@@ -852,7 +850,7 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
             self.h.runtime.settings, api_socmed_base="http://api.test"
         )
         self.h.chat = FakeChat(-1001162202776)  # whitelisted, non-sudo user 42
-        await self.enable(-1001162202776, "sosmed", "ig")
+        await self.enable(-1001162202776, "ig")
         update, context = self.h.invoke("lihat ini https://www.instagram.com/p/abc/")
         await legacy.autodl(update, context)
         self.assertTrue(client.calls)
@@ -873,7 +871,7 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
             self.h.runtime.settings, api_socmed_base="http://api.test"
         )
         self.h.chat = FakeChat(-1001162202776)  # whitelisted, non-sudo user 42
-        await self.enable(-1001162202776, "sosmed", "ig")
+        await self.enable(-1001162202776, "ig")
         update, context = self.h.invoke(
             "/cm https://www.instagram.com/p/abc/", ["https://www.instagram.com/p/abc/"]
         )
@@ -903,7 +901,7 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
             self.h.runtime.settings, api_socmed_base="http://api.test"
         )
         self.h.chat = FakeChat(-1001162202776)
-        await self.enable(-1001162202776, "sosmed", "ig")
+        await self.enable(-1001162202776, "ig")
         update, context = self.h.invoke("https://www.instagram.com/p/abc/")
         await legacy.autodl(update, context)
         self.assertTrue(update.effective_message.deleted)
@@ -918,7 +916,7 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
             self.h.runtime.settings, api_socmed_base="http://api.test"
         )
         self.h.chat = FakeChat(-1001162202776)
-        await self.enable(-1001162202776, "sosmed", "ig")
+        await self.enable(-1001162202776, "ig")
         update, context = self.h.invoke("https://www.instagram.com/p/abc/ lihat ini")
         await legacy.autodl(update, context)
         self.assertFalse(update.effective_message.deleted)
@@ -954,11 +952,11 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
             await legacy.cyt(update, context)
         self.assertTrue(update.effective_message.deleted)
 
-    async def test_autodl_ignored_when_sosmed_off(self) -> None:
+    async def test_autodl_ignored_when_ig_off(self) -> None:
         client = FakeLegacyClient(get=FakeResponse({"success": True, "media": []}))
         self.h.runtime.integrations.legacy = SimpleNamespace(client=client)
         self.h.chat = FakeChat(-100999)
-        await self.h.runtime.services.settings.set_flag(-100999, "supergroup", "sosmed", "OFF")
+        await self.h.runtime.services.settings.set_flag(-100999, "supergroup", "ig", "OFF")
         update, context = self.h.invoke("https://www.instagram.com/p/abc/")
         await legacy.autodl(update, context)
         self.assertEqual(client.calls, [])
@@ -970,9 +968,10 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
         await legacy.autodl(update, context)
         self.assertEqual(update.effective_message.replies, [])
 
-    async def test_setting_sosmed_off_blocks_cm(self) -> None:
+    async def test_setting_ig_off_blocks_cm(self) -> None:
         self.h.chat = FakeChat(-100777)
-        await self.h.runtime.services.settings.set_flag(-100777, "supergroup", "sosmed", "OFF")
+        await self.enable(-100777, "ig")
+        await self.h.runtime.services.settings.set_flag(-100777, "supergroup", "ig", "OFF")
         update, context = self.invoke(
             "/cm https://www.instagram.com/p/abc/", ["https://www.instagram.com/p/abc/"]
         )
@@ -999,18 +998,26 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
         )
         self.h.chat = FakeChat(-100777)
         await self.h.runtime.services.settings.set_flag(-100777, "supergroup", "reddit", "OFF")
-        await self.enable(-100777, "sosmed", "ig")
+        await self.enable(-100777, "ig")
         update, context = self.h.invoke("https://www.instagram.com/p/abc/")
         await legacy.autodl(update, context)
         self.assertTrue(client.calls)
 
-    async def test_sudo_bypasses_sosmed_off(self) -> None:
+    async def test_sudo_bypasses_ig_off(self) -> None:
+        client = FakeLegacyClient(
+            get=FakeResponse({"success": True, "caption": "c", "media": [{"url": "https://cdn.test/1.jpg"}]})
+        )
+        self.h.runtime.integrations.legacy = SimpleNamespace(client=client)
+        self.h.runtime.settings = replace(
+            self.h.runtime.settings, api_socmed_base="http://api.test"
+        )
         self.h.user = FakeUser(self.h.sudo_id, "owner")
         self.h.chat = FakeChat(-100777)
-        await self.h.runtime.services.settings.set_flag(-100777, "supergroup", "sosmed", "OFF")
-        update, context = self.invoke("/cm", [])
+        update, context = self.invoke(
+            "/cm https://www.instagram.com/p/abc/", ["https://www.instagram.com/p/abc/"]
+        )
         await legacy.cm(update, context)
-        self.assertTrue(update.effective_message.replies)
+        self.assertTrue(client.calls)
 
 
 class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
@@ -1028,10 +1035,10 @@ class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
         update, context = self.h.invoke("/setting", [])
         await setting_handler.setting(update, context)
         message = update.effective_message
-        self.assertIn("sosmed", message.replies[0])
+        self.assertIn("ig: OFF", message.replies[0])
         markup = message.reply_kwargs[0]["reply_markup"]
         datas = [btn.callback_data for row in markup.inline_keyboard for btn in row]
-        self.assertIn("set:sosmed:ON", datas)
+        self.assertFalse(any(d.startswith("set:sosmed") for d in datas))
         self.assertIn("set:youtube:ON", datas)
         self.assertIn("set:reddit:ON", datas)
         for platform in ("ig", "fb", "tiktok", "twitter", "threads"):
@@ -1040,7 +1047,9 @@ class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
         # single toggle buttons for spam/nsfw (checked = ON), no separate OFF flags
         self.assertIn("set:spam:ON", datas)
         self.assertIn("set:nsfw:ON", datas)
-        self.assertFalse(any(d in ("set:spam:OFF", "set:nsfw:OFF", "set:en:OFF") for d in datas))
+        self.assertFalse(any(d in ("set:spam:OFF", "set:nsfw:OFF", "set:en:OFF", "set:asl:OFF") for d in datas))
+        self.assertIn("set:asl:ON", datas)
+        self.assertIn("set:asl:UMUR", datas)
         # days toggle: inactive day sets it, no 'en OFF' button
         self.assertIn("set:en:Mon", datas)
         self.assertEqual(sum(1 for d in datas if d.startswith("set:en:")), 7)
@@ -1059,12 +1068,12 @@ class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
         chat.get_member = get_member
         self.h.chat = chat
         self.h.user = FakeUser(self.h.sudo_id, "owner")
-        update, context = self.h.invoke("/setting sosmed on", ["sosmed", "on"])
+        update, context = self.h.invoke("/setting ig on", ["ig", "on"])
         await setting_handler.setting(update, context)
         self.assertIn("aktif", update.effective_message.replies[0])
 
         self.h.user = FakeUser(42, "biasa")
-        update, context = self.h.invoke("/setting sosmed off", ["sosmed", "off"])
+        update, context = self.h.invoke("/setting ig off", ["ig", "off"])
         await setting_handler.setting(update, context)
         self.assertIn("gak bisa", update.effective_message.replies[0])
 
@@ -1081,16 +1090,18 @@ class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
         await setting_handler.setting(update, context)
         self.assertIsNone(await self.h.runtime.services.settings.english_day(-100555))
 
-    async def test_setting_sosmed_text_command(self) -> None:
+    async def test_setting_ig_text_command(self) -> None:
         from timerbot.infrastructure.telegram.handlers import setting as setting_handler
 
-        update, context = self.h.invoke("/setting sosmed off", ["sosmed", "off"])
+        update, context = self.h.invoke("/setting ig on", ["ig", "on"])
+        await setting_handler.setting(update, context)
+        self.assertIn("aktif", update.effective_message.replies[0])
+        self.assertTrue(await self.h.runtime.services.settings.feature_enabled(-100555, "ig"))
+
+        update, context = self.h.invoke("/setting ig off", ["ig", "off"])
         await setting_handler.setting(update, context)
         self.assertIn("non aktif", update.effective_message.replies[0])
-        self.assertFalse(await self.h.runtime.services.settings.feature_enabled(-100555, "sosmed"))
-        update, context = self.h.invoke("/setting sosmed on", ["sosmed", "on"])
-        await setting_handler.setting(update, context)
-        self.assertTrue(await self.h.runtime.services.settings.feature_enabled(-100555, "sosmed"))
+        self.assertFalse(await self.h.runtime.services.settings.feature_enabled(-100555, "ig"))
 
     async def test_setting_callback_toggles_and_edits_message(self) -> None:
         from types import SimpleNamespace
