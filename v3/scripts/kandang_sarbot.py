@@ -7,9 +7,11 @@ Monitoring only: it never starts ``timerbot31.py`` and never calls ``getUpdates`
 Every ``KANDANG_INTERVAL`` seconds it reads ``pm2 jlist`` plus the bot's
 heartbeat file (``timerbot.heartbeat``):
 
-* status not ``online`` → report + ``pm2 restart <name>``;
+* status not ``online`` → report (pm2 owns the autorestart); only if it stays
+  dead longer than ``KANDANG_DEAD_GRACE`` (default 60 s) does kandang run
+  ``pm2 restart <name>``;
 * ``online`` but heartbeat older than ``KANDANG_STUCK_TIMEOUT`` (default 90 s)
-  → report STUCK + ``pm2 restart``;
+  → report STUCK + ``pm2 restart`` right away;
 * ``restart_time`` bumped (pm2 auto-restarted after a crash) → report the crash
   with the last ``exit_code`` and the error log tail.
 
@@ -60,6 +62,9 @@ CHECK_INTERVAL = float(os.environ.get("KANDANG_INTERVAL", "10"))
 ALERT_COOLDOWN = float(os.environ.get("KANDANG_COOLDOWN", "600"))
 #: Wait after ``pm2 restart`` before checking the new status.
 RESTART_SETTLE_SECONDS = 5.0
+#: A dead process is left to pm2's own autorestart for this long before kandang
+#: steps in with ``pm2 restart`` (pm2 gives up when status stays errored).
+DEAD_GRACE_SECONDS = float(os.environ.get("KANDANG_DEAD_GRACE", "60"))
 
 
 def _now_str() -> str:
@@ -315,13 +320,40 @@ def pm2_health(status: str, hb_age: float | None, stuck_timeout: float = STUCK_T
 async def monitor_pm2(settings: Settings, name: str) -> None:
     """Watch the pm2-managed bot: report why it crashed/stuck, restart when needed.
 
-    pm2 auto-restarts a crashed process, so a bump of ``restart_time`` (with the
-    last ``exit_code`` + error log still describing the death) is the crash
-    signal; a dead status or a stale heartbeat triggers a ``pm2 restart``.
+    pm2 already auto-restarts a crashed process, so a bump of ``restart_time``
+    (with the last ``exit_code`` + error log still describing the death) is the
+    crash signal. ``stuck`` (online but heartbeat stale) is restarted right away;
+    a ``dead`` status is only reported at first — pm2 owns the autorestart — and
+    kandang runs ``pm2 restart`` itself only when the process stays down longer
+    than ``DEAD_GRACE_SECONDS``.
     """
     alerted: str | None = None
     last_alert = 0.0
     last_restarts: int | None = None
+    dead_since: float | None = None
+
+    async def _restart_and_confirm() -> None:
+        nonlocal last_restarts
+        await _pm2_restart(settings, name)
+        await asyncio.sleep(RESTART_SETTLE_SECONDS)
+        entries = await _pm2_jlist(settings)
+        env2 = (_find_pm2_entry(entries, name) or {}).get("pm2_env") or {}
+        status2 = str(env2.get("status") or "unknown")
+        if status2 == "online":
+            await send_telegram_message(
+                settings,
+                f"✅ <b>{html.escape(name)}</b> sudah online lagi setelah restart.",
+                html_mode=True,
+            )
+        else:
+            await send_telegram_message(
+                settings,
+                f"⚠️ <b>{html.escape(name)}</b> masih "
+                f"<code>{html.escape(status2)}</code> setelah restart.",
+                html_mode=True,
+            )
+        last_restarts = env2.get("restart_time")
+
     while True:
         try:
             entries = await _pm2_jlist(settings)
@@ -335,6 +367,7 @@ async def monitor_pm2(settings: Settings, name: str) -> None:
                     )
                     alerted = "missing"
                 last_restarts = None
+                dead_since = None
             else:
                 env = entry.get("pm2_env") or {}
                 status = str(env.get("status") or "unknown")
@@ -344,6 +377,7 @@ async def monitor_pm2(settings: Settings, name: str) -> None:
                 log_path = env.get("pm_err_log_path") or env.get("pm_out_log_path")
                 now = time.time()
 
+                restarted = False
                 crashed = (
                     isinstance(restarts, int)
                     and last_restarts is not None
@@ -365,17 +399,13 @@ async def monitor_pm2(settings: Settings, name: str) -> None:
                     )
                     last_alert = now
 
-                if health != "alive":
-                    if alerted != health or now - last_alert > ALERT_COOLDOWN:
-                        title = (
-                            f"🟠 {name} STUCK (heartbeat {hb_age:.0f} dtk)"
-                            if health == "stuck"
-                            else f"🔴 {name} mati"
-                        )
+                if health == "stuck":
+                    dead_since = None
+                    if alerted != "stuck" or now - last_alert > ALERT_COOLDOWN:
                         await send_telegram_message(
                             settings,
                             format_report(
-                                title,
+                                f"🟠 {name} STUCK (heartbeat {hb_age:.0f} dtk)",
                                 status=status,
                                 exit_code=env.get("exit_code"),
                                 restarts=restarts,
@@ -385,39 +415,48 @@ async def monitor_pm2(settings: Settings, name: str) -> None:
                             ),
                             html_mode=True,
                         )
-                        alerted = health
+                        alerted = "stuck"
                         last_alert = now
-                        await _pm2_restart(settings, name)
-                        await asyncio.sleep(RESTART_SETTLE_SECONDS)
-                        entries = await _pm2_jlist(settings)
-                        env2 = (_find_pm2_entry(entries, name) or {}).get("pm2_env") or {}
-                        status2 = str(env2.get("status") or "unknown")
-                        if status2 == "online":
-                            await send_telegram_message(
-                                settings,
-                                f"✅ <b>{html.escape(name)}</b> sudah online lagi setelah restart.",
-                                html_mode=True,
-                            )
-                            alerted = None
-                        else:
-                            await send_telegram_message(
-                                settings,
-                                f"⚠️ <b>{html.escape(name)}</b> masih "
-                                f"<code>{html.escape(status2)}</code> setelah restart.",
-                                html_mode=True,
-                            )
-                        last_restarts = env2.get("restart_time")
-                elif alerted is not None:
-                    await send_telegram_message(
-                        settings,
-                        f"✅ <b>{html.escape(name)}</b> online lagi.",
-                        html_mode=True,
-                    )
-                    alerted = None
+                        await _restart_and_confirm()
+                        alerted = None
+                        restarted = True
+                elif health == "dead":
+                    if dead_since is None:
+                        dead_since = now
+                    if alerted != "dead" or now - last_alert > ALERT_COOLDOWN:
+                        await send_telegram_message(
+                            settings,
+                            format_report(
+                                f"🔴 {name} mati",
+                                status=status,
+                                exit_code=env.get("exit_code"),
+                                restarts=restarts,
+                                uptime=_pm2_uptime_seconds(env),
+                                hb_age=hb_age,
+                                log_tail=tail_text(log_path),
+                            ),
+                            html_mode=True,
+                        )
+                        alerted = "dead"
+                        last_alert = now
+                    if now - dead_since >= DEAD_GRACE_SECONDS:
+                        # pm2 did not bring it back (errored/stopped): step in.
+                        logger.warning("%s masih mati %.0f dtk; pm2 restart", name, now - dead_since)
+                        await _restart_and_confirm()
+                        dead_since = None
+                        alerted = None
+                        restarted = True
+                else:
+                    dead_since = None
+                    if alerted is not None:
+                        await send_telegram_message(
+                            settings,
+                            f"✅ <b>{html.escape(name)}</b> online lagi.",
+                            html_mode=True,
+                        )
+                        alerted = None
 
-                if isinstance(restarts, int) and last_restarts is None:
-                    last_restarts = restarts
-                elif isinstance(restarts, int) and last_restarts is not None:
+                if isinstance(restarts, int) and not restarted:
                     last_restarts = restarts
         except Exception:
             logger.exception("monitor_pm2 error")

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import os
+import time
 import sys
 import tempfile
 import unittest
@@ -129,7 +131,8 @@ class MonitorPm2Tests(unittest.IsolatedAsyncioTestCase):
                  patch.object(kandang, "_pm2_restart", fake_restart), \
                  patch.object(kandang, "send_telegram_message", fake_send), \
                  patch.object(kandang, "CHECK_INTERVAL", 0.01), \
-                 patch.object(kandang, "RESTART_SETTLE_SECONDS", 0.01):
+                 patch.object(kandang, "RESTART_SETTLE_SECONDS", 0.01), \
+                 patch.object(kandang, "DEAD_GRACE_SECONDS", 0.0):
                 task = asyncio.create_task(kandang.monitor_pm2(settings, "timerbot31"))
                 await asyncio.sleep(0.1)
                 task.cancel()
@@ -146,6 +149,86 @@ class MonitorPm2Tests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("TimedOut", report)
             self.assertIn("online lagi setelah restart", messages[1][0])
 
+
+class DeadGraceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_dead_within_grace_only_reports_no_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            settings = Settings(
+                token="1:T", base_dir=base, bot_chat_id=42, pm2_process_name="timerbot31"
+            )
+            dead_entry = {"pm2_env": {"name": "timerbot31", "status": "errored",
+                                      "exit_code": 1, "restart_time": 3}}
+            messages: list[str] = []
+            restarts: list[str] = []
+
+            async def fake_jlist(_settings):
+                return [dead_entry]
+
+            async def fake_restart(_settings, name):
+                restarts.append(name)
+
+            async def fake_send(_settings, message, *, html_mode=False):
+                messages.append(message)
+
+            with patch.object(kandang, "_pm2_jlist", fake_jlist), \
+                 patch.object(kandang, "_pm2_restart", fake_restart), \
+                 patch.object(kandang, "send_telegram_message", fake_send), \
+                 patch.object(kandang, "CHECK_INTERVAL", 0.01), \
+                 patch.object(kandang, "DEAD_GRACE_SECONDS", 600.0):
+                task = asyncio.create_task(kandang.monitor_pm2(settings, "timerbot31"))
+                await asyncio.sleep(0.08)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+            self.assertEqual(restarts, [])
+            self.assertEqual(len(messages), 1)
+            self.assertIn("timerbot31 mati", messages[0])
+
+    async def test_stuck_restarts_immediately(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "timerbot.heartbeat").write_text("x", encoding="utf-8")
+            old = time.time() - 300
+            os.utime(base / "timerbot.heartbeat", (old, old))
+            settings = Settings(
+                token="1:T", base_dir=base, bot_chat_id=42, pm2_process_name="timerbot31"
+            )
+            stuck_entry = {"pm2_env": {"name": "timerbot31", "status": "online",
+                                       "exit_code": 0, "restart_time": 3}}
+            alive_entry = {"pm2_env": {"name": "timerbot31", "status": "online",
+                                       "exit_code": 0, "restart_time": 4}}
+            polls = [[stuck_entry], [alive_entry], [alive_entry]]
+            messages: list[str] = []
+            restarts: list[str] = []
+
+            async def fake_jlist(_settings):
+                return polls.pop(0) if polls else [alive_entry]
+
+            async def fake_restart(_settings, name):
+                restarts.append(name)
+                now = time.time()
+                os.utime(base / "timerbot.heartbeat", (now, now))
+
+            async def fake_send(_settings, message, *, html_mode=False):
+                messages.append(message)
+
+            with patch.object(kandang, "_pm2_jlist", fake_jlist), \
+                 patch.object(kandang, "_pm2_restart", fake_restart), \
+                 patch.object(kandang, "send_telegram_message", fake_send), \
+                 patch.object(kandang, "CHECK_INTERVAL", 0.01), \
+                 patch.object(kandang, "RESTART_SETTLE_SECONDS", 0.01), \
+                 patch.object(kandang, "STUCK_TIMEOUT", 90.0):
+                task = asyncio.create_task(kandang.monitor_pm2(settings, "timerbot31"))
+                await asyncio.sleep(0.1)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+            self.assertEqual(restarts, ["timerbot31"])
+            self.assertTrue(any("STUCK" in m for m in messages))
+            self.assertTrue(any("online lagi setelah restart" in m for m in messages))
 
 class CrashDetectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_restart_counter_bump_reports_crash_with_exit_code(self) -> None:

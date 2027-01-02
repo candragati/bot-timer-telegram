@@ -463,9 +463,11 @@ These are bugs in master that would crash or misbehave; feature intent is kept:
   every `KANDANG_INTERVAL` (10 s) it reads `pm2 jlist` for `KANDANG_PM2_NAME`
   (default `timerbot31`) plus the bot's `timerbot.heartbeat` file.
   - status not `online` → HTML report (status, exit code/signal, restarts, last
-    uptime, heartbeat age, error-log tail) + `pm2 restart <name>`;
+    uptime, heartbeat age, error-log tail); pm2 owns the autorestart, kandang
+    only runs `pm2 restart <name>` when it stays dead longer than
+    `KANDANG_DEAD_GRACE` (60 s);
   - `online` but heartbeat older than `KANDANG_STUCK_TIMEOUT` (90 s) → report
-    STUCK + `pm2 restart`;
+    STUCK + `pm2 restart` right away;
   - `restart_time` bumped (pm2 auto-restarted a crash) → report the crash with
     the last `exit_code` and log tail.
   Reports go to `BOT_CHAT_ID`, then "✅ online lagi" when the restart worked
