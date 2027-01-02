@@ -276,6 +276,22 @@ class BranchDisplayTests(unittest.IsolatedAsyncioTestCase):
         text = "\n".join(status_msg.edits)
         self.assertIn("Branch aktif: `master`", text)
 
+    async def test_syntax_error_html_no_markdown_escapes(self) -> None:
+        text = admin._syntax_error_html(
+            "v3/tests/test_sertifikat.py",
+            "\n*SyntaxError di baris 242*\n\n240: x = 1\n242: def f(:\n*Error:* invalid syntax (x, line 242)",
+        )
+        self.assertIn("<code>v3/tests/test_sertifikat.py</code>", text)
+        self.assertIn("<pre>", text)
+        self.assertIn("SyntaxError di baris 242", text)
+        self.assertIn("def f(:", text)
+        self.assertNotIn("\\_", text)
+        self.assertNotIn("\\`", text)
+        self.assertEqual(
+            admin._branch_html("refactor/solid-async-ptb", "master"),
+            "Branch aktif: <code>refactor/solid-async-ptb</code> → target: <code>master</code>",
+        )
+
     async def test_branch_line_shows_target_only_when_different(self) -> None:
         self.assertEqual(admin._branch_line("master"), "Branch aktif: `master`")
         self.assertEqual(

@@ -22,3 +22,6 @@ v3/memory
 *.pyc
 cloudflare/github-webhook/.webhook-secret
 v3/storage/
+
+v3/node_modules/
+v3/package-lock.json

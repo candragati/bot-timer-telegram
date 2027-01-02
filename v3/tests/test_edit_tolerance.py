@@ -59,11 +59,11 @@ class EditToleranceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sleep.call_args.args[0], 1.5)
         self.assertEqual(message.edits, ["status"])
 
-    async def test_bad_request_still_falls_back_to_markdown_v2(self) -> None:
+    async def test_bad_request_falls_back_to_plain_text(self) -> None:
         message = _Msg(fail_with=BadRequest("can't parse entities"), fail_times=1)
         await admin._edit(message, "status_pakai_underscore", parse_mode="Markdown")
-        self.assertEqual(len(message.edits), 1)
-        self.assertIn("\\_", message.edits[0])
+        self.assertEqual(message.edits, ["status_pakai_underscore"])
+        self.assertNotIn("\\_", message.edits[0])
 
     async def test_safe_send_timeout_does_not_raise(self) -> None:
         class Quiet(_Msg):

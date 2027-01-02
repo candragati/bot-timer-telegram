@@ -8,6 +8,7 @@ without Telegram.
 from __future__ import annotations
 
 import asyncio
+import html
 import contextlib
 import datetime
 import io
@@ -38,7 +39,6 @@ from timerbot.application.admin import (
     run_shell_streaming,
 )
 from timerbot import __version__
-from timerbot.domain.escaping import escape_markdown_v2
 from timerbot.domain.redaction import redact_ips
 from timerbot.domain.safety import check_code_safety
 from timerbot.infrastructure.telegram.decorators import sudo_only
@@ -139,8 +139,12 @@ async def _edit(message: Message | None, text: str, **kwargs: Any) -> None:
     try:
         await message.edit_text(text, **kwargs)
     except BadRequest:
+        # Markdown rejected the text (raw code/underscores): resend as plain
+        # text instead of MarkdownV2-escaped text (backslashes are not escapes
+        # in legacy Markdown and show up literally).
         with contextlib.suppress(Exception):
-            await message.edit_text(escape_markdown_v2(text))
+            plain_kwargs = {key: value for key, value in kwargs.items() if key != "parse_mode"}
+            await message.edit_text(text, **plain_kwargs)
     except RetryAfter as exc:
         await asyncio.sleep(float(getattr(exc, "retry_after", 1) or 1) + 0.5)
         with contextlib.suppress(Exception):
@@ -601,7 +605,7 @@ async def handle_eval(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             else:
                 await _reply(update, error_message, parse_mode="Markdown")
         except BadRequest:
-            await _reply(update, escape_markdown_v2(error_message), parse_mode="Markdown")
+            await _reply(update, error_message)
 
 
 # ------------------------------------------------------------- /restart_pull
@@ -697,6 +701,33 @@ async def pm2_restart(settings: Any) -> tuple[bool, str]:
         return True, "pm2 restart masih berjalan (proses ini ikut direstart)"
     output = stdout.decode(errors="replace").strip()
     return _pm2_accepted(process.returncode or 0, output), output
+
+
+def _branch_html(active: str, target: str | None = None) -> str:
+    text = f"Branch aktif: <code>{html.escape(active)}</code>"
+    if target and target != active:
+        text += f" → target: <code>{html.escape(target)}</code>"
+    return text
+
+
+def _syntax_error_html(changed: str, error_msg: str) -> str:
+    """Render the safety-check error as HTML (<pre> block, no Markdown escapes)."""
+    lines: list[str] = []
+    for line in error_msg.strip("\n").splitlines():
+        stripped = line.strip()
+        if (
+            len(stripped) > 2
+            and stripped.startswith("*")
+            and stripped.endswith("*")
+            and stripped.count("*") == 2
+        ):
+            line = stripped.strip("*")
+        lines.append(line)
+    body = html.escape("\n".join(lines))
+    return (
+        f"❌ Error terdeteksi di <code>{html.escape(changed)}</code>:\n"
+        f"<pre>{body}</pre>"
+    )
 
 
 def _branch_line(active: str, target: str | None = None) -> str:
@@ -852,8 +883,8 @@ async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             if not is_safe:
                 await _edit(
                     status,
-                    f"❌ Error terdeteksi di `{changed}`:\n{error_msg}\n{_branch_line(active, branch)}",
-                    parse_mode="Markdown",
+                    f"{_syntax_error_html(changed, error_msg)}\n{_branch_html(active, branch)}",
+                    parse_mode="HTML",
                 )
                 return
         await _edit(
