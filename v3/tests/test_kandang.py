@@ -1,0 +1,186 @@
+"""Tests for the heartbeat + kandang_sarbot watchdog (pm2 mode, reports)."""
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from timerbot import heartbeat
+from timerbot.config import Settings
+
+_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "kandang_sarbot.py"
+
+
+def _load_kandang():
+    spec = importlib.util.spec_from_file_location("kandang_sarbot", _SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    sys.modules["kandang_sarbot"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+kandang = _load_kandang()
+
+
+class HeartbeatTests(unittest.TestCase):
+    def test_write_and_age(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            self.assertIsNone(heartbeat.heartbeat_age(base))
+            heartbeat.write_heartbeat(base)
+            age = heartbeat.heartbeat_age(base)
+            self.assertIsNotNone(age)
+            self.assertLess(age, 5.0)
+            self.assertEqual((base / heartbeat.HEARTBEAT_FILENAME).name, "timerbot.heartbeat")
+
+    def test_kandang_reads_the_same_heartbeat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            settings = Settings(token="1:T", base_dir=base, bot_chat_id=1)
+            heartbeat.write_heartbeat(base)
+            age = kandang.heartbeat_age(settings)
+            self.assertIsNotNone(age)
+            self.assertLess(age, 5.0)
+
+
+class ReportTests(unittest.TestCase):
+    def test_pm2_health(self) -> None:
+        self.assertEqual(kandang.pm2_health("online", 5.0, 90.0), "alive")
+        self.assertEqual(kandang.pm2_health("online", 120.0, 90.0), "stuck")
+        self.assertEqual(kandang.pm2_health("online", None, 90.0), "alive")
+        self.assertEqual(kandang.pm2_health("errored", 1.0, 90.0), "dead")
+        self.assertEqual(kandang.pm2_health("stopped", None, 90.0), "dead")
+
+    def test_format_report_contains_reason_and_escapes_html(self) -> None:
+        text = kandang.format_report(
+            "🔴 timerbot31 mati",
+            status="errored",
+            exit_code=-9,
+            restarts=4,
+            uptime=125.0,
+            hb_age=30.0,
+            log_tail="Traceback <module> & boom",
+        )
+        self.assertIn("timerbot31 mati", text)
+        self.assertIn("<code>errored</code>", text)
+        self.assertIn("<code>-9</code> (SIGKILL)", text)
+        self.assertIn("restarts: <code>4</code>", text)
+        self.assertIn("uptime terakhir: <code>2 mnt</code>", text)
+        self.assertIn("heartbeat: <code>30 dtk lalu</code>", text)
+        self.assertIn("&lt;module&gt; &amp; boom", text)
+        self.assertIn("<pre>", text)
+
+    def test_tail_text_reads_last_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bot.log"
+            path.write_text("\n".join(f"line {i}" for i in range(50)), encoding="utf-8")
+            tail = kandang.tail_text(path, max_lines=3)
+            self.assertEqual(tail.splitlines(), ["line 47", "line 48", "line 49"])
+        self.assertEqual(kandang.tail_text(None), "")
+        self.assertEqual(kandang.tail_text("/nonexistent/x.log"), "")
+
+
+class MonitorPm2Tests(unittest.IsolatedAsyncioTestCase):
+    async def test_dead_bot_reports_reason_restarts_and_confirms(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            settings = Settings(
+                token="1:T", base_dir=base, bot_chat_id=42, pm2_process_name="timerbot31"
+            )
+            dead_entry = {
+                "pm2_env": {
+                    "name": "timerbot31",
+                    "status": "errored",
+                    "exit_code": 1,
+                    "restart_time": 7,
+                    "pm_uptime": 0,
+                    "pm_err_log_path": str(base / "err.log"),
+                }
+            }
+            alive_entry = {
+                "pm2_env": {"name": "timerbot31", "status": "online", "exit_code": 0}
+            }
+            (base / "err.log").write_text(
+                "telegram.error.TimedOut: Timed out\n", encoding="utf-8"
+            )
+            calls: list[list[dict]] = [
+                [dead_entry],          # first poll: dead
+                [alive_entry],         # after restart: online
+                [alive_entry],         # next loop
+            ]
+            messages: list[tuple[str, bool]] = []
+            restarts: list[str] = []
+
+            async def fake_jlist(_settings):
+                return calls.pop(0) if calls else [alive_entry]
+
+            async def fake_restart(_settings, name):
+                restarts.append(name)
+
+            async def fake_send(_settings, message, *, html_mode=False):
+                messages.append((message, html_mode))
+
+            with patch.object(kandang, "_pm2_jlist", fake_jlist), \
+                 patch.object(kandang, "_pm2_restart", fake_restart), \
+                 patch.object(kandang, "send_telegram_message", fake_send), \
+                 patch.object(kandang, "CHECK_INTERVAL", 0.01), \
+                 patch.object(kandang, "RESTART_SETTLE_SECONDS", 0.01):
+                task = asyncio.create_task(kandang.monitor_pm2(settings, "timerbot31"))
+                await asyncio.sleep(0.1)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+            self.assertEqual(restarts, ["timerbot31"])
+            self.assertEqual(len(messages), 2)
+            report, html_mode = messages[0]
+            self.assertTrue(html_mode)
+            self.assertIn("timerbot31 mati", report)
+            self.assertIn("<code>errored</code>", report)
+            self.assertIn("restarts: <code>7</code>", report)
+            self.assertIn("TimedOut", report)
+            self.assertIn("online lagi setelah restart", messages[1][0])
+
+
+class CrashDetectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_restart_counter_bump_reports_crash_with_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            settings = Settings(
+                token="1:T", base_dir=base, bot_chat_id=42, pm2_process_name="timerbot31"
+            )
+            (base / "err.log").write_text("telegram.error.TimedOut: Timed out\n", encoding="utf-8")
+            first = {"pm2_env": {"name": "timerbot31", "status": "online", "restart_time": 5,
+                                 "exit_code": 0, "pm_err_log_path": str(base / "err.log")}}
+            crashed = {"pm2_env": {"name": "timerbot31", "status": "online", "restart_time": 6,
+                                   "exit_code": 1, "pm_err_log_path": str(base / "err.log")}}
+            polls = [[first], [crashed], [crashed]]
+            messages: list[str] = []
+
+            async def fake_jlist(_settings):
+                return polls.pop(0) if polls else [crashed]
+
+            async def fake_send(_settings, message, *, html_mode=False):
+                messages.append(message)
+
+            with patch.object(kandang, "_pm2_jlist", fake_jlist), \
+                 patch.object(kandang, "send_telegram_message", fake_send), \
+                 patch.object(kandang, "CHECK_INTERVAL", 0.01):
+                task = asyncio.create_task(kandang.monitor_pm2(settings, "timerbot31"))
+                await asyncio.sleep(0.06)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+            self.assertEqual(len(messages), 1)
+            self.assertIn("timerbot31 crash", messages[0])
+            self.assertIn("exit: <code>1</code>", messages[0])
+            self.assertIn("TimedOut", messages[0])
+
+if __name__ == "__main__":
+    unittest.main()

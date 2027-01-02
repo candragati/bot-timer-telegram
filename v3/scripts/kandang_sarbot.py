@@ -1,24 +1,37 @@
-"""Async process monitor + scheduled backup for the bot (legacy ``kandang_sarbot.py``).
+"""Async monitor + scheduled backup for the bot (legacy ``kandang_sarbot.py``).
 
-Two concurrent tasks:
+Monitoring only: it never starts ``timerbot31.py`` and never calls ``getUpdates``
+— it uses the SAME bot token as the bot for ``sendMessage``/``sendDocument``
+(allowed concurrently with the bot's polling) and watches the pm2 process.
 
-* ``monitor_script`` – ``git pull origin master``, run ``timerbot31.py``,
-  restart it on exit/error with cooldown after repeated crashes, reporting to
-  Telegram.
-* ``schedule_backup`` – every day at 18:00 send a ``.tar.gz`` of the sources
-  plus the SQLite database to ``BOT_CHAT_ID``.
+Every ``KANDANG_INTERVAL`` seconds it reads ``pm2 jlist`` plus the bot's
+heartbeat file (``timerbot.heartbeat``):
 
-All HTTP calls use ``httpx`` (async); process handling uses ``asyncio``.
+* status not ``online`` → report + ``pm2 restart <name>``;
+* ``online`` but heartbeat older than ``KANDANG_STUCK_TIMEOUT`` (default 90 s)
+  → report STUCK + ``pm2 restart``;
+* ``restart_time`` bumped (pm2 auto-restarted after a crash) → report the crash
+  with the last ``exit_code`` and the error log tail.
+
+Reports go to ``BOT_CHAT_ID`` as HTML (title, status, exit code/signal, restarts,
+last uptime, heartbeat age, log tail), followed by a "✅ online lagi" note when
+the restart worked.
+
+``schedule_backup`` still sends a ``.tar.gz`` of the sources + SQLite database to
+``BOT_CHAT_ID`` every day at 18:00.
 """
 from __future__ import annotations
 
 import asyncio
 import datetime
+import html
+import json
 import logging
 import os
 import signal
 import sys
 import tarfile
+import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -34,10 +47,19 @@ from timerbot.config import Settings, load_settings  # noqa: E402
 
 logger = logging.getLogger("kandang")
 
-MAX_RESTARTS = 5
-COOLDOWN_SECONDS = 300
 BACKUP_HOUR = 18
 REQUEST_TIMEOUT = 60.0
+
+#: Heartbeat file written by ``timerbot.heartbeat`` (mtime = last event-loop tick).
+HEARTBEAT_NAME = "timerbot.heartbeat"
+#: Heartbeat older than this = event loop stuck.
+STUCK_TIMEOUT = float(os.environ.get("KANDANG_STUCK_TIMEOUT", "90"))
+#: How often the pm2 monitor checks status/heartbeat.
+CHECK_INTERVAL = float(os.environ.get("KANDANG_INTERVAL", "10"))
+#: Minimum seconds between two reports for the same kind of incident.
+ALERT_COOLDOWN = float(os.environ.get("KANDANG_COOLDOWN", "600"))
+#: Wait after ``pm2 restart`` before checking the new status.
+RESTART_SETTLE_SECONDS = 5.0
 
 
 def _now_str() -> str:
@@ -61,21 +83,116 @@ def write_log_entry(settings: Settings, text: str) -> None:
     log_path.write_text("".join(lines), encoding="utf-8")
 
 
-async def send_telegram_message(settings: Settings, message: str) -> None:
-    """Send a Markdown text to ``BOT_CHAT_ID`` via the Bot API."""
+# --------------------------------------------------------------------------- #
+# Diagnosis helpers
+# --------------------------------------------------------------------------- #
+
+
+def heartbeat_age(settings: Settings) -> float | None:
+    """Seconds since the bot last stamped its heartbeat, or ``None`` if absent."""
+    try:
+        return time.time() - (Path(settings.base_dir) / HEARTBEAT_NAME).stat().st_mtime
+    except OSError:
+        return None
+
+
+def tail_text(path: str | Path | None, max_lines: int = 20, max_chars: int = 1800) -> str:
+    """Last non-empty lines of a log file (bounded read)."""
+    if not path:
+        return ""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, 2)
+            size = handle.tell()
+            handle.seek(max(0, size - 8192))
+            data = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    lines = [line for line in data.splitlines() if line.strip()]
+    return "\n".join(lines[-max_lines:])[-max_chars:]
+
+
+def _signal_name(code: int | None) -> str:
+    if code is None or code >= 0:
+        return ""
+    try:
+        return signal.Signals(-code).name
+    except ValueError:
+        return f"SIG{-code}"
+
+
+def _human_duration(seconds: float | None) -> str:
+    if seconds is None:
+        return "—"
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds} dtk"
+    if seconds < 3600:
+        return f"{seconds // 60} mnt"
+    if seconds < 86400:
+        return f"{seconds // 3600} jam"
+    return f"{seconds // 86400} hari"
+
+
+def format_report(
+    title: str,
+    *,
+    status: str | None = None,
+    exit_code: int | None = None,
+    restarts: int | None = None,
+    uptime: float | None = None,
+    hb_age: float | None = None,
+    log_tail: str = "",
+) -> str:
+    """HTML report (``parse_mode=HTML``) describing why the bot went down."""
+    rows: list[str] = []
+    if status:
+        rows.append(f"status: <code>{html.escape(str(status))}</code>")
+    if exit_code is not None:
+        sig = _signal_name(exit_code)
+        rows.append(f"exit: <code>{exit_code}</code>" + (f" ({sig})" if sig else ""))
+    if restarts is not None:
+        rows.append(f"restarts: <code>{restarts}</code>")
+    if uptime is not None:
+        rows.append(f"uptime terakhir: <code>{_human_duration(uptime)}</code>")
+    if hb_age is not None:
+        rows.append(f"heartbeat: <code>{hb_age:.0f} dtk lalu</code>")
+    text = f"<b>{html.escape(title)}</b>"
+    if rows:
+        text += "\n" + "\n".join(rows)
+    if log_tail:
+        text += f"\n\n<pre>{html.escape(log_tail)}</pre>"
+    return text[:4000]
+
+
+# --------------------------------------------------------------------------- #
+# Telegram (same token, sendMessage only — never getUpdates)
+# --------------------------------------------------------------------------- #
+
+
+async def send_telegram_message(settings: Settings, message: str, *, html_mode: bool = False) -> None:
+    """Send a text to ``BOT_CHAT_ID`` via the Bot API (HTML or Markdown)."""
     if not settings.token or settings.bot_chat_id is None:
         logger.warning("Telegram notify skipped: TOKEN or BOT_CHAT_ID missing")
         return
     url = f"https://api.telegram.org/bot{settings.token}/sendMessage"
+    payload = {
+        "chat_id": settings.bot_chat_id,
+        "text": message,
+        "parse_mode": "HTML" if html_mode else "Markdown",
+    }
     try:
         async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
-            response = await client.post(
-                url, data={"chat_id": settings.bot_chat_id, "text": message, "parse_mode": "Markdown"}
-            )
+            response = await client.post(url, data=payload)
         if response.status_code != 200:
             logger.warning("Gagal mengirim pesan: %s, %s", response.status_code, response.text)
     except Exception:
         logger.exception("send_telegram_message failed")
+
+
+# --------------------------------------------------------------------------- #
+# Backup (legacy)
+# --------------------------------------------------------------------------- #
 
 
 def _build_backup_archive(settings: Settings) -> tuple[Path, datetime.datetime, datetime.datetime]:
@@ -136,105 +253,190 @@ async def schedule_backup(settings: Settings) -> None:
         await backup_and_send(settings)
 
 
-async def _git_pull(settings: Settings) -> tuple[bool, str]:
+# --------------------------------------------------------------------------- #
+# pm2 mode
+# --------------------------------------------------------------------------- #
+
+
+def _find_pm2_entry(entries: list[dict], name: str) -> dict | None:
+    for entry in entries:
+        env = entry.get("pm2_env") or {}
+        if env.get("name") == name:
+            return entry
+    return None
+
+
+async def _pm2_jlist(settings: Settings) -> list[dict]:
     process = await asyncio.create_subprocess_exec(
-        "git", "pull", "origin", settings.git_branch, cwd=str(settings.base_dir),
+        settings.pm2_bin, "jlist",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
-    stdout, stderr = await process.communicate()
-    if process.returncode != 0:
-        return False, stderr.decode(errors="replace") or stdout.decode(errors="replace")
-    return True, stdout.decode(errors="replace").strip()
-
-
-async def _stop_process(process: asyncio.subprocess.Process | None) -> None:
-    if process is None:
-        return
+    stdout, _ = await process.communicate()
+    text = stdout.decode(errors="replace")
+    start = text.find("[")
+    if start < 0:
+        return []
     try:
-        os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-    except (ProcessLookupError, OSError) as exc:
-        logger.debug("Error killing process: %s", exc)
+        return json.loads(text[start:])
+    except ValueError:
+        return []
 
 
-async def monitor_script(settings: Settings) -> None:
-    """Run the bot, restarting it when it exits; alert Telegram on failures."""
-    script_path = settings.base_dir / "timerbot31.py"
-    process: asyncio.subprocess.Process | None = None
-    restart_count = 0
+async def _pm2_restart(settings: Settings, name: str) -> None:
+    process = await asyncio.create_subprocess_exec(
+        settings.pm2_bin, "restart", name,
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+    )
+    await process.communicate()
+
+
+def _pm2_uptime_seconds(env: dict) -> float | None:
+    started = env.get("pm_uptime")
+    if not started:
+        return None
+    try:
+        started = float(started)
+    except (TypeError, ValueError):
+        return None
+    if started > 1e12:  # epoch milliseconds on some pm2 versions
+        started /= 1000.0
+    return max(0.0, time.time() - started)
+
+
+def pm2_health(status: str, hb_age: float | None, stuck_timeout: float = STUCK_TIMEOUT) -> str:
+    """Classify a pm2 process: ``"alive"``, ``"stuck"`` or ``"dead"``."""
+    if status != "online":
+        return "dead"
+    if hb_age is not None and hb_age > stuck_timeout:
+        return "stuck"
+    return "alive"
+
+
+async def monitor_pm2(settings: Settings, name: str) -> None:
+    """Watch the pm2-managed bot: report why it crashed/stuck, restart when needed.
+
+    pm2 auto-restarts a crashed process, so a bump of ``restart_time`` (with the
+    last ``exit_code`` + error log still describing the death) is the crash
+    signal; a dead status or a stale heartbeat triggers a ``pm2 restart``.
+    """
+    alerted: str | None = None
+    last_alert = 0.0
+    last_restarts: int | None = None
     while True:
         try:
-            if process is None:
-                try:
-                    ok, output = await _git_pull(settings)
-                    if ok:
-                        await send_telegram_message(
-                            settings,
-                            "Bot Berhasil Dimulai Ulang dengan Pull Terbaru!\n"
-                            f"Output:\n```\n{output}\n```",
-                        )
-                    else:
-                        await send_telegram_message(
-                            settings,
-                            escape_markdown(
-                                "Bot Berhasil Dimulai Ulang namun gagal melakukan git Pull Terbaru!\n"
-                                f"Error: {output}"
-                            ),
-                        )
-                except Exception as exc:
-                    logger.exception("git pull failed")
+            entries = await _pm2_jlist(settings)
+            entry = _find_pm2_entry(entries, name)
+            if entry is None:
+                if alerted != "missing":
                     await send_telegram_message(
-                        settings, escape_markdown(f"Bot Berhasil Dimulai Ulang namun gagal git pull!\nError: {exc}")
+                        settings,
+                        format_report(f"⚠️ {name} tidak ada di pm2", status="missing"),
+                        html_mode=True,
                     )
-                process = await asyncio.create_subprocess_exec(
-                    sys.executable, str(script_path),
-                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                    start_new_session=True,
-                )
-                logger.info("Script started with PID: %s", process.pid)
-
-            try:
-                returncode = await asyncio.wait_for(process.wait(), timeout=2.0)
-            except asyncio.TimeoutError:
-                continue
-
-            if returncode != 0:
-                restart_count += 1
-                timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                await asyncio.to_thread(write_log_entry, settings, f"[{timestamp}] Restart ke {restart_count}")
-                stderr_data = b""
-                if process.stderr is not None:
-                    stderr_data = await process.stderr.read()
-                error_message = f"Script error (code {returncode}):\n{stderr_data.decode(errors='replace')}"
-                await send_telegram_message(settings, f"Bot Error!\n{escape_markdown(error_message)}")
-                logger.warning("Script keluar dengan kode %s. Me-restart...", returncode)
-                if restart_count >= MAX_RESTARTS:
-                    cooldown_message = (
-                        f"Terlalu banyak restart ({restart_count}). "
-                        f"Cooling down for {COOLDOWN_SECONDS / 60} minutes..."
-                    )
-                    logger.warning(cooldown_message)
-                    await send_telegram_message(settings, cooldown_message)
-                    await asyncio.sleep(COOLDOWN_SECONDS)
-                    restart_count = 0
-                await _stop_process(process)
-                process = None
-                await asyncio.sleep(2)
+                    alerted = "missing"
+                last_restarts = None
             else:
-                logger.info("Script berhenti normal, me-restart...")
-                process = None
-                restart_count = 0
-                await asyncio.sleep(2)
-        except Exception as exc:
-            error_message = f"Monitor error: {exc}"
-            logger.exception("monitor error")
-            await send_telegram_message(settings, f"Monitor Error!\n{escape_markdown(error_message)}")
-            await _stop_process(process)
-            process = None
-            await asyncio.sleep(5)
+                env = entry.get("pm2_env") or {}
+                status = str(env.get("status") or "unknown")
+                restarts = env.get("restart_time")
+                hb_age = heartbeat_age(settings)
+                health = pm2_health(status, hb_age)
+                log_path = env.get("pm_err_log_path") or env.get("pm_out_log_path")
+                now = time.time()
+
+                crashed = (
+                    isinstance(restarts, int)
+                    and last_restarts is not None
+                    and restarts > last_restarts
+                )
+                if crashed and now - last_alert > ALERT_COOLDOWN:
+                    await send_telegram_message(
+                        settings,
+                        format_report(
+                            f"🔴 {name} crash (restart ke-{restarts})",
+                            status=status,
+                            exit_code=env.get("exit_code"),
+                            restarts=restarts,
+                            uptime=_pm2_uptime_seconds(env),
+                            hb_age=hb_age,
+                            log_tail=tail_text(log_path),
+                        ),
+                        html_mode=True,
+                    )
+                    last_alert = now
+
+                if health != "alive":
+                    if alerted != health or now - last_alert > ALERT_COOLDOWN:
+                        title = (
+                            f"🟠 {name} STUCK (heartbeat {hb_age:.0f} dtk)"
+                            if health == "stuck"
+                            else f"🔴 {name} mati"
+                        )
+                        await send_telegram_message(
+                            settings,
+                            format_report(
+                                title,
+                                status=status,
+                                exit_code=env.get("exit_code"),
+                                restarts=restarts,
+                                uptime=_pm2_uptime_seconds(env),
+                                hb_age=hb_age,
+                                log_tail=tail_text(log_path),
+                            ),
+                            html_mode=True,
+                        )
+                        alerted = health
+                        last_alert = now
+                        await _pm2_restart(settings, name)
+                        await asyncio.sleep(RESTART_SETTLE_SECONDS)
+                        entries = await _pm2_jlist(settings)
+                        env2 = (_find_pm2_entry(entries, name) or {}).get("pm2_env") or {}
+                        status2 = str(env2.get("status") or "unknown")
+                        if status2 == "online":
+                            await send_telegram_message(
+                                settings,
+                                f"✅ <b>{html.escape(name)}</b> sudah online lagi setelah restart.",
+                                html_mode=True,
+                            )
+                            alerted = None
+                        else:
+                            await send_telegram_message(
+                                settings,
+                                f"⚠️ <b>{html.escape(name)}</b> masih "
+                                f"<code>{html.escape(status2)}</code> setelah restart.",
+                                html_mode=True,
+                            )
+                        last_restarts = env2.get("restart_time")
+                elif alerted is not None:
+                    await send_telegram_message(
+                        settings,
+                        f"✅ <b>{html.escape(name)}</b> online lagi.",
+                        html_mode=True,
+                    )
+                    alerted = None
+
+                if isinstance(restarts, int) and last_restarts is None:
+                    last_restarts = restarts
+                elif isinstance(restarts, int) and last_restarts is not None:
+                    last_restarts = restarts
+        except Exception:
+            logger.exception("monitor_pm2 error")
+        await asyncio.sleep(CHECK_INTERVAL)
+
+
+# --------------------------------------------------------------------------- #
+# Entry point
+# --------------------------------------------------------------------------- #
 
 
 async def _main(settings: Settings) -> None:
-    await asyncio.gather(monitor_script(settings), schedule_backup(settings))
+    name = (
+        os.environ.get("KANDANG_PM2_NAME")
+        or settings.pm2_process_name
+        or "timerbot31"
+    )
+    logger.info("Kandang memantau proses pm2 '%s' (token sama, tanpa getUpdates)", name)
+    await asyncio.gather(monitor_pm2(settings, name), schedule_backup(settings))
 
 
 def main() -> None:

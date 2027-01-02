@@ -19,6 +19,7 @@ from telegram.helpers import escape_markdown
 from timerbot import __version__
 from timerbot.botapi import install_large_file_fallback
 from timerbot.config import Settings, load_settings
+from timerbot.heartbeat import heartbeat_loop
 from timerbot.infrastructure.database import Database
 from timerbot.infrastructure.telegram.handlers import register_handlers
 from timerbot.infrastructure.telegram.jobs import register_jobs
@@ -59,6 +60,9 @@ async def post_init(application: Application) -> None:
     runtime: Runtime = application.bot_data[RUNTIME_KEY]
     await runtime.database.connect()
     logger.info("Bot started; database at %s", runtime.settings.db_path)
+    application.bot_data["heartbeat_task"] = asyncio.create_task(
+        heartbeat_loop(runtime.settings.base_dir)
+    )
     await notify_restart(application)
     await start_github_webhook(application)
 
@@ -95,11 +99,12 @@ async def start_github_webhook(application: Application) -> None:
 
 async def post_shutdown(application: Application) -> None:
     """Close integration clients and the database connection cleanly."""
-    task = application.bot_data.pop("github_webhook_task", None)
-    if task is not None:
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+    for key in ("github_webhook_task", "heartbeat_task"):
+        task = application.bot_data.pop(key, None)
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
     runtime: Runtime | None = application.bot_data.get(RUNTIME_KEY)
     if runtime is not None:
         await runtime.aclose()

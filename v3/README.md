@@ -111,7 +111,7 @@ v3/
 ├── gambar/                            text assets (avatars/previews, ignored by git)
 ├── scripts/                           standalone runnables (sys.path → src/)
 │   ├── backup.py                      asyncio supervisor (restart loop)
-│   ├── kandang_sarbot.py              process monitor + git pull + 18:00 backup
+│   ├── kandang_sarbot.py              pm2 monitor (heartbeat) + 18:00 backup
 │   ├── web_viewer.py                 optional async Quart (ASGI) media viewer
 │   ├── flask_web.py                  compat alias → web_viewer.py
 │   └── check_safety_code.py           standalone AST safety checker
@@ -457,10 +457,22 @@ These are bugs in master that would crash or misbehave; feature intent is kept:
 
 * **Entry points:** `python3 timerbot31.py`, `python -m timerbot` (after
   `pip install -e .`), or the console script `timerbot`.
-* **Supervision:** `python3 scripts/backup.py` restarts the bot on exit;
-  `python3 scripts/kandang_sarbot.py` pulls the current branch (or `GIT_BRANCH`), runs the bot, restarts
-  with cooldown after repeated crashes, alerts `BOT_CHAT_ID`, and uploads the
+* **Supervision:** `python3 scripts/backup.py` restarts the bot on exit.
+  `python3 scripts/kandang_sarbot.py` is a **monitor only** (never starts the bot,
+  never calls `getUpdates`; it uses the same token for `sendMessage`):
+  every `KANDANG_INTERVAL` (10 s) it reads `pm2 jlist` for `KANDANG_PM2_NAME`
+  (default `timerbot31`) plus the bot's `timerbot.heartbeat` file.
+  - status not `online` → HTML report (status, exit code/signal, restarts, last
+    uptime, heartbeat age, error-log tail) + `pm2 restart <name>`;
+  - `online` but heartbeat older than `KANDANG_STUCK_TIMEOUT` (90 s) → report
+    STUCK + `pm2 restart`;
+  - `restart_time` bumped (pm2 auto-restarted a crash) → report the crash with
+    the last `exit_code` and log tail.
+  Reports go to `BOT_CHAT_ID`, then "✅ online lagi" when the restart worked
+  (`KANDANG_COOLDOWN`, default 600 s, throttles repeats). It also uploads the
   source+database archive daily at 18:00.
+  Run it as its own pm2 app: `KANDANG_PM2_NAME=timerbot31 pm2 start
+  scripts/kandang_sarbot.py --name kandang`.
 * **Media viewer:** `python3 scripts/web_viewer.py` (async Quart/ASGI) serves
   `templates/participants.html` (`MEDIA_CHAT_ID` selects the chat, `DB_PATH` the
   database, optional `NGROK_AUTH_TOKEN` exposes it through ngrok when `pyngrok`
