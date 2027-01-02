@@ -77,17 +77,23 @@ def ensure_fonts(base_dir: str | Path | None = None) -> list[str]:
         path = target / filename
         if not path.exists() or path.stat().st_size == 0:
             for url in urls:
-                try:
-                    req = urllib.request.Request(url, headers={"User-Agent": "curl/8"})
-                    with urllib.request.urlopen(req, timeout=120) as resp:
-                        data = resp.read()
-                    if data:
-                        tmp = path.with_suffix(path.suffix + ".part")
-                        tmp.write_bytes(data)
-                        tmp.replace(path)
-                        break
-                except Exception as exc:  # network hiccup -> try next mirror
-                    logger.warning("certificate font %s download failed: %s", filename, exc)
+                for attempt in (1, 2):
+                    try:
+                        req = urllib.request.Request(url, headers={"User-Agent": "curl/8"})
+                        with urllib.request.urlopen(req, timeout=300) as resp:
+                            data = resp.read()
+                        if data:
+                            tmp = path.with_suffix(path.suffix + ".part")
+                            tmp.write_bytes(data)
+                            tmp.replace(path)
+                            break
+                    except Exception as exc:  # network hiccup -> retry / next mirror
+                        logger.warning(
+                            "certificate font %s download failed (attempt %s): %s",
+                            filename, attempt, exc,
+                        )
+                if path.exists() and path.stat().st_size > 0:
+                    break
         if path.exists() and path.stat().st_size > 0:
             paths.append(str(path))
     return paths
@@ -208,6 +214,12 @@ def _render_node(
     if not script.exists():
         return None
     fonts = ensure_fonts(base_dir)
+    if not any(Path(f).name == "NotoColorEmoji.ttf" for f in fonts):
+        logger.warning(
+            "certificate: NotoColorEmoji.ttf missing in %s — emoji render monochrome "
+            "(download failed? check network to fonts.gstatic.com)",
+            fonts_dir(base_dir),
+        )
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         avatar_path = None
@@ -245,6 +257,7 @@ def _render_node(
         data = out_path.read_bytes()
         if data[:8] != b"\x89PNG\r\n\x1a\n":
             return None
+        logger.debug("certificate: rendered via node/skia")
         return data
 
 
