@@ -146,7 +146,20 @@ def _gate_key(update: Update) -> GateKey | None:
 
 
 def _is_message_update(update: object) -> bool:
-    return isinstance(update, Update) and update.effective_message is not None
+    """True only for real message updates — callback queries are NOT messages.
+
+    ``Update.effective_message`` also returns ``callback_query.message``, so
+    using it here would cooldown/queue button taps (spinner hangs, rapid clicks
+    get dropped).  Gate only message / edited message / channel posts.
+    """
+    if not isinstance(update, Update):
+        return False
+    return bool(
+        update.message
+        or update.edited_message
+        or update.channel_post
+        or update.edited_channel_post
+    )
 
 
 class QueueApplication(Application):

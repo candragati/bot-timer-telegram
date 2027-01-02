@@ -85,6 +85,13 @@ def callback_update(app, update_id: int, data: str = "x", user_id: int = 5) -> U
                 "from": {"id": user_id, "is_bot": False, "first_name": "a"},
                 "chat_instance": "ci",
                 "data": data,
+                "message": {
+                    "message_id": 100 + update_id,
+                    "date": 0,
+                    "chat": {"id": -100, "type": "supergroup"},
+                    "from": {"id": 9, "is_bot": True, "first_name": "bot"},
+                    "text": "menu",
+                },
             },
         },
         app.bot,
@@ -276,6 +283,23 @@ class MessageGateTests(unittest.IsolatedAsyncioTestCase):
         await app.process_update(callback_update(app, 1))
         await app.process_update(callback_update(app, 2))
         self.assertEqual(seen, ["x", "x"])
+
+    async def test_callback_runs_even_after_recent_message_from_same_user(self) -> None:
+        app = build_queue_app(60.0)
+        seen: list[str] = []
+
+        async def on_message(update, context):
+            seen.append("msg:" + update.effective_message.text)
+
+        async def on_callback(update, context):
+            seen.append("cb:" + update.callback_query.data)
+
+        app.add_handler(MessageHandler(filters.ALL, on_message))
+        app.add_handler(CallbackQueryHandler(on_callback, pattern=r"^x"))
+        await app.process_update(message_update(app, 1, "/ping"))
+        await app.process_update(callback_update(app, 2))
+        await app.process_update(callback_update(app, 3))
+        self.assertEqual(seen, ["msg:/ping", "cb:x", "cb:x"])
 
 
 class MessageCooldownConfigTests(unittest.TestCase):
