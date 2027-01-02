@@ -1015,7 +1015,11 @@ def _render_pillow(
 
 
 _INVISIBLE_NAME_CHARS = str.maketrans(
-    "", "", "\u3164\uffa0\u115f\u1160\u200b\ufeff"
+    "",
+    "",
+    "\u3164\uffa0\u115f\u1160\u200b\u200c\u200e\u200f"
+    "\u202a\u202b\u202c\u202d\u202e\u2060\u2061\u2062\u2063\u2064"
+    "\u00ad\u180e\ufeff",
 )
 
 
@@ -1036,8 +1040,8 @@ def _normalize_reviews(reviews: list[dict] | None) -> list[dict]:
     for review in reviews or []:
         item = {
             "date": _format_review_date(review.get("tanggal") or review.get("date")),
-            "from": str(review.get("from") or "").strip(),
-            "alasan": str(review.get("alasan") or "").strip(),
+            "from": clean_name(str(review.get("from") or "")).strip(),
+            "alasan": clean_name(str(review.get("alasan") or "")).strip(),
             "kind": "good" if review.get("kind") == "good" else "bad",
         }
         key = (" ".join(item["alasan"].casefold().split()), item["from"].casefold(), item["kind"])

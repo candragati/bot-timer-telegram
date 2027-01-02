@@ -296,6 +296,20 @@ class CertificateRendererTests(unittest.TestCase):
         self.assertEqual([r["from"] for r in reviews], ["Rian", "Maya", "Rian"])
         self.assertEqual([r["kind"] for r in reviews], ["good", "good", "bad"])
 
+    def test_normalize_reviews_strips_invisible_fillers(self) -> None:
+        from timerbot.infrastructure.certificate import _normalize_reviews
+
+        reviews = _normalize_reviews([
+            {
+                "alasan": "bad\u200b boy\u3164",
+                "from": "\u3164(\";(\"\u200c GNU/std::sakty",
+                "kind": "bad",
+                "tanggal": "2027-01-02",
+            },
+        ])
+        self.assertEqual(reviews[0]["from"], "(\";(\" GNU/std::sakty")
+        self.assertEqual(reviews[0]["alasan"], "bad boy")
+
     def test_normalize_reviews_formats_date(self) -> None:
         from timerbot.infrastructure.certificate import _normalize_reviews
 

@@ -102,6 +102,8 @@ const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => (
   { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
 ));
 const fmt = (n) => Number(n || 0).toLocaleString("en-US");
+const INVISIBLE_RE = /[\u3164\uffa0\u115f\u1160\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2064\u00ad\u180e\ufeff]/g;
+const cleanText = (s) => String(s == null ? "" : s).replace(INVISIBLE_RE, "").replace(/\s+/g, " ").trim();
 
 /* measure text with the same fonts the SVG uses */
 const measureCanvas = document.createElement("canvas");
@@ -196,9 +198,9 @@ function rosette(cx, cy, r) {
 function reviewLines(review, maxWidth) {
   const size = 13, weightBold = 700, weightReg = 400;
   const tokens = [];
-  const giver = String(review.giver || "").trim();
+  const giver = cleanText(review.giver);
   if (giver) tokens.push({ text: giver + ":", weight: weightBold });
-  const reason = String(review.text || "").trim().replace(/\s+/g, " ");
+  const reason = cleanText(review.text);
   if (reason) {
     const words = reason.split(" ");
     words.forEach((word, wi) => {
@@ -275,7 +277,7 @@ function renderCertificate() {
   if (d.avatarUrl) {
     svg.push(`<image href="${esc(d.avatarUrl)}" x="556" y="243" width="168" height="168" preserveAspectRatio="xMidYMid slice" clip-path="url(#avatarClip)"/>`);
   } else {
-    const initial = (String(d.recipientName || "").trim()[0] || "?").toUpperCase();
+    const initial = (cleanText(d.recipientName)[0] || "?").toUpperCase();
     svg.push(`<circle cx="640" cy="327" r="84" fill="#EFE6CC"/>`);
     svg.push(`<text x="640" y="329" text-anchor="middle" dominant-baseline="middle" font-family="Montserrat" font-weight="800" font-size="66" fill="#B08A1E">${esc(initial)}</text>`);
   }
@@ -286,7 +288,7 @@ function renderCertificate() {
   // recipient
   svg.push(`<text x="640" y="462" text-anchor="middle" font-family="'Playfair Display', serif" font-style="italic" font-weight="500" font-size="22" fill="#2D2D2D">Diberikan kepada</text>`);
 
-  const nameText = String(d.recipientName || "").toUpperCase();
+  const nameText = cleanText(d.recipientName).toUpperCase();
   let nameSize = 56;
   while (nameSize > 22 && measure(nameText, 800, nameSize) > 1040) nameSize -= 2;
   svg.push(`<text x="640" y="523" text-anchor="middle" font-family="Montserrat" font-weight="800" font-size="${nameSize}" fill="#2B2B2B">${esc(nameText)}</text>`);
@@ -342,8 +344,8 @@ function renderCertificate() {
   const seenReviews = new Set();
   for (const review of d.reviews || []) {
     const key = [
-      String(review.text || "").trim().toLowerCase().replace(/\s+/g, " "),
-      String(review.giver || "").trim().toLowerCase(),
+      cleanText(review.text).toLowerCase(),
+      cleanText(review.giver).toLowerCase(),
       review.kind === "good" ? "good" : "bad"
     ].join("|");
     if (seenReviews.has(key)) continue;
