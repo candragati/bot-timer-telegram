@@ -119,5 +119,47 @@ class SertifikatUsernameTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Terpelajar", caption)
         self.assertIn("⭐ 3", caption)
 
+class SertifikatNicknameTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.h = await BotHarness().start()
+
+    async def asyncTearDown(self) -> None:
+        await self.h.stop()
+
+    async def test_sertifikat_username_shows_nickname(self) -> None:
+        from unittest.mock import AsyncMock
+
+        await self.h.db.execute(
+            "INSERT INTO reputasi (tanggal, chat_id, chat_type, user_id, user_name, "
+            "reputasi_good, reputasi_bad, alasan, user_id_from, user_name_from, username) "
+            "VALUES ('2027-01-02', -100, 'supergroup', 777, 'Riko Arianto', 3, 0, 'ok', 1, 'a', 'rikoarianto')"
+        )
+        chat = FakeChat(-100)
+        self.h.chat = chat
+        self.h.user = FakeUser(42, "pemberi")
+
+        async def failing(chat_id, username):
+            raise Exception("not admin")
+
+        self.h.bot.get_chat_member = failing
+        message = FakeMessage("", chat, self.h.user)
+        message.reply_photo = AsyncMock()
+        update, context = self.h.invoke("/sertifikat @rikoarianto", ["@rikoarianto"], message=message)
+        await reputasi.sertifikat(update, context)
+        caption = message.reply_photo.await_args.kwargs["caption"]
+        self.assertIn("Riko Arianto", caption)
+        self.assertNotIn("@rikoarianto", caption.split("—")[1].split("\n")[0])
+
+    def test_with_media_refs_prefixes_tg_links(self) -> None:
+        from timerbot.infrastructure.telegram.rich import _with_media_refs
+
+        media = [
+            {"id": "m0", "media": {"type": "video", "media": "attach://m0"}},
+            {"id": "m1", "media": {"type": "photo", "media": "https://x/y.jpg"}},
+        ]
+        text = _with_media_refs("**cap**\n\n> body", media)
+        self.assertTrue(text.startswith("![media](tg://video?id=m0)\n\n![media](tg://photo?id=m1)"))
+        self.assertIn("**cap**", text)
+
 if __name__ == "__main__":
     unittest.main()

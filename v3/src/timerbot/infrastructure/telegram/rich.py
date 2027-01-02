@@ -101,6 +101,24 @@ async def edit_rich(
     return ok, detail
 
 
+def _with_media_refs(markdown: str, media: list[dict]) -> str:
+    """Prefix ``![media](tg://<type>?id=<id>)`` references for each media item.
+
+    Rich messages only attach media that the markdown/html references via
+    ``tg://photo?id=...`` / ``tg://video?id=...`` (etc.); without the reference
+    the media array is silently ignored and only the text is sent.
+    """
+    refs = []
+    for entry in media:
+        media_id = entry.get("id")
+        kind = (entry.get("media") or {}).get("type") or "photo"
+        refs.append(f"![media](tg://{kind}?id={media_id})")
+    if not refs:
+        return markdown
+    prefix = "\n\n".join(refs)
+    return f"{prefix}\n\n{markdown}" if markdown else prefix
+
+
 async def send_rich_media(
     context,
     chat_id: int,
@@ -138,7 +156,7 @@ async def send_rich_media(
                 files[media_id] = (filename, handle, mime)
             else:
                 media.append({"id": media_id, "media": {"type": kind, "media": item["url"]}})
-        rich = {"markdown": markdown, "media": media}
+        rich = {"markdown": _with_media_refs(markdown, media), "media": media}
         payload: dict = {"chat_id": chat_id, "rich_message": rich}
         if reply_to_message_id is not None:
             payload["reply_to_message_id"] = reply_to_message_id

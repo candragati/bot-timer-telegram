@@ -123,6 +123,7 @@ class ProfileRepositoryPort(Protocol):
     async def add_reputation(
         self, *, kind: str, tanggal: str, chat_id: int, chat_type: str, user_id: int,
         user_name: str | None, alasan: str, user_id_from: int, user_name_from: str | None,
+            username: str | None = None,
     ) -> None: ...
     async def reputation_summary(self, chat_id: int, user_id: int) -> tuple[int, int]: ...
 

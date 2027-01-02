@@ -213,6 +213,7 @@ INDEX_STATEMENTS: tuple[str, ...] = (
 #: Each entry is ``(table, column, column_definition)``.
 COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("daftar_timer", "repeat_seconds", "INTEGER DEFAULT 0"),
+    ("reputasi", "username", "TEXT"),
 )
 
 #: Wide columns of the old ``setting`` table, migrated to EAV rows

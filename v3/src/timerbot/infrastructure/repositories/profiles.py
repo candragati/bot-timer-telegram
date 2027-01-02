@@ -118,13 +118,14 @@ class ProfileRepository(BaseRepository):
         alasan: str,
         user_id_from: int,
         user_name_from: str | None,
+        username: str | None = None,
     ) -> None:
         if kind not in {"good", "bad"}:
             raise ValueError("kind must be 'good' or 'bad'")
         column = "reputasi_good" if kind == "good" else "reputasi_bad"
         await self._db.execute(
             f"INSERT INTO reputasi (tanggal, chat_id, chat_type, user_id, user_name, {column}, "
-            "alasan, user_id_from, user_name_from) VALUES (?,?,?,?,?,1,?,?,?)",
+            "alasan, user_id_from, user_name_from, username) VALUES (?,?,?,?,?,1,?,?,?,?)",
             (
                 tanggal,
                 chat_id,
@@ -134,20 +135,22 @@ class ProfileRepository(BaseRepository):
                 alasan,
                 user_id_from,
                 user_name_from,
+                username,
             ),
         )
 
-    async def find_user_id_by_name(self, name: str) -> int | None:
-        """Find a user id from stored reputation rows by username/first name."""
+    async def find_user_by_username(self, username: str) -> tuple[int, str | None] | None:
+        """Find (user_id, stored display name) from reputation rows by username."""
         row = await self._db.fetch_one(
-            "SELECT user_id FROM reputasi WHERE lower(user_name) = lower(?) "
+            "SELECT user_id, user_name FROM reputasi "
+            "WHERE lower(username) = lower(?) OR lower(user_name) = lower(?) "
             "ORDER BY tanggal DESC LIMIT 1",
-            (name,),
+            (username, username),
         )
         if row is None or row[0] is None:
             return None
         try:
-            return int(row[0])
+            return int(row[0]), row[1]
         except (TypeError, ValueError):
             return None
 

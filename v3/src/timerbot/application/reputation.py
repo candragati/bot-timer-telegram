@@ -24,6 +24,7 @@ class ReputationService:
         giver_name: str | None,
         alasan: str,
         tanggal: str,
+        target_username: str | None = None,
     ) -> None:
         await self._profiles.add_reputation(
             kind=kind,
@@ -35,11 +36,12 @@ class ReputationService:
             alasan=alasan,
             user_id_from=giver_id,
             user_name_from=giver_name,
+            username=target_username,
         )
 
-    async def find_user_id(self, username: str) -> int | None:
-        """Resolve ``@username`` from stored reputation rows (fallback lookup)."""
-        return await self._profiles.find_user_id_by_name(username.lstrip("@"))
+    async def find_user(self, username: str) -> tuple[int, str | None] | None:
+        """Resolve ``@username`` -> (user_id, display name) from stored rows."""
+        return await self._profiles.find_user_by_username(username.lstrip("@"))
 
     async def global_summary(self, user_id: int) -> tuple[int, int, int]:
         """Cross-group reputation: (good, bad, groups)."""

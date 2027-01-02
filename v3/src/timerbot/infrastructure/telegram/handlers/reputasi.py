@@ -27,8 +27,8 @@ async def _give_reputation(update: Update, context: ContextTypes.DEFAULT_TYPE, k
             raise LookupError("no reply target")
         target = reply.from_user
         giver = message.from_user
-        target_name = target.username or target.first_name or str(target.id)
-        giver_name = giver.username or giver.first_name or str(giver.id)
+        target_name = getattr(target, "full_name", None) or target.first_name or target.username or str(target.id)
+        giver_name = getattr(giver, "full_name", None) or giver.first_name or giver.username or str(giver.id)
         parts = (message.text or "").split(None, 1)
         tanggal = reply.date.strftime("%Y-%m-%d %H:%M:%S")
         if str(target.id) == str(giver.id):
@@ -111,11 +111,24 @@ async def sertifikat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             if target is None:
                 # not in this chat / lookup failed: fall back to stored rows
                 try:
-                    found_id = await runtime.services.reputation.find_user_id(username)
+                    found = await runtime.services.reputation.find_user(username)
                 except Exception:
-                    found_id = None
-                if found_id is not None:
-                    target = SimpleNamespace(id=found_id, full_name=username, username=username)
+                    found = None
+                if found is not None:
+                    found_id, stored_name = found
+                    display = stored_name or username
+                    try:
+                        chat_info = await context.bot.get_chat(found_id)
+                        live_name = getattr(chat_info, "full_name", None) or getattr(
+                            chat_info, "first_name", None
+                        )
+                        if live_name:
+                            display = live_name
+                    except Exception:
+                        pass
+                    target = SimpleNamespace(
+                        id=found_id, full_name=display, username=username
+                    )
     else:
         target = message.from_user
     if target is None:
