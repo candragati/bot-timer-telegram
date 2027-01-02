@@ -341,6 +341,11 @@ async def _pm2_env(settings: Settings, name: str) -> dict:
     return (_find_pm2_entry(entries, name) or {}).get("pm2_env") or {}
 
 
+async def _status_of(settings: Settings, name: str) -> str:
+    env = await _pm2_env(settings, name)
+    return str(env.get("status") or "unknown")
+
+
 async def dead_status_report(settings: Settings, name: str) -> str:
     """``/status`` answer while the bot is dead (pm2 facts + error tail)."""
     env = await _pm2_env(settings, name)
@@ -473,7 +478,14 @@ async def takeover_loop(
                 )
                 return
             else:
-                continue
+                # Any other command (/rqotd, /status bot, ...) cannot run while the
+                # process is down: answer with the crash info instead of silence.
+                body = await dead_status_report(settings, name)
+                body += (
+                    "\n\n<i>Perintah " + html.escape(command) + " tidak bisa dijalankan — "
+                    + html.escape(name) + " masih " + html.escape(str(await _status_of(settings, name)))
+                    + ". Coba /error atau /restart_pull.</i>"
+                )
             await _tg_call(
                 settings,
                 "sendMessage",

@@ -319,6 +319,7 @@ class TakeoverTests(unittest.IsolatedAsyncioTestCase):
                 {"update_id": 11, "message": {"text": "/status", "chat": {"id": 42}, "message_id": 2}},
                 {"update_id": 12, "message": {"text": "/error", "chat": {"id": 42}, "message_id": 3}},
                 {"update_id": 13, "message": {"text": "hello", "chat": {"id": 42}, "message_id": 4}},
+                {"update_id": 14, "message": {"text": "/rqotd", "chat": {"id": 42}, "message_id": 5}},
             ]
             sent: list[dict] = []
             stop = asyncio.Event()
@@ -342,8 +343,10 @@ class TakeoverTests(unittest.IsolatedAsyncioTestCase):
                  patch.object(kandang, "_pm2_jlist", fake_jlist):
                 await asyncio.wait_for(kandang.takeover_loop(settings, "timerbot31", stop), 5)
 
-            self.assertEqual(len(sent), 3)
+            self.assertEqual(len(sent), 4)
             self.assertIn("pong — sarbot takeover", sent[0]["text"])
+            self.assertIn("/rqotd", sent[3]["text"])
+            self.assertIn("masih errored", sent[3]["text"])
             self.assertIn("timerbot31 mati — sarbot takeover", sent[1]["text"])
             self.assertIn("error log", sent[2]["text"])
             self.assertIn("Traceback: boom", sent[2]["text"])
