@@ -69,5 +69,55 @@ class SertifikatHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("lintas 0 grup", caption)
 
 
+class SertifikatUsernameTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.h = await BotHarness().start()
+
+    async def asyncTearDown(self) -> None:
+        await self.h.stop()
+
+    async def test_sertifikat_username_arg_via_get_chat_member(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        chat = FakeChat(-100)
+        self.h.chat = chat
+        self.h.user = FakeUser(42, "pemberi")
+        self.h.bot.get_chat_member = AsyncMock(
+            return_value=SimpleNamespace(user=FakeUser(777, "riko"))
+        )
+        message = FakeMessage("", chat, self.h.user)
+        message.reply_photo = AsyncMock()
+        update, context = self.h.invoke("/sertifikat @rikoarianto", ["@rikoarianto"], message=message)
+        await reputasi.sertifikat(update, context)
+        message.reply_photo.assert_awaited_once()
+        self.h.bot.get_chat_member.assert_awaited_once_with(-100, "rikoarianto")
+        self.assertIn("riko", message.reply_photo.await_args.kwargs["caption"])
+
+    async def test_sertifikat_username_falls_back_to_db(self) -> None:
+        from unittest.mock import AsyncMock
+
+        await self.h.db.execute(
+            "INSERT INTO reputasi (tanggal, chat_id, chat_type, user_id, user_name, "
+            "reputasi_good, reputasi_bad, alasan, user_id_from, user_name_from) "
+            "VALUES ('2027-01-02', -100, 'supergroup', 777, 'rikoarianto', 3, 0, 'ok', 1, 'a')"
+        )
+        chat = FakeChat(-100)
+        self.h.chat = chat
+        self.h.user = FakeUser(42, "pemberi")
+
+        async def failing(chat_id, username):
+            raise Exception("user not found")
+
+        self.h.bot.get_chat_member = failing
+        message = FakeMessage("", chat, self.h.user)
+        message.reply_photo = AsyncMock()
+        update, context = self.h.invoke("/sertifikat @rikoarianto", ["@rikoarianto"], message=message)
+        await reputasi.sertifikat(update, context)
+        message.reply_photo.assert_awaited_once()
+        caption = message.reply_photo.await_args.kwargs["caption"]
+        self.assertIn("Terpelajar", caption)
+        self.assertIn("⭐ 3", caption)
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,7 @@ import asyncio
 import datetime
 import io
 import logging
+from types import SimpleNamespace
 
 from telegram import Update
 from telegram.ext import ContextTypes
@@ -93,16 +94,34 @@ async def sertifikat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if reply is not None and reply.from_user is not None:
         target = reply.from_user
     elif context.args:
-        arg = context.args[0]
-        try:
-            member = await chat.get_member(int(arg) if arg.lstrip("-").isdigit() else arg)
-            target = member.user
-        except Exception:
-            target = None
+        arg = context.args[0].strip()
+        if arg.lstrip("-").isdigit():
+            try:
+                member = await chat.get_member(int(arg))
+                target = member.user
+            except Exception:
+                target = None
+        else:
+            username = arg.lstrip("@")
+            try:
+                member = await context.bot.get_chat_member(chat.id, username)
+                target = member.user
+            except Exception:
+                target = None
+            if target is None:
+                # not in this chat / lookup failed: fall back to stored rows
+                try:
+                    found_id = await runtime.services.reputation.find_user_id(username)
+                except Exception:
+                    found_id = None
+                if found_id is not None:
+                    target = SimpleNamespace(id=found_id, full_name=username, username=username)
     else:
         target = message.from_user
     if target is None:
-        await message.reply_text("reply member atau /sertifikat @username")
+        await message.reply_text(
+            "member tidak ketemu — reply membernya, atau /sertifikat @username / user_id"
+        )
         return
     user_id = target.id
     name = getattr(target, "full_name", None) or target.username or str(user_id)

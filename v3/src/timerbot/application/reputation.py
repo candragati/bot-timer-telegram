@@ -37,6 +37,10 @@ class ReputationService:
             user_name_from=giver_name,
         )
 
+    async def find_user_id(self, username: str) -> int | None:
+        """Resolve ``@username`` from stored reputation rows (fallback lookup)."""
+        return await self._profiles.find_user_id_by_name(username.lstrip("@"))
+
     async def global_summary(self, user_id: int) -> tuple[int, int, int]:
         """Cross-group reputation: (good, bad, groups)."""
         return await self._profiles.reputation_global(user_id)

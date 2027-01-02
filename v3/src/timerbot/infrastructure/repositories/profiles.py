@@ -137,6 +137,20 @@ class ProfileRepository(BaseRepository):
             ),
         )
 
+    async def find_user_id_by_name(self, name: str) -> int | None:
+        """Find a user id from stored reputation rows by username/first name."""
+        row = await self._db.fetch_one(
+            "SELECT user_id FROM reputasi WHERE lower(user_name) = lower(?) "
+            "ORDER BY tanggal DESC LIMIT 1",
+            (name,),
+        )
+        if row is None or row[0] is None:
+            return None
+        try:
+            return int(row[0])
+        except (TypeError, ValueError):
+            return None
+
     async def reputation_global(self, user_id: int) -> tuple[int, int, int]:
         """Cross-group reputation totals: (good, bad, number of groups)."""
         row = await self._db.fetch_one(
