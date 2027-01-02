@@ -1181,6 +1181,55 @@ class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(query.edits)
         self.assertIn("• youtube: ❌ OFF", query.edits[0])
 
+    async def test_setting_callback_answers_before_db_write(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from timerbot.infrastructure.telegram.handlers import setting as setting_handler
+
+        events: list[str] = []
+
+        class FakeQuery:
+            def __init__(self, chat, user) -> None:
+                self.data = "set:spam:ON"
+                self.message = FakeMessage("menu", chat, user)
+
+            async def answer(self, text=None, show_alert=False):
+                events.append("answer")
+
+            async def edit_message_text(self, text, reply_markup=None, parse_mode=None):
+                events.append("edit")
+
+        chat = FakeChat(-100555)
+        user = FakeUser(self.h.sudo_id, "owner")
+        query = FakeQuery(chat, user)
+        update = SimpleNamespace(
+            callback_query=query, effective_chat=chat, effective_user=user,
+            effective_message=query.message,
+        )
+        _, context = self.h.invoke("/setting")
+        service = self.h.runtime.services.settings
+        original = service.set_flag
+
+        async def spy(chat_id, chat_type, field, value):
+            events.append("write")
+            await original(chat_id, chat_type, field, value)
+
+        with patch.object(service, "set_flag", new=spy):
+            await setting_handler.setting_callback(update, context)
+        self.assertEqual(events[0], "answer")
+        self.assertLess(events.index("answer"), events.index("write"))
+        self.assertTrue(await service.feature_enabled(-100555, "spam"))
+
+    async def test_settings_all_flags_reads_every_flag(self) -> None:
+        service = self.h.runtime.services.settings
+        await service.set_flag(-100555, "supergroup", "ig", "ON")
+        await service.set_english_day(-100555, "supergroup", "Mon")
+        flags = await service.all_flags(-100555)
+        self.assertEqual(flags.get("ig"), "ON")
+        self.assertEqual(flags.get("english_day"), "Mon")
+        self.assertIsNone(flags.get("spam"))
+
 
 class RichCaptionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:

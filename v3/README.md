@@ -184,7 +184,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (624 tests)
+└── tests/                             offline unittest suite (626 tests)
 ```
 
 ### Layers and dependency rule
@@ -530,7 +530,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **624 tests, OK** (2 skipped; coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **626 tests, OK** (2 skipped; coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |

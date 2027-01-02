@@ -30,6 +30,10 @@ class SettingsService:
     async def flag(self, chat_id: int, field: str) -> str | None:
         return await self._settings.get_flag(chat_id, field)
 
+    async def all_flags(self, chat_id: int) -> dict[str, str | None]:
+        """Every per-chat flag in a single query (``english_day`` included)."""
+        return dict(await self._settings.get(chat_id) or {})
+
     async def is_on(self, chat_id: int, field: str) -> bool:
         return await self._settings.get_flag(chat_id, field) == "ON"
 

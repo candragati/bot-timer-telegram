@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import calendar
 import logging
+import time
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
@@ -33,8 +34,8 @@ def _toggle_button(field: str, label: str, active: bool) -> InlineKeyboardButton
 async def build_menu(runtime, chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
     """Menu text + inline keyboard for the current chat settings."""
     service = runtime.services.settings
-    flags = {field: await service.flag(chat_id, field) for field in TOGGLE_FIELDS}
-    day = await service.english_day(chat_id)
+    flags = await service.all_flags(chat_id)
+    day = flags.get("english_day")
 
     def on(field: str) -> bool:
         return flags.get(field) == "ON"
@@ -143,6 +144,31 @@ async def setting(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await message.reply_text(text, reply_markup=markup, parse_mode="Markdown")
 
 
+_ADMIN_CACHE_TTL = 60.0
+_admin_cache: dict[tuple[int, int], tuple[bool, float]] = {}
+
+
+async def _is_admin(chat, user, runtime) -> bool:
+    """Admin/sudo check; sudo is instant, other members cached for 60 s."""
+    if user.id in runtime.settings.sudo_ids:
+        return True
+    key = (int(chat.id), int(user.id))
+    now = time.monotonic()
+    cached = _admin_cache.get(key)
+    if cached is not None and cached[1] > now:
+        return cached[0]
+    try:
+        member = await chat.get_member(user.id)
+        ok = str(member.status) in ADMIN_STATUSES
+    except Exception:
+        logger.exception("setting_callback: could not resolve member status")
+        return False
+    _admin_cache[key] = (ok, now + _ADMIN_CACHE_TTL)
+    if len(_admin_cache) > 1024:
+        _admin_cache.clear()
+    return ok
+
+
 async def setting_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle ``set:<field>:<value>`` button taps on the /setting menu."""
     query = update.callback_query
@@ -157,17 +183,11 @@ async def setting_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if chat.type == "private":
         await query.answer("setting cuma bisa dipakai di grup", show_alert=True)
         return
-    try:
-        member = await chat.get_member(user.id)
-        status = str(member.status)
-    except Exception:
-        logger.exception("setting_callback: could not resolve member status")
-        status = ""
-    is_admin = user.id in runtime.settings.sudo_ids or status in ADMIN_STATUSES
-    if not is_admin:
-        await query.answer("user biasa kayak kamu gak bisa suruh-suruh aku", show_alert=True)
-        return
-    if (query.data or "") == "set:close":
+    data = query.data or ""
+    if data == "set:close":
+        if not await _is_admin(chat, user, runtime):
+            await query.answer("user biasa kayak kamu gak bisa suruh-suruh aku", show_alert=True)
+            return
         await query.answer("ditutup")
         try:
             text, _ = await build_menu(runtime, chat.id)
@@ -176,27 +196,32 @@ async def setting_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         except Exception:
             logger.debug("setting_callback: close edit failed", exc_info=True)
         return
-    parts = (query.data or "").split(":")
+    parts = data.split(":")
     if len(parts) != 3 or parts[0] != "set":
         await query.answer()
         return
     _, field, value = parts
+    if field != "en" and field not in TOGGLE_FIELDS:
+        await query.answer("fitur tidak dikenal", show_alert=True)
+        return
+    if not await _is_admin(chat, user, runtime):
+        await query.answer("user biasa kayak kamu gak bisa suruh-suruh aku", show_alert=True)
+        return
+    # Answer before touching the database / rebuilding the menu so Telegram
+    # stops the button spinner immediately.
+    await query.answer("✅ tersimpan")
     try:
         if field == "en":
             if value.upper() == "OFF":
                 await runtime.services.settings.clear_english_day(chat.id)
             else:
                 await runtime.services.settings.set_english_day(chat.id, chat.type, value)
-        elif field in ("asl", "spam", "nsfw", "youtube", "reddit", *PLATFORM_FIELDS):
-            await runtime.services.settings.set_flag(chat.id, chat.type, field, value)
         else:
-            await query.answer("fitur tidak dikenal", show_alert=True)
-            return
+            await runtime.services.settings.set_flag(chat.id, chat.type, field, value)
     except ValidationError as exc:
-        await query.answer(str(exc), show_alert=True)
+        logger.warning("setting_callback: invalid %s=%s: %s", field, value, exc)
         return
     text, markup = await build_menu(runtime, chat.id)
-    await query.answer("✅ tersimpan")
     try:
         await query.edit_message_text(text, reply_markup=markup, parse_mode="Markdown")
     except Exception:
