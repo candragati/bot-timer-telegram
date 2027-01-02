@@ -98,6 +98,11 @@ async def setting(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     runtime = get_runtime(context)
     message = update.effective_message
     chat = update.effective_chat
+    if chat.type == "private":
+        await message.reply_text(
+            "⚠️ /setting cuma bisa dipakai di grup — settingnya per grup, bukan DM."
+        )
+        return
     args = list(context.args or [])
     if not args:
         text, markup = await build_menu(runtime, chat.id)
@@ -148,6 +153,9 @@ async def setting_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     user = update.effective_user
     if chat is None or user is None:
         await query.answer()
+        return
+    if chat.type == "private":
+        await query.answer("setting cuma bisa dipakai di grup", show_alert=True)
         return
     try:
         member = await chat.get_member(user.id)

@@ -1029,6 +1029,17 @@ class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         await self.h.stop()
 
+    async def test_setting_warns_in_private_chat(self) -> None:
+        from timerbot.infrastructure.telegram.handlers import setting as setting_handler
+
+        self.h.chat = FakeChat(self.h.sudo_id, chat_type="private")
+        update, context = self.h.invoke("/setting", [])
+        await setting_handler.setting(update, context)
+        message = update.effective_message
+        self.assertEqual(len(message.replies), 1)
+        self.assertIn("cuma bisa dipakai di grup", message.replies[0])
+        self.assertNotIn("reply_markup", message.reply_kwargs[0])
+
     async def test_setting_menu_has_inline_buttons(self) -> None:
         from timerbot.infrastructure.telegram.handlers import setting as setting_handler
 
