@@ -75,6 +75,7 @@ async def build_menu(runtime, chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
         [_toggle_button("spam", "spam", on("spam")), _toggle_button("nsfw", "nsfw", on("nsfw"))],
         day_buttons[:4],
         day_buttons[4:],
+        [InlineKeyboardButton("✖️ close", callback_data="set:close")],
     ]
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
@@ -150,6 +151,13 @@ async def setting_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     is_admin = user.id in runtime.settings.sudo_ids or status in ADMIN_STATUSES
     if not is_admin:
         await query.answer("user biasa kayak kamu gak bisa suruh-suruh aku", show_alert=True)
+        return
+    if (query.data or "") == "set:close":
+        await query.answer("ditutup")
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except Exception:
+            logger.debug("setting_callback: close edit failed", exc_info=True)
         return
     parts = (query.data or "").split(":")
     if len(parts) != 3 or parts[0] != "set":

@@ -1050,6 +1050,7 @@ class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(d in ("set:spam:OFF", "set:nsfw:OFF", "set:en:OFF", "set:asl:OFF") for d in datas))
         self.assertIn("set:asl:ON", datas)
         self.assertIn("set:asl:UMUR", datas)
+        self.assertIn("set:close", datas)
         # days toggle: inactive day sets it, no 'en OFF' button
         self.assertIn("set:en:Mon", datas)
         self.assertEqual(sum(1 for d in datas if d.startswith("set:en:")), 7)
@@ -1102,6 +1103,36 @@ class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
         await setting_handler.setting(update, context)
         self.assertIn("non aktif", update.effective_message.replies[0])
         self.assertFalse(await self.h.runtime.services.settings.feature_enabled(-100555, "ig"))
+
+    async def test_close_button_removes_keyboard(self) -> None:
+        from types import SimpleNamespace
+
+        from timerbot.infrastructure.telegram.handlers import setting as setting_handler
+
+        class FakeQuery:
+            def __init__(self, chat, user) -> None:
+                self.data = "set:close"
+                self.message = FakeMessage("menu", chat, user)
+                self.answers: list[tuple] = []
+                self.markups: list[object] = []
+
+            async def answer(self, text=None, show_alert=False):
+                self.answers.append((text, show_alert))
+
+            async def edit_message_reply_markup(self, reply_markup=None):
+                self.markups.append(reply_markup)
+
+        chat = FakeChat(-100555)
+        user = FakeUser(self.h.sudo_id, "owner")
+        query = FakeQuery(chat, user)
+        update = SimpleNamespace(
+            callback_query=query, effective_chat=chat, effective_user=user,
+            effective_message=query.message,
+        )
+        _, context = self.h.invoke("/setting")
+        await setting_handler.setting_callback(update, context)
+        self.assertEqual(query.markups, [None])
+        self.assertTrue(any("ditutup" in str(a[0]) for a in query.answers))
 
     async def test_setting_callback_toggles_and_edits_message(self) -> None:
         from types import SimpleNamespace
