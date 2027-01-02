@@ -18,7 +18,12 @@ from telegram.request import HTTPXRequest
 from telegram.helpers import escape_markdown
 
 from timerbot import __version__
-from timerbot.botapi import OFFICIAL_BOT_API, bot_api_base, pick_bot_api
+from timerbot.botapi import (
+    OFFICIAL_BOT_API,
+    bot_api_base,
+    install_official_fallback,
+    pick_bot_api,
+)
 from timerbot.config import Settings, load_settings
 from timerbot.infrastructure.database import Database
 from timerbot.infrastructure.telegram.handlers import register_handlers
@@ -272,6 +277,9 @@ def build_application(
     if base_url != OFFICIAL_BOT_API:
         builder = builder.base_url(base_url).base_file_url(base_url)
     application = builder.build()
+    if base_url != OFFICIAL_BOT_API:
+        # local Bot API is primary: if it goes down, replay on api.telegram.org
+        install_official_fallback(application.bot, OFFICIAL_BOT_API)
     runtime = runtime or build_runtime(settings, database, application.bot)
     application.bot_data[RUNTIME_KEY] = runtime
     application.bot_data[DATABASE_KEY] = database

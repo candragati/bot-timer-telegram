@@ -227,5 +227,51 @@ class LargeFileFallbackTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(BadRequest):
                 await bot._post("sendMessage", {"chat_id": 1})
 
+class OfficialFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_connection_error_replays_on_official(self) -> None:
+        from unittest.mock import patch
+
+        from telegram import Bot
+        from telegram.error import NetworkError
+
+        from timerbot import botapi
+
+        bot = Bot("1:T", base_url="http://127.0.0.1:8082/bot")
+        botapi.install_official_fallback(bot)
+        replayed: list[tuple[str, str]] = []
+
+        async def fake_post(self, endpoint, data=None, **kwargs):
+            if self is bot:
+                raise NetworkError("httpx.ConnectError: [Errno 111] Connection refused")
+            replayed.append((endpoint, self.base_url))
+            return {"ok": True}
+
+        with patch.object(botapi, "_ORIGINAL_POST", fake_post):
+            result = await bot._post("sendMessage", {"chat_id": 1})
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(replayed[0][0], "sendMessage")
+        self.assertEqual(replayed[0][1], "https://api.telegram.org/bot1:T")
+
+    async def test_timeout_is_not_replayed(self) -> None:
+        from unittest.mock import patch
+
+        from telegram import Bot
+        from telegram.error import TimedOut
+
+        from timerbot import botapi
+
+        bot = Bot("1:T", base_url="http://127.0.0.1:8082/bot")
+        botapi.install_official_fallback(bot)
+        calls: list[str] = []
+
+        async def fake_post(self, endpoint, data=None, **kwargs):
+            calls.append(endpoint)
+            raise TimedOut("slow")
+
+        with patch.object(botapi, "_ORIGINAL_POST", fake_post):
+            with self.assertRaises(TimedOut):
+                await bot._post("sendMessage", {"chat_id": 1})
+        self.assertEqual(calls, ["sendMessage"])
+
 if __name__ == "__main__":
     unittest.main()

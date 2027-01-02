@@ -73,6 +73,9 @@ _FILE_TOO_LARGE_HINTS = (
 #: Bot instances (by id) that should replay oversized uploads on the local server.
 _FALLBACK_BASE: dict[int, str] = {}
 _FALLBACK_BOTS: dict[int, object] = {}
+#: Local-primary bots (by id) -> official base URL to replay connection failures on.
+_OFFICIAL_FALLBACK: dict[int, str] = {}
+_OFFICIAL_FALLBACK_BOTS: dict[int, object] = {}
 _PATCHED = False
 _ORIGINAL_POST = None  # set by _ensure_patch(); tests may patch it
 
@@ -132,13 +135,41 @@ def _make_fallback_bot(token: str, base_url: str):
     return Bot(token=token, base_url=base_url, request=request)
 
 
+def _make_official_fallback_bot(token: str, base_url: str):
+    """Official-endpoint Bot with the same tuned HTTP requests as the primary."""
+    from telegram import Bot
+    from telegram.request import HTTPXRequest
+
+    request = HTTPXRequest(
+        connection_pool_size=128,
+        read_timeout=30.0,
+        write_timeout=60.0,
+        media_write_timeout=120.0,
+        connect_timeout=10.0,
+        pool_timeout=5.0,
+        httpx_kwargs={"verify": False},
+    )
+    get_updates_request = HTTPXRequest(
+        connection_pool_size=8,
+        read_timeout=40.0,
+        write_timeout=20.0,
+        connect_timeout=10.0,
+        pool_timeout=5.0,
+        httpx_kwargs={"verify": False},
+    )
+    return Bot(
+        token=token, base_url=base_url, request=request,
+        get_updates_request=get_updates_request,
+    )
+
+
 def _ensure_patch() -> None:
     """Wrap ``telegram.Bot._post`` once so registered bots retry large uploads."""
     global _PATCHED, _ORIGINAL_POST
     if _PATCHED:
         return
     from telegram import Bot
-    from telegram.error import BadRequest
+    from telegram.error import BadRequest, NetworkError, TimedOut
 
     _ORIGINAL_POST = Bot._post
 
@@ -159,6 +190,23 @@ def _ensure_patch() -> None:
                 fallback = _make_fallback_bot(self.token, base)
                 _FALLBACK_BOTS[id(self)] = fallback
             return await fallback._post(endpoint, data, **kwargs)
+        except NetworkError as exc:
+            # Local Bot API down (connection refused/reset): replay on the official endpoint.
+            if isinstance(exc, TimedOut):
+                raise
+            base = _OFFICIAL_FALLBACK.get(id(self))
+            if not base:
+                raise
+            logger.warning(
+                "Bot API %s failed on local primary (%s); retrying via %s",
+                endpoint, exc, base,
+            )
+            rewind_input_files(data)
+            fallback = _OFFICIAL_FALLBACK_BOTS.get(id(self))
+            if fallback is None:
+                fallback = _make_official_fallback_bot(self.token, base)
+                _OFFICIAL_FALLBACK_BOTS[id(self)] = fallback
+            return await _ORIGINAL_POST(fallback, endpoint, data, **kwargs)
 
     Bot._post = _post
     _PATCHED = True
@@ -175,3 +223,13 @@ def install_large_file_fallback(bot, bot_api_url: str | None) -> None:
         return
     _ensure_patch()
     _FALLBACK_BASE[id(bot)] = base
+
+
+def install_official_fallback(bot, official_base_url: str = OFFICIAL_BOT_API) -> None:
+    """Register a local-primary ``bot`` to fail over to the official endpoint.
+
+    Connection-level failures (local Bot API stopped/unreachable) replay the same
+    call — including ``getUpdates`` — on ``official_base_url``.
+    """
+    _ensure_patch()
+    _OFFICIAL_FALLBACK[id(bot)] = official_base_url
