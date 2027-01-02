@@ -310,6 +310,35 @@ class CertificateRendererTests(unittest.TestCase):
         self.assertEqual(reviews[0]["from"], "(\";(\" GNU/std::sakty")
         self.assertEqual(reviews[0]["alasan"], "bad boy")
 
+    def test_long_review_giver_wraps_inside_column(self) -> None:
+        import io as _io
+        from unittest.mock import patch
+
+        from PIL import Image
+
+        from timerbot.infrastructure import certificate
+
+        reviews = [{
+            "alasan": "thanks pak",
+            "from": "kucingkuadalimaruparupabulungandragati",
+            "kind": "good",
+            "tanggal": "2021-03-28",
+        }]
+        with patch.object(certificate, "_node_env", return_value=None):
+            png = certificate.render_certificate(
+                "BMG", 3, 0, "TERPELAJAR", 2, "2 Januari 2027", None, None, reviews
+            )
+        image = Image.open(_io.BytesIO(png)).convert("RGB")
+        px = image.load()
+        for gx in (300, 520, 740, 960):
+            for y in range(715, 800):
+                for x in range(gx + 1, gx + 19):
+                    r, g, b = px[x, y]
+                    self.assertFalse(
+                        r < 120 and g < 120 and b < 120,
+                        f"review text leaked into gutter at {x},{y}",
+                    )
+
     def test_normalize_reviews_formats_date(self) -> None:
         from timerbot.infrastructure.certificate import _normalize_reviews
 

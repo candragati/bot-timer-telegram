@@ -107,6 +107,16 @@ function roundRectPath(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
+const graphemeSegmenter =
+  typeof Intl !== "undefined" && Intl.Segmenter
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
+function splitGraphemes(text) {
+  return graphemeSegmenter
+    ? Array.from(graphemeSegmenter.segment(text), (part) => part.segment)
+    : Array.from(text);
+}
+
 function drawOuterBorder(ctx, inset, radius, color, lineWidth) {
   const l = inset;
   const t = inset;
@@ -573,18 +583,45 @@ async function main() {
     const lines = [];
     let current = [];
     let currentW = 0;
-    for (const token of tokens) {
-      const width = measureRuns(richRuns(token.text), reviewSize, token.weight);
-      const gap = current.length ? spaceW : 0;
-      if (current.length && currentW + gap + width > colW) {
+    const flushLine = () => {
+      if (current.length) {
         lines.push({ tokens: current, width: currentW });
         current = [];
         currentW = 0;
       }
-      current.push({ ...token, width });
+    };
+    const pushToken = (text, weight, width) => {
+      const gap = current.length ? spaceW : 0;
+      if (current.length && currentW + gap + width > colW) flushLine();
+      current.push({ text, weight, width });
       currentW += (current.length > 1 ? spaceW : 0) + width;
+    };
+    for (const token of tokens) {
+      const width = measureRuns(richRuns(token.text), reviewSize, token.weight);
+      if (width <= colW) {
+        pushToken(token.text, token.weight, width);
+        continue;
+      }
+      // token wider than the column (long username / word): break it across lines
+      flushLine();
+      let chunk = "";
+      let chunkW = 0;
+      for (const part of splitGraphemes(token.text)) {
+        const partW = measureRuns(richRuns(part), reviewSize, token.weight);
+        if (chunk && chunkW + partW > colW) {
+          lines.push({
+            tokens: [{ text: chunk, weight: token.weight, width: chunkW }],
+            width: chunkW,
+          });
+          chunk = "";
+          chunkW = 0;
+        }
+        chunk += part;
+        chunkW += partW;
+      }
+      if (chunk) pushToken(chunk, token.weight, chunkW);
     }
-    if (current.length) lines.push({ tokens: current, width: currentW });
+    flushLine();
     if (lines.length > 3) {
       lines.length = 3;
       const last = lines[2];

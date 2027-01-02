@@ -104,6 +104,8 @@ const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => (
 const fmt = (n) => Number(n || 0).toLocaleString("en-US");
 const INVISIBLE_RE = /[\u3164\uffa0\u115f\u1160\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2064\u00ad\u180e\ufeff]/g;
 const cleanText = (s) => String(s == null ? "" : s).replace(INVISIBLE_RE, "").replace(/\s+/g, " ").trim();
+const graphemeSeg = typeof Intl !== "undefined" && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+const splitGraphemes = (text) => graphemeSeg ? Array.from(graphemeSeg.segment(text), (p) => p.segment) : Array.from(text);
 
 /* measure text with the same fonts the SVG uses */
 const measureCanvas = document.createElement("canvas");
@@ -213,14 +215,30 @@ function reviewLines(review, maxWidth) {
   const spaceW = measure(" ", weightReg, size);
   const lines = [];
   let cur = [], curW = 0;
+  const flushLine = () => { if (cur.length) { lines.push(cur); cur = []; curW = 0; } };
+  const pushToken = (text, weight, w) => {
+    const gap = cur.length ? spaceW : 0;
+    if (cur.length && curW + gap + w > maxWidth) flushLine();
+    cur.push({ text, weight, width: w });
+    curW += (cur.length > 1 ? spaceW : 0) + w;
+  };
   for (const tok of tokens) {
     const w = measure(tok.text, tok.weight, size);
-    const gap = cur.length ? spaceW : 0;
-    if (cur.length && curW + gap + w > maxWidth) { lines.push(cur); cur = []; curW = 0; }
-    cur.push({ ...tok, width: w });
-    curW += (cur.length > 1 ? spaceW : 0) + w;
+    if (w <= maxWidth) { pushToken(tok.text, tok.weight, w); continue; }
+    // token wider than the column (long username / word): break it across lines
+    flushLine();
+    let chunk = "", chunkW = 0;
+    for (const part of splitGraphemes(tok.text)) {
+      const partW = measure(part, tok.weight, size);
+      if (chunk && chunkW + partW > maxWidth) {
+        lines.push([{ text: chunk, weight: tok.weight, width: chunkW }]);
+        chunk = ""; chunkW = 0;
+      }
+      chunk += part; chunkW += partW;
+    }
+    if (chunk) pushToken(chunk, tok.weight, chunkW);
   }
-  if (cur.length) lines.push(cur);
+  flushLine();
   if (lines.length > 3) {
     lines.length = 3;
     const last = lines[2];

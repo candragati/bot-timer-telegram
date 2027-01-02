@@ -937,17 +937,42 @@ def _render_pillow(
         lines: list[list[tuple[str, int, float]]] = []
         current: list[tuple[str, int, float]] = []
         current_w = 0.0
-        for text, weight in tokens:
-            tw = token_width(text, weight)
-            gap = space_w if current else 0.0
-            if current and current_w + gap + tw > col_w:
+
+        def flush_line() -> None:
+            nonlocal current, current_w
+            if current:
                 lines.append(current)
                 current = []
                 current_w = 0.0
+
+        def push_token(text: str, weight: int, tw: float) -> None:
+            nonlocal current_w
+            gap = space_w if current else 0.0
+            if current and current_w + gap + tw > col_w:
+                flush_line()
             current.append((text, weight, tw))
             current_w += (space_w if len(current) > 1 else 0.0) + tw
-        if current:
-            lines.append(current)
+
+        for text, weight in tokens:
+            tw = token_width(text, weight)
+            if tw <= col_w:
+                push_token(text, weight, tw)
+                continue
+            # token wider than the column (long username / word): break it across lines
+            flush_line()
+            chunk = ""
+            chunk_w = 0.0
+            for ch in text:
+                ch_w = token_width(ch, weight)
+                if chunk and chunk_w + ch_w > col_w:
+                    lines.append([(chunk, weight, chunk_w)])
+                    chunk = ""
+                    chunk_w = 0.0
+                chunk += ch
+                chunk_w += ch_w
+            if chunk:
+                push_token(chunk, weight, chunk_w)
+        flush_line()
         if len(lines) > 3:
             lines = lines[:3]
             last = lines[2]
