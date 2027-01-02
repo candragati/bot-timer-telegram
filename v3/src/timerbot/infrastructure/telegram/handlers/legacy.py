@@ -303,11 +303,52 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     await asyncio.to_thread(handle.close)
         except Exception:
             logger.exception("tiktok slideshow failed")
-    if len((message.text or "").split()) < 2:
+    if (message.text or "").lstrip().startswith("/cm") and len((message.text or "").split()) < 2:
         try:
             await message.delete()
         except Exception:
             pass
+
+
+async def autodl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Auto-download links dropped in whitelisted chats (no /cm or /cyt needed).
+
+    Only chats in the ``allowed_chats`` whitelist get this privilege. Messages
+    that start with ``/`` are left to the normal command handlers, and bot
+    accounts are ignored.
+    """
+    runtime = get_runtime(context)
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if message is None or chat is None or user is None:
+        return
+    if getattr(user, "is_bot", False):
+        return
+    text = message.text or message.caption or ""
+    if text.lstrip().startswith("/"):
+        return
+    try:
+        allowed = await runtime.bot_config.get_allowed_chats()
+    except Exception:
+        logger.exception("autodl: could not read allowed_chats")
+        return
+    if chat.id not in allowed:
+        return
+    url = next(
+        (
+            item for item in _all_urls(message)
+            if _is_youtube(item) or detect_social_endpoint(urlparse(item).hostname)
+        ),
+        None,
+    )
+    if not url:
+        return
+    logger.info("autodl chat=%s user=%s url=%s", chat.id, user.id, url)
+    if _is_youtube(url):
+        await cyt(update, context)
+    else:
+        await cm(update, context)
 
 
 def _all_urls(message) -> list[str]:

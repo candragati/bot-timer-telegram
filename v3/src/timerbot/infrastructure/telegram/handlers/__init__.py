@@ -147,3 +147,8 @@ def register_handlers(application: Application, settings: Settings) -> None:
         application.add_handler(
             CallbackQueryHandler(legacy.yt_callback, pattern=r"^yt\|")
         )
+        # Whitelisted chats: plain links are downloaded automatically (no /cm, /cyt).
+        application.add_handler(
+            MessageHandler((filters.TEXT | filters.CAPTION) & ~filters.COMMAND, legacy.autodl),
+            group=6,
+        )

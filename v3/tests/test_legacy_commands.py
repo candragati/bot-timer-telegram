@@ -826,6 +826,41 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
         await legacy.cyt(update, context)
         self.assertEqual(update.effective_message.replies, [])
 
+    async def test_autodl_downloads_social_link_in_whitelisted_chat(self) -> None:
+        client = FakeLegacyClient(
+            get=FakeResponse({
+                "success": True,
+                "caption": "cap",
+                "media": [{"url": "https://cdn.test/1.jpg"}],
+            })
+        )
+        self.h.runtime.integrations.legacy = SimpleNamespace(client=client)
+        self.h.runtime.settings = replace(
+            self.h.runtime.settings, api_socmed_base="http://api.test"
+        )
+        self.h.chat = FakeChat(-1001162202776)  # whitelisted, non-sudo user 42
+        update, context = self.h.invoke("lihat ini https://www.instagram.com/p/abc/")
+        await legacy.autodl(update, context)
+        self.assertTrue(client.calls)
+        self.assertTrue(any(name == "send_media_group" for name, _a, _k in self.h.bot.calls))
+        # the user's own message is not a /cm command and must stay
+        self.assertFalse(update.effective_message.deleted)
+
+    async def test_autodl_ignored_outside_whitelist(self) -> None:
+        client = FakeLegacyClient(get=FakeResponse({"success": True, "media": []}))
+        self.h.runtime.integrations.legacy = SimpleNamespace(client=client)
+        self.h.chat = FakeChat(-100999)
+        update, context = self.h.invoke("https://www.instagram.com/p/abc/")
+        await legacy.autodl(update, context)
+        self.assertEqual(client.calls, [])
+        self.assertEqual(update.effective_message.replies, [])
+
+    async def test_autodl_ignores_commands(self) -> None:
+        self.h.chat = FakeChat(-1001162202776)
+        update, context = self.h.invoke("/cm https://www.instagram.com/p/abc/")
+        await legacy.autodl(update, context)
+        self.assertEqual(update.effective_message.replies, [])
+
     async def test_allow_chat_lists_defaults(self) -> None:
         self.h.user = FakeUser(self.h.sudo_id, "owner")
         update, context = self.invoke("/allow_chat", [])
