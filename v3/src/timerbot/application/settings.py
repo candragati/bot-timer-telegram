@@ -11,6 +11,9 @@ VALID_VALUES: dict[str, tuple[str, ...]] = {
     "asl": ("ON", "OFF", "UMUR"),
     "spam": ("ON", "OFF"),
     "nsfw": ("ON", "OFF"),
+    "sosmed": ("ON", "OFF"),
+    "youtube": ("ON", "OFF"),
+    "reddit": ("ON", "OFF"),
 }
 
 
@@ -25,6 +28,10 @@ class SettingsService:
 
     async def is_on(self, chat_id: int, field: str) -> bool:
         return await self._settings.get_flag(chat_id, field) == "ON"
+
+    async def feature_enabled(self, chat_id: int, field: str) -> bool:
+        """Per-chat source switch: ON by default (unset or ON), only OFF disables."""
+        return (await self._settings.get_flag(chat_id, field)) != "OFF"
 
     async def english_day(self, chat_id: int) -> str | None:
         return await self._settings.get_english_day(chat_id)

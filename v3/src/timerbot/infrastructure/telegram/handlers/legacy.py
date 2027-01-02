@@ -66,12 +66,13 @@ async def _delete_source_message(message) -> None:
         pass
 
 
-async def _legacy_command_allowed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    """``/cm`` and ``/cyt`` gate.
+async def _legacy_command_allowed(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                                   feature: str = "sosmed") -> bool:
+    """``/cm``, ``/cyt`` and autodl gate.
 
-    Sudo users may use them anywhere (DM or any group). Other users are only
-    allowed inside the chats whitelisted with ``/allow_chat``; everyone else is
-    ignored silently.
+    Sudo users may use them anywhere (DM or any group). Other users only in
+    groups where the per-chat ``feature`` switch (sosmed/youtube/reddit) is not
+    OFF (default ON); everyone else is ignored silently.
     """
     runtime = get_runtime(context)
     message = update.effective_message
@@ -81,12 +82,13 @@ async def _legacy_command_allowed(update: Update, context: ContextTypes.DEFAULT_
         return False
     if user.id in runtime.settings.sudo_ids:
         return True
-    try:
-        allowed = await runtime.bot_config.get_allowed_chats()
-    except Exception:
-        logger.exception("could not read allowed_chats")
+    if chat.type not in ("group", "supergroup"):
         return False
-    return chat.id in allowed
+    try:
+        return await runtime.services.settings.feature_enabled(chat.id, feature)
+    except Exception:
+        logger.exception("could not read %s setting", feature)
+        return False
 
 
 async def _send_media_chunks(bot, chat_id: int, medias: list, reply_to: int | None) -> None:
@@ -223,8 +225,6 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
     chat = update.effective_chat
     if message is None or chat is None:
         return
-    if not await _legacy_command_allowed(update, context):
-        return
     # Detect the URL first, then delete the source message and talk to the chat
     # directly (replying to a deleted message fails on Telegram).
     url = _first_url(message)
@@ -234,6 +234,11 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
         reply_target = message.reply_to_message.message_id
         if not url:
             url = _first_url(message.reply_to_message)
+    feature = "sosmed"
+    if url and detect_social_endpoint(urlparse(url).hostname) == "api/reddit":
+        feature = "reddit"
+    if not await _legacy_command_allowed(update, context, feature):
+        return
     if delete_source:
         await _delete_source_message(message)
         if reply_target == message.message_id:
@@ -331,10 +336,9 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
 async def autodl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Auto-download links dropped in chat (no /cm or /cyt needed).
 
-    Same gate as the commands: sudo users anywhere (DM or any group) and
-    non-sudo users only inside the ``allowed_chats`` whitelist. Messages that
-    start with ``/`` are left to the normal command handlers, and bot accounts
-    are ignored.
+    Same gate as the commands: sudo users anywhere, non-sudo users in groups
+    whose ``sosmed`` setting is not OFF (default ON). Messages that start with
+    ``/`` are left to the normal command handlers, and bot accounts are ignored.
     """
     runtime = get_runtime(context)
     message = update.effective_message
@@ -347,8 +351,6 @@ async def autodl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = message.text or message.caption or ""
     if text.lstrip().startswith("/"):
         return
-    if not await _legacy_command_allowed(update, context):
-        return
     url = next(
         (
             item for item in _all_urls(message)
@@ -357,6 +359,14 @@ async def autodl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         None,
     )
     if not url:
+        return
+    if _is_youtube(url):
+        feature = "youtube"
+    elif detect_social_endpoint(urlparse(url).hostname) == "api/reddit":
+        feature = "reddit"
+    else:
+        feature = "sosmed"
+    if not await _legacy_command_allowed(update, context, feature):
         return
     # Bare "[url]" messages are removed; "args [url]" / "[url] args" stay.
     rest = text.replace(url, "", 1).strip()
@@ -857,7 +867,7 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
     message = update.effective_message
     if message is None:
         return
-    if not await _legacy_command_allowed(update, context):
+    if not await _legacy_command_allowed(update, context, "youtube"):
         return
     args = list(context.args or [])
     audio_format = _cyt_audio_format(args)

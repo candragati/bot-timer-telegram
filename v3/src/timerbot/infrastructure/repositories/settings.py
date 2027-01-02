@@ -6,7 +6,7 @@ from typing import Any
 from .base import BaseRepository, id_text
 
 #: Columns that may be updated through :meth:`SettingRepository.upsert_field`.
-SETTING_FIELDS = frozenset({"english_day", "asl", "spam", "nsfw"})
+SETTING_FIELDS = frozenset({"english_day", "asl", "spam", "nsfw", "sosmed", "youtube", "reddit"})
 
 
 class SettingRepository(BaseRepository):
@@ -14,12 +14,12 @@ class SettingRepository(BaseRepository):
 
     async def get(self, chat_id: int) -> dict[str, Any] | None:
         row = await self._db.fetch_one(
-            "SELECT english_day, asl, spam, nsfw FROM setting WHERE CAST(chat_id AS TEXT) = ?",
+            "SELECT english_day, asl, spam, nsfw, sosmed, youtube, reddit FROM setting WHERE CAST(chat_id AS TEXT) = ?",
             (id_text(chat_id),),
         )
         if row is None:
             return None
-        return {"english_day": row[0], "asl": row[1], "spam": row[2], "nsfw": row[3]}
+        return {"english_day": row[0], "asl": row[1], "spam": row[2], "nsfw": row[3], "sosmed": row[4], "youtube": row[5], "reddit": row[6]}
 
     async def get_english_day(self, chat_id: int) -> str | None:
         settings = await self.get(chat_id)

@@ -443,56 +443,6 @@ async def _purge_logs(update: Update, context: ContextTypes.DEFAULT_TYPE, settin
         await message.reply_text(markdown)
 
 
-# ----------------------------------------------------------------- /allow_chat
-@sudo_only("⚠️ You don't have permission to use this command.", parse_mode="Markdown")
-async def allow_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """``/allow_chat [chatid,chatid...]`` — whitelist chats for /cm and /cyt.
-
-    No args: list the whitelist. With args (comma or space separated): each id
-    is toggled — added when absent, removed when present — and stored in
-    ``bot_config`` (key ``allowed_chats``).
-    """
-    message = update.effective_message
-    if message is None:
-        return
-    runtime = get_runtime(context)
-    repo = runtime.bot_config
-    chats = await repo.get_allowed_chats()
-    args = list(context.args or [])
-    if not args:
-        listing = "\n".join(f"• {chat_id}" for chat_id in chats) if chats else "(kosong)"
-        await message.reply_text(f"Allowed chats untuk /cm & /cyt (non-sudo; sudo bebas):\n{listing}")
-        return
-    added: list[int] = []
-    removed: list[int] = []
-    invalid: list[str] = []
-    for raw in ",".join(args).split(","):
-        token = raw.strip()
-        if not token:
-            continue
-        try:
-            chat_id = int(token)
-        except ValueError:
-            invalid.append(token)
-            continue
-        if chat_id in chats:
-            chats.remove(chat_id)
-            removed.append(chat_id)
-        else:
-            chats.append(chat_id)
-            added.append(chat_id)
-    if added or removed:
-        await repo.set_allowed_chats(chats)
-    lines = []
-    if added:
-        lines.append("➕ ditambahkan: " + ", ".join(str(c) for c in added))
-    if removed:
-        lines.append("➖ dihapus: " + ", ".join(str(c) for c in removed))
-    if invalid:
-        lines.append("⚠️ tidak valid: " + ", ".join(invalid))
-    lines.append("Allowed sekarang: " + (", ".join(str(c) for c in chats) if chats else "(kosong)"))
-    await message.reply_text("\n".join(lines))
-
 
 # --------------------------------------------------------------------- /bash
 @sudo_only("⚠️ You don't have permission to use this command.", parse_mode="Markdown")

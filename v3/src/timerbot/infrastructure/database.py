@@ -214,6 +214,9 @@ INDEX_STATEMENTS: tuple[str, ...] = (
 #: Each entry is ``(table, column, column_definition)``.
 COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("daftar_timer", "repeat_seconds", "INTEGER DEFAULT 0"),
+    ("setting", "sosmed", "TEXT"),
+    ("setting", "youtube", "TEXT"),
+    ("setting", "reddit", "TEXT"),
 )
 
 

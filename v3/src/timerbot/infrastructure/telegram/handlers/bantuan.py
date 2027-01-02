@@ -81,9 +81,11 @@ Prompt ASL 10 menit (dengan ban timer) jalan otomatis saat member baru join bila
 | Perintah | Fungsi |
 |:---|:---|
 | `/setting asl ON/OFF/UMUR` | Aktifkan verifikasi ASL (`UMUR` = tidak pakai batas umur ketat) |
+| `/setting sosmed ON/OFF` (juga `youtube`, `reddit`) | Auto-download sumber itu di grup ini + `/cm` `/cyt` untuk non-sudo (default ON) |
+| `/setting` | Menu tombol interaktif (sosmed, asl, spam, nsfw, english day) |
 | `/setting spam ON/OFF` | Filter spam otomatis |
 | `/setting nsfw ON/OFF` | Filter NSFW (butuh `nudenet`) |
-| `/setting en (Sen..Sun)` | English day; `/setting en off` untuk mematikan |
+| `/setting en (Mon..Sun)` | English day; `/setting en off` untuk mematikan |
 | `/spam` | Reply pesan → cek & ban kalau spam |
 
 **ℹ️ Info**
@@ -104,7 +106,6 @@ Prompt ASL 10 menit (dengan ban timer) jalan otomatis saat member baru join bila
 
 | Perintah | Fungsi |
 |:---|:---|
-| `/allow_chat [chatid,chatid...]` | Whitelist chat: `/cm` & `/cyt` untuk non-sudo + auto-download link sosmed/YouTube tanpa command (toggle; tanpa argumen = daftar) |
 | `/log` · `/log -cut N` · `/log -trun [file]` | Kirim log / potong log / kosongkan file log |
 | `/log -show` · `/log -purge` | Daftar file log + ukuran (rich) / hapus semua file log |
 | `/eval <python>` | Evaluasi Python di proses bot |

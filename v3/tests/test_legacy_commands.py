@@ -793,7 +793,8 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
     def invoke(self, text="", args=None, **kw):
         return self.h.invoke(text, args, **kw)
 
-    async def test_cm_silent_for_non_sudo(self) -> None:
+    async def test_cm_silent_for_non_sudo_when_sosmed_off(self) -> None:
+        await self.h.runtime.services.settings.set_flag(-100, "supergroup", "sosmed", "OFF")
         update, context = self.invoke(
             "/cm https://www.instagram.com/p/abc/", ["https://www.instagram.com/p/abc/"]
         )
@@ -821,7 +822,14 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
         await legacy.cm(update, context)
         self.assertIn("/cm <link sosmed>", update.effective_message.replies[0])
 
-    async def test_cyt_silent_for_non_sudo(self) -> None:
+    async def test_cyt_silent_for_non_sudo_when_youtube_off(self) -> None:
+        await self.h.runtime.services.settings.set_flag(-100, "supergroup", "youtube", "OFF")
+        update, context = self.invoke("/cyt https://youtu.be/x", ["https://youtu.be/x"])
+        await legacy.cyt(update, context)
+        self.assertEqual(update.effective_message.replies, [])
+
+    async def test_cyt_silent_in_dm_for_non_sudo(self) -> None:
+        self.h.chat = FakeChat(42, chat_type="private")
         update, context = self.invoke("/cyt https://youtu.be/x", ["https://youtu.be/x"])
         await legacy.cyt(update, context)
         self.assertEqual(update.effective_message.replies, [])
@@ -936,10 +944,11 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
             await legacy.cyt(update, context)
         self.assertTrue(update.effective_message.deleted)
 
-    async def test_autodl_ignored_outside_whitelist(self) -> None:
+    async def test_autodl_ignored_when_sosmed_off(self) -> None:
         client = FakeLegacyClient(get=FakeResponse({"success": True, "media": []}))
         self.h.runtime.integrations.legacy = SimpleNamespace(client=client)
         self.h.chat = FakeChat(-100999)
+        await self.h.runtime.services.settings.set_flag(-100999, "supergroup", "sosmed", "OFF")
         update, context = self.h.invoke("https://www.instagram.com/p/abc/")
         await legacy.autodl(update, context)
         self.assertEqual(client.calls, [])
@@ -951,27 +960,113 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
         await legacy.autodl(update, context)
         self.assertEqual(update.effective_message.replies, [])
 
-    async def test_allow_chat_lists_defaults(self) -> None:
-        self.h.user = FakeUser(self.h.sudo_id, "owner")
-        update, context = self.invoke("/allow_chat", [])
-        await admin.allow_chat(update, context)
-        text = update.effective_message.replies[0]
-        self.assertIn("-1001162202776", text)
-        self.assertIn("-1001149709623", text)
+    async def test_setting_sosmed_off_blocks_cm(self) -> None:
+        self.h.chat = FakeChat(-100777)
+        await self.h.runtime.services.settings.set_flag(-100777, "supergroup", "sosmed", "OFF")
+        update, context = self.invoke(
+            "/cm https://www.instagram.com/p/abc/", ["https://www.instagram.com/p/abc/"]
+        )
+        await legacy.cm(update, context)
+        self.assertEqual(update.effective_message.replies, [])
 
-    async def test_allow_chat_toggles_and_persists(self) -> None:
-        self.h.user = FakeUser(self.h.sudo_id, "owner")
-        update, context = self.invoke("/allow_chat -100555", ["-100555"])
-        await admin.allow_chat(update, context)
-        self.assertIn(-100555, await self.h.runtime.bot_config.get_allowed_chats())
-        update, context = self.invoke("/allow_chat -100555", ["-100555"])
-        await admin.allow_chat(update, context)
-        self.assertNotIn(-100555, await self.h.runtime.bot_config.get_allowed_chats())
+    async def test_setting_reddit_off_blocks_reddit_cm(self) -> None:
+        self.h.chat = FakeChat(-100777)
+        await self.h.runtime.services.settings.set_flag(-100777, "supergroup", "reddit", "OFF")
+        update, context = self.invoke(
+            "/cm https://www.reddit.com/r/x/comments/abc/",
+            ["https://www.reddit.com/r/x/comments/abc/"],
+        )
+        await legacy.cm(update, context)
+        self.assertEqual(update.effective_message.replies, [])
 
-    async def test_allow_chat_requires_sudo(self) -> None:
-        update, context = self.invoke("/allow_chat", [])
-        await admin.allow_chat(update, context)
-        self.assertIn("permission", update.effective_message.replies[0])
+    async def test_setting_reddit_off_keeps_instagram(self) -> None:
+        client = FakeLegacyClient(
+            get=FakeResponse({"success": True, "caption": "c", "media": [{"url": "https://cdn.test/1.jpg"}]})
+        )
+        self.h.runtime.integrations.legacy = SimpleNamespace(client=client)
+        self.h.runtime.settings = replace(
+            self.h.runtime.settings, api_socmed_base="http://api.test"
+        )
+        self.h.chat = FakeChat(-100777)
+        await self.h.runtime.services.settings.set_flag(-100777, "supergroup", "reddit", "OFF")
+        update, context = self.h.invoke("https://www.instagram.com/p/abc/")
+        await legacy.autodl(update, context)
+        self.assertTrue(client.calls)
+
+    async def test_sudo_bypasses_sosmed_off(self) -> None:
+        self.h.user = FakeUser(self.h.sudo_id, "owner")
+        self.h.chat = FakeChat(-100777)
+        await self.h.runtime.services.settings.set_flag(-100777, "supergroup", "sosmed", "OFF")
+        update, context = self.invoke("/cm", [])
+        await legacy.cm(update, context)
+        self.assertTrue(update.effective_message.replies)
+
+
+class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.h = await BotHarness().start()
+        self.h.user = FakeUser(self.h.sudo_id, "owner")
+        self.h.chat = FakeChat(-100555)
+
+    async def asyncTearDown(self) -> None:
+        await self.h.stop()
+
+    async def test_setting_menu_has_inline_buttons(self) -> None:
+        from timerbot.infrastructure.telegram.handlers import setting as setting_handler
+
+        update, context = self.h.invoke("/setting", [])
+        await setting_handler.setting(update, context)
+        message = update.effective_message
+        self.assertIn("sosmed", message.replies[0])
+        markup = message.reply_kwargs[0]["reply_markup"]
+        datas = [btn.callback_data for row in markup.inline_keyboard for btn in row]
+        self.assertIn("set:sosmed:OFF", datas)
+        self.assertIn("set:youtube:OFF", datas)
+        self.assertIn("set:reddit:OFF", datas)
+        self.assertTrue(any(d.startswith("set:en:") for d in datas))
+
+    async def test_setting_sosmed_text_command(self) -> None:
+        from timerbot.infrastructure.telegram.handlers import setting as setting_handler
+
+        update, context = self.h.invoke("/setting sosmed off", ["sosmed", "off"])
+        await setting_handler.setting(update, context)
+        self.assertIn("non aktif", update.effective_message.replies[0])
+        self.assertFalse(await self.h.runtime.services.settings.feature_enabled(-100555, "sosmed"))
+        update, context = self.h.invoke("/setting sosmed on", ["sosmed", "on"])
+        await setting_handler.setting(update, context)
+        self.assertTrue(await self.h.runtime.services.settings.feature_enabled(-100555, "sosmed"))
+
+    async def test_setting_callback_toggles_and_edits_message(self) -> None:
+        from types import SimpleNamespace
+
+        from timerbot.infrastructure.telegram.handlers import setting as setting_handler
+
+        class FakeQuery:
+            def __init__(self, chat, user) -> None:
+                self.data = "set:youtube:OFF"
+                self.message = FakeMessage("menu", chat, user)
+                self.answers: list[tuple] = []
+                self.edits: list[str] = []
+
+            async def answer(self, text=None, show_alert=False):
+                self.answers.append((text, show_alert))
+
+            async def edit_message_text(self, text, reply_markup=None, parse_mode=None):
+                self.edits.append(text)
+
+        chat = FakeChat(-100555)
+        user = FakeUser(self.h.sudo_id, "owner")
+        query = FakeQuery(chat, user)
+        update = SimpleNamespace(
+            callback_query=query, effective_chat=chat, effective_user=user,
+            effective_message=query.message,
+        )
+        _, context = self.h.invoke("/setting")
+        await setting_handler.setting_callback(update, context)
+        self.assertFalse(await self.h.runtime.services.settings.feature_enabled(-100555, "youtube"))
+        self.assertTrue(any("tersimpan" in str(a[0]) for a in query.answers))
+        self.assertTrue(query.edits)
+        self.assertIn("youtube: OFF", query.edits[0])
 
 
 class PingCommandTests(unittest.IsolatedAsyncioTestCase):

@@ -48,7 +48,6 @@ def register_handlers(application: Application, settings: Settings) -> None:
         ("bash", admin.handle_bash),
         ("restart_pull", admin.restart_pull),
         ("restart", admin.restart),
-        ("allow_chat", admin.allow_chat),
         ("start", timer.start),
         ("afk", afk.set_afk),
         ("setbio", me.set_bio),
@@ -99,6 +98,9 @@ def register_handlers(application: Application, settings: Settings) -> None:
     for command, callback in commands:
         application.add_handler(CommandHandler(command, callback))
     application.add_handler(CallbackQueryHandler(example.button_callback, pattern=r"^ex:"))
+    application.add_handler(
+        CallbackQueryHandler(setting.setting_callback, pattern=r"^set:")
+    )
 
     # --- Message handlers with the legacy group numbers ------------------
     application.add_handler(
