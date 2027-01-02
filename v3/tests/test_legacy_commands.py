@@ -921,6 +921,9 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
         )
         await legacy.cm(update, context)
         self.assertTrue(update.effective_message.deleted)
+        first_kwargs = update.effective_message.reply_kwargs[0]
+        self.assertFalse(first_kwargs.get("do_quote", True))
+        self.assertIsNone(first_kwargs.get("reply_to_message_id"))
 
     async def test_cyt_command_always_deletes_message(self) -> None:
         async def fake_ytdlp(update, context, url, **kwargs):

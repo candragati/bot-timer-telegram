@@ -225,8 +225,8 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
         return
     if not await _legacy_command_allowed(update, context):
         return
-    if delete_source:
-        await _delete_source_message(message)
+    # Detect the URL first, then delete the source message and talk to the chat
+    # directly (replying to a deleted message fails on Telegram).
     url = _first_url(message)
     reply_target = message.message_id
     if message.reply_to_message is not None:
@@ -234,23 +234,34 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
         reply_target = message.reply_to_message.message_id
         if not url:
             url = _first_url(message.reply_to_message)
+    if delete_source:
+        await _delete_source_message(message)
+        if reply_target == message.message_id:
+            reply_target = None
+
+    async def _reply(text: str, **kwargs):
+        if delete_source:
+            # source message is gone: send to the chat without quoting it
+            return await message.reply_text(text, do_quote=False, **kwargs)
+        return await message.reply_text(text, **kwargs)
+
     if not url:
-        await message.reply_text("pakai: /cm <link sosmed> (Instagram/TikTok/Facebook/Twitter/Reddit)")
+        await _reply("pakai: /cm <link sosmed> (Instagram/TikTok/Facebook/Twitter/Reddit)")
         return
     parsed = urlparse(url)
     sosmed = detect_social_endpoint(parsed.hostname)
     if sosmed is None:
-        await message.reply_text("link sosmed tidak dikenali (Instagram/TikTok/Facebook/Twitter/Reddit)")
+        await _reply("link sosmed tidak dikenali (Instagram/TikTok/Facebook/Twitter/Reddit)")
         return
     base = settings.api_socmed_base
     if not base:
         logger.error("API_SOCMED environment variable not set")
-        await message.reply_text(
+        await _reply(
             "api socmed tidak terdeteksi, ketik `export API_SOCMED=url`, di terminal anda untuk export api nya",
             parse_mode="Markdown",
         )
         return
-    status_msg = await message.reply_text("⏳ processing...", reply_to_message_id=reply_target)
+    status_msg = await _reply("⏳ processing...", reply_to_message_id=reply_target)
 
     link = f"{base.rstrip('/')}/{sosmed}?url={quote(url, safe='')}"
     headers = {}
@@ -472,7 +483,7 @@ async def _fetch_cookies_bytes(context, message, args) -> tuple[bytes | None, st
     )
 
 
-async def _store_cookies(update, context, args) -> bool:
+async def _store_cookies(update, context, args, *, deleted: bool = False) -> bool:
     """Handle ``/cyt --cookies``: parse the upload, save it, replace the old one.
 
     Returns ``True`` when cookies were stored, ``False`` when the command was
@@ -487,7 +498,7 @@ async def _store_cookies(update, context, args) -> bool:
         return False
     from timerbot.infrastructure.telegram.rich import send_rich
 
-    status = await message.reply_text("⏳ Memproses cookies...")
+    status = await message.reply_text("⏳ Memproses cookies...", do_quote=not deleted)
     data, name_or_error = await _fetch_cookies_bytes(context, message, args)
     if data is None:
         await _edit_status_text(context, status, f"❌ Cookies gagal: {name_or_error}")
@@ -852,23 +863,32 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
         return
     if not await _legacy_command_allowed(update, context):
         return
-    if delete_source:
-        await _delete_source_message(message)
     args = list(context.args or [])
-    if "--cookies" in args:
-        stored = await _store_cookies(update, context, args)
-        if not stored:
-            return
-        # fall through: a YouTube link in the same command downloads right away
-        if not any(_is_youtube(url) for url in _all_urls(message)):
-            return
     audio_format = _cyt_audio_format(args)
     max_height = _cyt_video_height(args)
     url = _first_url(message)
     if not url:
         url = next((item for item in _all_urls(message) if _is_youtube(item)), None)
+    # Delete the triggering message first, then talk to the chat directly
+    # (replying to a deleted message fails on Telegram).
+    if delete_source:
+        await _delete_source_message(message)
+
+    async def _reply(text: str, **kwargs):
+        if delete_source:
+            # source message is gone: send to the chat without quoting it
+            return await message.reply_text(text, do_quote=False, **kwargs)
+        return await message.reply_text(text, **kwargs)
+
+    if "--cookies" in args:
+        stored = await _store_cookies(update, context, args, deleted=delete_source)
+        if not stored:
+            return
+        # fall through: a YouTube link in the same command downloads right away
+        if not any(_is_youtube(item) for item in _all_urls(message)):
+            return
     if not url:
-        await message.reply_text(
+        await _reply(
             "**Pakai:**\n"
             "`/cyt <url youtube>` — unduh video\n"
             "`/cyt <url> --video 1080` — pilih resolusi (144-1080)\n"
@@ -879,18 +899,19 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
         )
         return
     if not _is_youtube(url):
-        await message.reply_text("link bukan YouTube — pakai `/cyt <url youtube>`", parse_mode="Markdown")
+        await _reply("link bukan YouTube — pakai `/cyt <url youtube>`", parse_mode="Markdown")
         return
     user_id = _user_id(update)
     lock_key = ("cmd", message.chat.id, user_id, url)
     lock = _yt_lock(lock_key)
     if lock.locked():
-        await message.reply_text("⏳ Masih mengunduh video ini, tunggu selesai...")
+        await _reply("⏳ Masih mengunduh video ini, tunggu selesai...")
         return
     try:
         async with lock:
             await _cyt_dispatch(
-                update, context, runtime, message, url, user_id, audio_format, max_height
+                update, context, runtime, message, url, user_id, audio_format, max_height,
+                source_deleted=delete_source,
             )
     finally:
         _drop_yt_lock(lock_key)
@@ -951,11 +972,13 @@ def _cyt_video_height(args: list[str]) -> int | None:
 
 
 async def _cyt_dispatch(update, context, runtime, message, url: str, user_id: int | None,
-                        audio_format: str | None = None, max_height: int | None = None) -> None:
+                        audio_format: str | None = None, max_height: int | None = None,
+                        source_deleted: bool = False) -> None:
     """Run the qiospay attempt then fall back to yt-dlp for one /cyt call."""
     logger.info("/cyt start url=%s chat=%s user=%s", url, message.chat.id, user_id)
     settings = runtime.settings
     api_key = settings.youtube_api_key
+    reply_to = None if source_deleted else message.message_id
     if api_key:
         api_url = f"https://qiospay.site/download/ytdl?apikey={api_key}&url={url}"
         try:
@@ -966,15 +989,18 @@ async def _cyt_dispatch(update, context, runtime, message, url: str, user_id: in
                     await context.bot.send_video(
                         chat_id=message.chat.id, video=result["video"],
                         caption=result.get("title"),
-                        reply_to_message_id=message.message_id,
+                        reply_to_message_id=reply_to,
                     )
                 else:
-                    await message.reply_text(f"{result}")
+                    await message.reply_text(f"{result}", do_quote=not source_deleted)
                 return
         except Exception:
             # qiospay.site is NXDOMAIN since 2025: fall through to yt-dlp.
             logger.info("qiospay ytdl unavailable, falling back to yt-dlp")
-    await _ytdlp_download(update, context, url, audio_format=audio_format, max_height=max_height)
+    await _ytdlp_download(
+        update, context, url, audio_format=audio_format, max_height=max_height,
+        source_deleted=source_deleted,
+    )
 
 
 def _user_id(update: Update) -> int | None:
@@ -983,7 +1009,8 @@ def _user_id(update: Update) -> int | None:
 
 
 async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, url: str,
-                          audio_format: str | None = None, max_height: int | None = None) -> None:
+                          audio_format: str | None = None, max_height: int | None = None,
+                          source_deleted: bool = False) -> None:
     """Download a YouTube video (or audio with ``--audio``) and send the card."""
     from timerbot.infrastructure.integrations import youtube
 
@@ -992,7 +1019,9 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
     if message is None:
         return
     label = audio_format.upper() if audio_format else (f"{max_height}p" if max_height else "video")
-    status = await message.reply_text(f"⏳ Mengunduh {label.lower()}...")
+    status = await message.reply_text(
+        f"⏳ Mengunduh {label.lower()}...", do_quote=not source_deleted
+    )
     from timerbot.infrastructure.integrations import youtube_cookies
 
     if not await _ensure_runtime(context, status):
@@ -1117,7 +1146,7 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
             context, message, download.path, caption, markup, thumbnail,
             duration=download.duration, audio=bool(audio_format),
             title=download.title, performer=download.channel,
-            tracker=live, label=label,
+            tracker=live, label=label, reply=not source_deleted,
         )
         logger.info(
             "/cyt ok url=%s id=%s size=%s thumb=%s upload=%.1fs",
@@ -1189,6 +1218,7 @@ async def _send_youtube_media(
     performer: str = "",
     tracker: "_LiveStatus | None" = None,
     label: str = "",
+    reply: bool = True,
 ) -> None:
     """Upload the downloaded file with the card (video or audio variant).
 
@@ -1215,8 +1245,9 @@ async def _send_youtube_media(
             "chat_id": message.chat.id,
             "caption": caption,
             "parse_mode": "Markdown",
-            "reply_to_message_id": message.message_id,
         }
+        if reply:
+            kwargs["reply_to_message_id"] = message.message_id
         if duration:
             kwargs["duration"] = int(duration)
         if markup:
