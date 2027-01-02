@@ -193,12 +193,19 @@ def _node_env() -> dict[str, str] | None:
         return None
     v3 = _scripts_dir()
     node_modules = v3 / "node_modules"
-    env = dict(os.environ)
-    node_bin = str(Path(node).parent)
-    env["PATH"] = f"{node_bin}{os.pathsep}{env.get('PATH', '')}"
+    # Minimal env: pm2 injects NODE_* / PM2_* variables that have been seen to
+    # trip libuv's epoll assertion in the spawned node (uv__io_poll EEXIST).
+    env: dict[str, str] = {}
+    for key in ("HOME", "LANG", "LC_ALL", "TMPDIR", "USER"):
+        value = os.environ.get(key)
+        if value:
+            env[key] = value
+    path = os.environ.get("PATH", "")
+    env["PATH"] = f"{Path(node).parent}{os.pathsep}{path}" if path else str(Path(node).parent)
     if node_modules.is_dir():
-        existing = env.get("NODE_PATH")
-        env["NODE_PATH"] = f"{node_modules}{os.pathsep}{existing}" if existing else str(node_modules)
+        env["NODE_PATH"] = str(node_modules)
+    elif os.environ.get("NODE_PATH"):
+        env["NODE_PATH"] = os.environ["NODE_PATH"]
     return env
 
 
@@ -235,24 +242,45 @@ def _render_node(
                 "fonts": fonts,
             }
         )
-        try:
-            proc = subprocess.run(
-                [_find_node() or "node", str(script)],
-                input=json.dumps(request),
-                capture_output=True,
-                text=True,
-                timeout=90,
-                env=env,
-            )
-        except Exception as exc:
-            logger.warning("certificate node render failed: %s", exc)
-            return None
-        if proc.returncode != 0 or not out_path.exists():
+        node = _find_node() or "node"
+        request_path = tmp_path / "request.json"
+        request_path.write_text(json.dumps(request))
+        # Strategy 1: JSON over stdin pipe. Strategy 2: request file as argv in
+        # a detached session (stdin=/dev/null) — dodges the libuv epoll EEXIST
+        # crash some hosts show when node is spawned from a threaded server.
+        strategies = (
+            {"input": json.dumps(request)},
+            {"args": [str(request_path)], "start_new_session": True},
+        )
+        proc = None
+        for strategy in strategies:
+            out_path.unlink(missing_ok=True)
+            kwargs = {
+                "capture_output": True,
+                "text": True,
+                "timeout": 90,
+                "env": env,
+                "stdin": subprocess.DEVNULL,
+            }
+            if "input" in strategy:
+                kwargs["input"] = strategy["input"]
+                kwargs.pop("stdin")
+            if strategy.get("start_new_session"):
+                kwargs["start_new_session"] = True
+            try:
+                proc = subprocess.run([node, str(script), *strategy.get("args", [])], **kwargs)
+            except Exception as exc:
+                logger.warning("certificate node render failed: %s", exc)
+                continue
+            if proc.returncode == 0 and out_path.exists():
+                break
             logger.warning(
-                "certificate node render exit=%s stderr=%s (install deps: cd v3 && npm install --omit=dev)",
+                "certificate node render exit=%s stderr=%s",
                 proc.returncode,
-                (proc.stderr or "")[-400:],
+                (proc.stderr or "")[-300:],
             )
+        if proc is None or proc.returncode != 0 or not out_path.exists():
+            logger.warning("certificate: node renderer unavailable (install deps: cd v3 && npm install --omit=dev)")
             return None
         data = out_path.read_bytes()
         if data[:8] != b"\x89PNG\r\n\x1a\n":

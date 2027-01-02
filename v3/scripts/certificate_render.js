@@ -53,7 +53,9 @@ function star(ctx, cx, cy, radius, fill) {
 }
 
 async function main() {
-  const input = JSON.parse(await readStdin());
+  const argPath = process.argv[2];
+  const raw = argPath ? fs.readFileSync(argPath, "utf8") : await readStdin();
+  const input = JSON.parse(raw);
   const name = String(input.name || "");
   const good = Number(input.good || 0);
   const bad = Number(input.bad || 0);

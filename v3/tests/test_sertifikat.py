@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 from unittest.mock import AsyncMock
 
 from timerbot.application.reputation import ReputationService
@@ -288,14 +289,50 @@ class CertificateRendererTests(unittest.TestCase):
         if not shutil.which("node") or not os.environ.get("NODE_PATH"):
             self.skipTest("node + NODE_PATH not available in this environment")
         base = Path(os.environ["NODE_PATH"]).parent
-        if not (base / "storage" / "fonts" / "NotoSans-Regular.ttf").exists():
+        fonts = sorted(str(p) for p in (base / "storage" / "fonts").glob("*.ttf"))
+        if not fonts:
             self.skipTest("fonts not prepared")
-        png = certificate.render_certificate(
-            "Riko ꦲꦏ꧀ꦱꦿ 😀🎉", 7, 46, "TERPELAJAR", 2, "02 January 2027",
-            avatar=None, base_dir=base,
-        )
+        with patch.object(certificate, "ensure_fonts", return_value=fonts):
+            png = certificate.render_certificate(
+                "Riko ꦲꦏ꧀ꦱꦿ 😀🎉", 7, 46, "TERPELAJAR", 2, "02 January 2027",
+                avatar=None, base_dir=base,
+            )
         self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
         self.assertGreater(len(png), 5000)
+
+    def test_node_render_retries_with_request_file(self) -> None:
+        import json as _json
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from timerbot.infrastructure import certificate
+
+        calls: list[tuple] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            if len(calls) == 1:
+                return SimpleNamespace(returncode=-6, stderr="uv__io_poll EEXIST", stdout="")
+            request = _json.loads(Path(cmd[2]).read_text())
+            Path(request["out"]).write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 100)
+            return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(certificate, "_find_node", return_value="/usr/bin/node"), patch.object(
+                certificate, "ensure_fonts", return_value=[]
+            ), patch.object(certificate.subprocess, "run", side_effect=fake_run):
+                data = certificate._render_node(
+                    {"name": "x", "good": 1, "bad": 0, "tier": "t", "groups": 1,
+                     "date": "d", "reviews": []},
+                    None,
+                    tmp,
+                )
+        self.assertTrue(data and data.startswith(b"\x89PNG"))
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[1][1].get("start_new_session"))
+        self.assertEqual(calls[1][0][2].endswith("request.json"), True)
 
 if __name__ == "__main__":
     unittest.main()
