@@ -80,7 +80,7 @@ class BotApiPickTests(unittest.TestCase):
 
 
 class ApplicationBaseUrlTests(unittest.TestCase):
-    def test_build_application_uses_official_and_local_as_fallback(self) -> None:
+    def test_build_application_uses_local_base_url_when_configured(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             settings = Settings(
@@ -88,13 +88,9 @@ class ApplicationBaseUrlTests(unittest.TestCase):
                 gambar_dir=base / "g", static_dir=base / "s",
                 bot_api_url="http://127.0.0.1:8082/",
             )
-            from timerbot.botapi import _FALLBACK_BASE
-
             application = build_application(settings)
-            # regular traffic stays on the official endpoint (latency)
-            self.assertEqual(application.bot.base_url, "https://api.telegram.org/bot1:T")
-            # the local Bot API is registered as the large-file fallback
-            self.assertEqual(_FALLBACK_BASE.get(id(application.bot)), "http://127.0.0.1:8082/bot")
+            self.assertEqual(application.bot.base_url, "http://127.0.0.1:8082/bot1:T")
+            self.assertEqual(application.bot.base_file_url, "http://127.0.0.1:8082/bot1:T")
 
     def test_build_application_defaults_to_official(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
