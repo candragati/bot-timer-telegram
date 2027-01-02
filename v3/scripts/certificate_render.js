@@ -70,7 +70,7 @@ async function main() {
     families.find((f) => /^noto sans /i.test(f)) ||
     families[0] ||
     "DejaVu Sans";
-  const stack = `"${primary}", "Noto Sans Javanese", "Noto Sans Arabic", "Noto Emoji", "Noto Color Emoji", "DejaVu Sans", sans-serif`;
+  const stack = `"${primary}", "Noto Sans Javanese", "Noto Sans Arabic", "Noto Color Emoji", "Noto Emoji", "DejaVu Sans", sans-serif`;
   const font = (size, bold = false) => `${bold ? "bold " : ""}${size}px ${stack}`;
   const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
   const JAVANESE_RE = /[\uA980-\uA9DF]/;
@@ -78,7 +78,7 @@ async function main() {
     const families = [];
     if (ARABIC_RE.test(text)) families.push('"Noto Sans Arabic"');
     if (JAVANESE_RE.test(text)) families.push('"Noto Sans Javanese"');
-    families.push(`"${primary}"`, '"Noto Sans Arabic"', '"Noto Sans Javanese"', '"Noto Emoji"', '"Noto Color Emoji"', '"DejaVu Sans"', "sans-serif");
+    families.push(`"${primary}"`, '"Noto Sans Arabic"', '"Noto Sans Javanese"', '"Noto Color Emoji"', '"Noto Emoji"', '"DejaVu Sans"', "sans-serif");
     return families.join(", ");
   };
   const fontFor = (text, size, bold = false) => `${bold ? "bold " : ""}${size}px ${stackFor(text)}`;

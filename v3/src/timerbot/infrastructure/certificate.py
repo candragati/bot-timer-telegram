@@ -336,14 +336,21 @@ def _font_for_text(text: str, size: int, base_dir, *, bold: bool = True):
     return _font(size, bold=bold, base_dir=base_dir)
 
 
-def _segments_for_name(text: str) -> list[tuple[str, str]]:
-    """Split a name into (script, run) pieces: arabic / javanese / other."""
+_EMOJI_RE = re.compile(
+    "[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\u20E3]"
+)
+
+
+def _script_runs(text: str) -> list[tuple[str, str]]:
+    """Split text into (script, run): arabic / javanese / emoji / other."""
     segments: list[tuple[str, str]] = []
     for char in text:
         if _ARABIC_RE.match(char):
             script = "arabic"
         elif _JAVANESE_RE.match(char):
             script = "javanese"
+        elif _EMOJI_RE.match(char):
+            script = "emoji"
         else:
             script = "other"
         if segments and segments[-1][0] == script:
@@ -353,21 +360,68 @@ def _segments_for_name(text: str) -> list[tuple[str, str]]:
     return segments
 
 
-def _draw_mixed_name(draw, text: str, y: float, size: int, base_dir, fill: str, width: int) -> None:
-    """Draw a multi-script name centered, one font per script run (Pillow has no fallback)."""
-    runs: list[tuple[str, object]] = []
-    for script, run in _segments_for_name(text):
+def _font_for_script(script: str, run: str, size: int, base_dir, *, bold: bool = False):
+    from PIL import ImageFont
+
+    if script == "emoji":
+        path = fonts_dir(base_dir) / "NotoEmoji-Regular.ttf"
+        if path.exists():
+            try:
+                return ImageFont.truetype(str(path), size=size)
+            except Exception:
+                pass
+        return _font(size, bold=bold, base_dir=base_dir)
+    if script == "arabic":
+        return _font_for_text(run, size, base_dir, bold=bold)
+    if script == "javanese":
+        path = fonts_dir(base_dir) / "NotoSansJavanese-Regular.ttf"
+        if path.exists():
+            try:
+                return ImageFont.truetype(str(path), size=size)
+            except Exception:
+                pass
+    return _font_for_text(run, size, base_dir, bold=bold)
+
+
+def _run_widths(draw, text: str, size: int, base_dir, *, bold: bool = False):
+    runs: list[tuple[str, str, object]] = []
+    for script, run in _script_runs(text):
+        font = _font_for_script(script, run, size, base_dir, bold=bold)
         if script == "arabic":
-            font = _font_for_text(run, size, base_dir, bold=True)
             run = _shape_for_pillow(run)
-        elif script == "javanese":
-            font = _font_for_text(run, size, base_dir, bold=True)
-        else:
-            font = _font_for_text(run, size, base_dir, bold=True)
-        runs.append((run, font))
-    total = sum(draw.textlength(run, font=font) for run, font in runs)
+        runs.append((script, run, font))
+    return runs
+
+
+def _draw_runs(
+    draw, x: float, y: float, text: str, size: int, base_dir, fill: str,
+    *, bold: bool = False, max_right: float | None = None, ellipsis: bool = True,
+) -> float:
+    """Draw text with one font per script/emoji run; optionally truncate to max_right."""
+    if max_right is not None:
+        trimmed = False
+        while text:
+            runs = _run_widths(draw, text, size, base_dir, bold=bold)
+            width = sum(draw.textlength(run, font=font) for _s, run, font in runs)
+            if x + width <= max_right:
+                break
+            text = text[:-1]
+            trimmed = True
+        if trimmed and text:
+            text = text.rstrip()[:-1].rstrip() + "…"
+    runs = _run_widths(draw, text, size, base_dir, bold=bold)
+    for _script, run, font in runs:
+        draw.text((x, y), run, font=font, fill=fill)
+        x += draw.textlength(run, font=font)
+    return x
+
+
+def _draw_mixed_name(draw, text: str, y: float, size: int, base_dir, fill: str, width: int) -> None:
+    """Draw a multi-script/emoji name centered, one font per run."""
+    runs = _run_widths(draw, text, size, base_dir, bold=True)
+    total = sum(draw.textlength(run, font=font) for _s, run, font in runs)
     x = (width - total) / 2
-    for run, font in runs:
+    for _script, run, font in runs:
         draw.text((x, y), run, font=font, fill=fill)
         x += draw.textlength(run, font=font)
 
@@ -530,8 +584,6 @@ def _render_pillow(
     if reviews:
         review_head_font = _font(18, bold=True, base_dir=base_dir)
         date_font = _font(12, base_dir=base_dir)
-        name_font_r = _font(14, bold=True, base_dir=base_dir)
-        text_font = _font(14, base_dir=base_dir)
         center("Review terakhir", 582, review_head_font, gold)
         left = 56
         max_right = width - 56
@@ -555,17 +607,13 @@ def _render_pillow(
             giver = review["from"]
             if len(giver) > 20:
                 giver = giver[:19].rstrip() + "…"
-            prefix = f"{giver}: " if giver else ""
-            draw.text((x, y + 1), prefix, font=name_font_r, fill=dark)
-            x += draw.textlength(prefix, font=name_font_r)
+            if giver:
+                x = _draw_runs(draw, x, y + 1, f"{giver}: ", 14, base_dir, dark, bold=True)
             text = review["alasan"].replace("\n", " ")
-            while text and x + draw.textlength(text, font=text_font) > max_right:
-                text = text[:-1]
-            if text != review["alasan"] and text:
-                text = text.rstrip()[:-1].rstrip() + "…"
-            draw.text(
-                (x, y + 1), text, font=text_font,
-                fill=dark if review["kind"] == "good" else "#4a4a4a",
+            _draw_runs(
+                draw, x, y + 1, text, 14, base_dir,
+                dark if review["kind"] == "good" else "#4a4a4a",
+                max_right=max_right,
             )
         footer_y = 606 + len(reviews) * 28 + 22
     center(f"{date_str} · lintas grup · {groups} grup", footer_y, small_font, "#6b6b6b")
