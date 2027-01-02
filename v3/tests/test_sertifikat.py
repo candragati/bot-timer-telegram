@@ -221,6 +221,12 @@ class CertificateRendererTests(unittest.TestCase):
         self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
         self.assertGreater(len(png), 5000)
 
+    def test_clean_name_strips_invisible_fillers(self) -> None:
+        from timerbot.infrastructure.certificate import clean_name
+
+        self.assertEqual(clean_name("\u3164(\";\" GNU"), "(\";\" GNU")
+        self.assertEqual(clean_name("\u200bRiko\ufeff"), "Riko")
+
     def test_node_renderer_used_when_available(self) -> None:
         import os
         import shutil

@@ -42,6 +42,12 @@ FONT_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("https://github.com/notofonts/notofonts.github.io/raw/main/fonts/NotoSansArabic/hinted/ttf/NotoSansArabic-Regular.ttf",),
     ),
     (
+        "NotoEmoji-Regular.ttf",
+        (
+            "https://fonts.gstatic.com/s/notoemoji/v65/bMrnmSyK7YY-MEu6aWjPDs-ar6uWaGWuob-r0jwv.ttf",
+        ),
+    ),
+    (
         "NotoColorEmoji.ttf",
         (
             "https://fonts.gstatic.com/s/notocoloremoji/v30/Yq6P-KqIXTD0t4D9z1ESnKM3-HpFab5s79iz64w.ttf",
@@ -179,16 +185,35 @@ def _font(size: int, *, bold: bool = False, base_dir: str | Path | None = None):
         return ImageFont.load_default()
 
 
-def _emoji_font(size: int, base_dir: str | Path | None = None):
-    from PIL import ImageFont
+def _poop_image(size: int, base_dir: str | Path | None = None):
+    """Render 💩 as an RGBA icon from the outline Noto Emoji font (brown fill).
 
-    path = fonts_dir(base_dir) / "NotoColorEmoji.ttf"
-    if not path.exists():
-        return None
-    try:
-        return ImageFont.truetype(str(path), size=size)
-    except Exception:
-        return None
+    The colour CBDT font (NotoColorEmoji) yields empty masks in some
+    Pillow/FreeType builds, so the monochrome outline font is used and tinted.
+    """
+    from PIL import Image, ImageDraw, ImageFont
+
+    for filename in ("NotoEmoji-Regular.ttf", "NotoColorEmoji.ttf"):
+        path = fonts_dir(base_dir) / filename
+        if not path.exists():
+            continue
+        for strike in (96, 64, 48, 32):
+            try:
+                font = ImageFont.truetype(str(path), strike)
+            except Exception:
+                continue
+            try:
+                canvas = Image.new("RGBA", (strike * 2, strike * 2), (0, 0, 0, 0))
+                ImageDraw.Draw(canvas).text(
+                    (strike // 4, strike // 4), "💩", font=font, fill=(122, 74, 31, 255)
+                )
+                bbox = canvas.getbbox()
+                if not bbox:
+                    continue
+                return canvas.crop(bbox).resize((size, size), Image.LANCZOS)
+            except Exception:
+                continue
+    return None
 
 
 def _star(draw, cx: float, cy: float, radius: float, fill: str) -> None:
@@ -279,7 +304,12 @@ def _render_pillow(
     # good reputation: gold stars; bad reputation: poop emoji 💩
     shown_good = min(max(good, 0), 10)
     shown_bad = min(max(bad, 0), 10)
-    emoji_font = _emoji_font(26, base_dir=base_dir)
+    if base_dir is not None:
+        try:
+            ensure_fonts(base_dir)
+        except Exception:
+            logger.debug("certificate fonts ensure failed", exc_info=True)
+    poop = _poop_image(28, base_dir=base_dir)
     for row_index, (count, shown) in enumerate(((good, shown_good), (bad, shown_bad))):
         y = 470 + row_index * 56
         label = f"+{count}" if row_index == 0 else f"-{count}"
@@ -290,11 +320,12 @@ def _render_pillow(
         if row_index == 0:
             for index in range(shown):
                 _star(draw, start_x + index * spacing + spacing / 2, y, 15, "#d4a017")
-        elif emoji_font is not None:
+        elif poop is not None:
             for index in range(shown):
-                draw.text(
-                    (start_x + index * spacing, y - 22), "💩",
-                    font=emoji_font, embedded_color=True,
+                image.paste(
+                    poop,
+                    (int(start_x + index * spacing + 6), int(y - 14)),
+                    poop,
                 )
         else:
             for index in range(shown):
@@ -315,6 +346,16 @@ def _render_pillow(
     return buffer.getvalue()
 
 
+_INVISIBLE_NAME_CHARS = str.maketrans(
+    "", "", "\u3164\uffa0\u115f\u1160\u200b\ufeff"
+)
+
+
+def clean_name(name: str) -> str:
+    """Drop invisible filler chars (ㅤ etc.) that only render as tofu boxes."""
+    return str(name or "").translate(_INVISIBLE_NAME_CHARS).strip()
+
+
 def render_certificate(
     name: str,
     good: int,
@@ -326,6 +367,7 @@ def render_certificate(
     base_dir: str | Path | None = None,
 ) -> bytes:
     """Render the certificate PNG (Node/Skia primary, Pillow fallback)."""
+    name = clean_name(name) or str(name or "")
     payload = {
         "name": name,
         "good": good,
