@@ -689,6 +689,13 @@ def _draw_rosette(image, cx: float, cy: float, r: float, color: str = "#E2D5B0",
     image.paste(layer.convert("RGB"), (0, 0), layer.split()[3])
 
 
+def _community_label(title: str | None) -> str:
+    """Footer org line: ``KOMUNITAS <current group title>`` (default fallback)."""
+    clean = " ".join(str(title or "").split()).strip()
+    name = clean.upper() if clean else "SRABATSROBOT"
+    return name if name.startswith("KOMUNITAS ") else f"KOMUNITAS {name}"
+
+
 def _render_pillow(
     name: str,
     good: int,
@@ -699,6 +706,7 @@ def _render_pillow(
     avatar: bytes | None = None,
     base_dir: str | Path | None = None,
     reviews: list[dict] | None = None,
+    community: str | None = None,
 ) -> bytes:
     from PIL import Image, ImageDraw, ImageFilter
 
@@ -984,9 +992,17 @@ def _render_pillow(
         (width / 2, 846), f"Lintas {groups} Grup Komunitas",
         font=_font(15, weight=700, base_dir=base_dir), fill=ink, anchor="ms",
     )
-    org = "KOMUNITAS SRABATSROBOT"
-    org_font = _font(15, weight=700, base_dir=base_dir)
+    org = _community_label(community)
+    org_size = 15
+    org_font = _font(org_size, weight=700, base_dir=base_dir)
     org_w = draw.textlength(org, font=org_font)
+    while org_size > 9 and org_w > 520:
+        org_size -= 1
+        org_font = _font(org_size, weight=700, base_dir=base_dir)
+        org_w = draw.textlength(org, font=org_font)
+    while len(org) > 4 and org_w > 520:
+        org = org[:-2].rstrip() + "…"
+        org_w = draw.textlength(org, font=org_font)
     draw.text((content_right, 825), org, font=org_font, fill=ink, anchor="rs")
     draw.text(
         (content_right - org_w / 2, 846), "Ketua Komunitas",
@@ -1049,6 +1065,7 @@ def render_certificate(
     avatar: bytes | None = None,
     base_dir: str | Path | None = None,
     reviews: list[dict] | None = None,
+    community: str | None = None,
 ) -> bytes:
     """Render the certificate PNG (Node/Skia primary, Pillow fallback)."""
     name = clean_name(name) or str(name or "")
@@ -1061,6 +1078,7 @@ def render_certificate(
         "groups": groups,
         "date": date_str,
         "reviews": reviews,
+        "community": community or "",
     }
     try:
         data = _render_node(payload, avatar, base_dir)
@@ -1076,5 +1094,5 @@ def render_certificate(
         node_deps_ready(),
     )
     return _render_pillow(
-        name, good, bad, tier, groups, date_str, avatar, base_dir, reviews
+        name, good, bad, tier, groups, date_str, avatar, base_dir, reviews, community
     )

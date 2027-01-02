@@ -219,7 +219,7 @@ bot-timer-telegram/
     │           ├── compat.py       forward_origin helpers
     │           ├── cooldown.py     per-user, per-command gate: cooldown + FIFO queue (QueueApplication)
     │           └── handlers/       thin presentation layer (17 modules)
-    └── tests/                      unittest suite (offline, 621 tests)
+    └── tests/                      unittest suite (offline, 623 tests)
 ```
 
 Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
@@ -230,7 +230,7 @@ runtime container and render the result.
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t . -v   # stdlib unittest (621 tests, offline)
+python -m unittest discover -s tests -t . -v   # stdlib unittest (623 tests, offline)
 python -m compileall -q src scripts            # syntax check
 python -m pyflakes src scripts tests           # lint
 # with dev extras (pip install -e ".[dev]"):

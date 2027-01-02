@@ -56,6 +56,28 @@ class SertifikatHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("lintas 2 grup", kwargs["caption"])
         self.assertTrue(kwargs["photo"].getvalue().startswith(b"\x89PNG"))
 
+    async def test_sertifikat_passes_current_group_title_as_community(self) -> None:
+        from unittest.mock import patch
+
+        chat = FakeChat(-100)
+        chat.title = "Squad Mabar"
+        me = FakeUser(42, "budi")
+        message = FakeMessage("", chat, me)
+        message.reply_photo = AsyncMock()
+        self.h.chat = chat
+        self.h.user = me
+        update, context = self.h.invoke("/sertifikat", message=message)
+        captured: dict = {}
+
+        def fake_render(*args, **kwargs):
+            captured.update(kwargs)
+            return b"\x89PNG\r\n\x1a\n" + b"0" * 100
+
+        with patch.object(reputasi, "render_certificate", side_effect=fake_render):
+            await reputasi.sertifikat(update, context)
+        self.assertEqual(captured.get("community"), "Squad Mabar")
+        message.reply_photo.assert_awaited_once()
+
     async def test_sertifikat_self_without_reply(self) -> None:
         me = FakeUser(42, "budi")
         message = FakeMessage("", FakeChat(-100), me)
@@ -285,6 +307,14 @@ class CertificateRendererTests(unittest.TestCase):
         self.assertEqual(reviews[0]["alasan"], "ok")
         self.assertEqual(reviews[1]["date"], "kemarin")
         self.assertEqual(reviews[1]["kind"], "bad")
+
+    def test_community_label_uses_group_title(self) -> None:
+        from timerbot.infrastructure.certificate import _community_label
+
+        self.assertEqual(_community_label(None), "KOMUNITAS SRABATSROBOT")
+        self.assertEqual(_community_label("   "), "KOMUNITAS SRABATSROBOT")
+        self.assertEqual(_community_label("  Grup   Test "), "KOMUNITAS GRUP TEST")
+        self.assertEqual(_community_label("Komunitas Warga Santai"), "KOMUNITAS WARGA SANTAI")
 
     def test_clean_name_strips_invisible_fillers(self) -> None:
         from timerbot.infrastructure.certificate import clean_name

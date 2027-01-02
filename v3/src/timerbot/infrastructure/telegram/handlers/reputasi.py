@@ -177,6 +177,7 @@ async def sertifikat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     png = await asyncio.to_thread(
         render_certificate, name, good, bad, tier, groups, date_str, avatar,
         runtime.settings.base_dir, reviews,
+        community=getattr(chat, "title", None),
     )
     emoji = TIER_EMOJI.get(tier, "📄")
     caption = f"{emoji} **{tier}** — {name}\n⭐ {good} · 💩 {bad} · lintas {groups} grup"

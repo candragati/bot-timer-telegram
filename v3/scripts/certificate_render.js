@@ -29,8 +29,13 @@ const STAR_A = "#F7D358";
 const STAR_B = "#D49B1A";
 const STAR_EDGE = "#C99426";
 const SEAL = "#E2D5B0";
-const COMMUNITY = "KOMUNITAS SRABATSROBOT";
 const SIGNER = "Ketua Komunitas";
+
+function communityLabel(title) {
+  const clean = String(title || "").replace(/\s+/g, " ").trim();
+  const name = clean ? clean.toUpperCase() : "SRABATSROBOT";
+  return name.startsWith("KOMUNITAS ") ? name : `KOMUNITAS ${name}`;
+}
 
 const SANS_FILES = {
   "Montserrat-Regular.ttf": 400,
@@ -638,12 +643,25 @@ async function main() {
   ctx.fillStyle = INK;
   ctx.fillText(`Lintas ${groups} Grup Komunitas`, WIDTH / 2, 846);
 
-  // right: community name + signer title
-  ctx.font = font(15, 700);
-  const orgWidth = ctx.measureText(COMMUNITY).width;
+  // right: community name (current group title) + signer title
+  let org = communityLabel(input.community);
+  let orgSize = 15;
+  let orgWidth = 0;
+  while (orgSize > 9) {
+    ctx.font = font(orgSize, 700);
+    orgWidth = ctx.measureText(org).width;
+    if (orgWidth <= 520) break;
+    orgSize -= 1;
+  }
+  ctx.font = font(orgSize, 700);
+  while (org.length > 4 && ctx.measureText(org).width > 520) {
+    org = org.slice(0, -2).trimEnd() + "…";
+  }
+  orgWidth = ctx.measureText(org).width;
+  ctx.font = font(orgSize, 700);
   ctx.textAlign = "right";
   ctx.fillStyle = INK;
-  ctx.fillText(COMMUNITY, contentRight, 825);
+  ctx.fillText(org, contentRight, 825);
   ctx.font = font(14, 400);
   ctx.fillStyle = "#2C2C2C";
   ctx.textAlign = "center";
