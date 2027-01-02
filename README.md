@@ -253,7 +253,6 @@ group and job assertions.
   [`v3/README.md`](v3/README.md#deliberate-behaviour-fixes-vs-master).
 * **Legacy commands** (`/cm`, `/cyt` via yt-dlp, `/usmedia`, `/umedia`, `/itungin`) stay opt-in
   via `ENABLE_LEGACY_COMMANDS=true`.
-* **PTB requests:** connection pool 128, read 30 s / write 60 s / media write 120 s, HTTP/2 when `h2` is installed; getUpdates pool 8 / read 40 s; `concurrent_updates(True)` = 256 workers.
 * **HTTP:** one shared `httpx.AsyncClient` is created at startup and injected into every
   integration; TLS verification is disabled process-wide (`verify=False`, Bot API included).
 

@@ -30,40 +30,6 @@ logger = logging.getLogger(__name__)
 DATABASE_KEY = "database"
 
 
-def _build_requests() -> tuple[HTTPXRequest, HTTPXRequest]:
-    """Tuned PTB HTTP requests: big pool, sane timeouts, HTTP/2 when h2 is installed.
-
-    Defaults (pool 8, 5 s read/write) throttled bursts and made remote-URL media
-    sends time out; these values let the 256 concurrent-update workers flow.
-    """
-    try:
-        import h2  # noqa: F401  (httpx needs it for http2)
-
-        http_version = "2.0"
-    except Exception:
-        http_version = "1.1"
-    request = HTTPXRequest(
-        connection_pool_size=128,
-        read_timeout=30.0,
-        write_timeout=60.0,
-        media_write_timeout=120.0,
-        connect_timeout=10.0,
-        pool_timeout=5.0,
-        http_version=http_version,
-        httpx_kwargs={"verify": False},
-    )
-    get_updates_request = HTTPXRequest(
-        connection_pool_size=8,
-        read_timeout=40.0,
-        write_timeout=20.0,
-        connect_timeout=10.0,
-        pool_timeout=5.0,
-        http_version=http_version,
-        httpx_kwargs={"verify": False},
-    )
-    return request, get_updates_request
-
-
 def build_tzinfo(name: str):
     """Return a tzinfo for ``name`` usable by PTB's JobQueue.
 
@@ -255,12 +221,10 @@ def build_application(
     # Official Bot API for updates/messages (lowest latency). When BOT_API_URL
     # points at a local Bot API server it is only used as the large-file fallback:
     # uploads that fail with "file is too big" are replayed against it.
-    request, get_updates_request = _build_requests()
     builder = (
         ApplicationBuilder()
         .token(settings.token)
-        .request(request)
-        .get_updates_request(get_updates_request)
+        .request(HTTPXRequest(httpx_kwargs={"verify": False}))
         .defaults(Defaults(tzinfo=build_tzinfo(settings.timezone)))
         .concurrent_updates(True)
         .post_init(post_init)
