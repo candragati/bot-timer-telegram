@@ -167,6 +167,28 @@ def _to_input_media(items: list[dict]) -> list:
     return medias
 
 
+async def _extract_video_thumb(video_path: Path, out_dir: Path) -> Path | None:
+    """Grab a frame with ffmpeg when the API payload has no thumbnail."""
+    from timerbot.infrastructure.integrations import youtube
+
+    ffmpeg = youtube.ffmpeg_location()
+    if not ffmpeg:
+        return None
+    out = out_dir / f"{video_path.stem}.thumb.jpg"
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            ffmpeg, "-y", "-ss", "1", "-i", str(video_path),
+            "-frames:v", "1", "-vf", "scale=320:-2", str(out),
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        )
+        await asyncio.wait_for(proc.wait(), timeout=30)
+    except Exception:
+        return None
+    if out.exists() and out.stat().st_size > 0:
+        return out
+    return None
+
+
 async def _resend_downloaded(
     bot, chat_id: int, items: list[dict], reply_to: int | None,
     client: httpx.AsyncClient | None = None,
@@ -189,6 +211,8 @@ async def _resend_downloaded(
                     thumb_result = await download_media(temp_path, item["thumb"], client)
                     if thumb_result.success and thumb_result.path is not None:
                         thumb_path = thumb_result.path
+                if item["kind"] != "photo" and thumb_path is None:
+                    thumb_path = await _extract_video_thumb(result.path, temp_path)
                 return result.path, thumb_path
 
         fetched = await asyncio.gather(*(_fetch(item) for item in items))
@@ -256,6 +280,8 @@ async def _send_rich_downloaded(
                     thumb_result = await download_media(temp_path, item["thumb"], client)
                     if thumb_result.success and thumb_result.path is not None:
                         thumb_path = thumb_result.path
+                if item["kind"] != "photo" and thumb_path is None:
+                    thumb_path = await _extract_video_thumb(result.path, temp_path)
                 return result.path, thumb_path
 
         fetched = await asyncio.gather(*(_fetch(item) for item in items))

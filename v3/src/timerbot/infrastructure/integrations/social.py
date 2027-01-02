@@ -129,6 +129,7 @@ def parse_media_items(sosmed: str, payload: dict[str, Any], caption: str | None)
         return items
 
     raw_items = payload.get("media") or payload.get("photos") or []
+    payload_thumb = payload.get("thumbnail") or ""
     total = len(raw_items)
     for index, entry in enumerate(raw_items):
         item_caption = caption if index == total - 1 else None
@@ -153,7 +154,12 @@ def parse_media_items(sosmed: str, payload: dict[str, Any], caption: str | None)
                     url = entry["url"]
                 items.append({"kind": "photo", "url": url, "thumb": None, "caption": item_caption})
             else:
-                thumb = entry.get("thumbnail")
+                thumb = (
+                    entry.get("thumbnail")
+                    or entry.get("thumbnail_url")
+                    or payload_thumb
+                    or ""
+                )
                 if sosmed == "api/thread":
                     url = entry["media_url"]
                 elif sosmed == "api/fb":

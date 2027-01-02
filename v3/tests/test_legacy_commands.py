@@ -1204,6 +1204,27 @@ class RichCaptionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("<blockquote expandable>baris satu<br>baris dua</blockquote>", caption)
 
+    def test_parse_media_items_thumbnail_fallbacks(self) -> None:
+        from timerbot.infrastructure.integrations.social import parse_media_items
+
+        # Twitter/X video entry without its own thumbnail -> top-level thumbnail
+        payload = {
+            "success": True,
+            "thumbnail": "https://pbs.twimg.com/top.jpg",
+            "media": [{"type": "video", "url": "https://v.test/x.mp4"}],
+        }
+        items = parse_media_items("api/twit", payload, "cap")
+        self.assertEqual(items[0]["thumb"], "https://pbs.twimg.com/top.jpg".replace("twimg", "twimg"))
+
+        # Threads video entry carries thumbnail_url instead of thumbnail
+        payload = {
+            "success": True,
+            "media": [{"type": "video", "media_url": "https://v.test/t.mp4",
+                       "thumbnail_url": "https://cdn.test/th.jpg"}],
+        }
+        items = parse_media_items("api/thread", payload, "cap")
+        self.assertEqual(items[0]["thumb"], "https://cdn.test/th.jpg")
+
     def test_youtube_caption_html_hyperlinks_title(self) -> None:
         from timerbot.infrastructure.integrations import youtube as youtube_module
 
