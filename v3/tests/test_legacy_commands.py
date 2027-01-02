@@ -1252,7 +1252,10 @@ class RichCaptionTests(unittest.IsolatedAsyncioTestCase):
             get=FakeResponse({
                 "success": True, "caption": "cap x", "username": "streamvaulteu",
                 "fullname": "StreamVault",
-                "media": [{"url": "https://video.twimg.com/x.mp4", "type": "video"}],
+                "media": [{
+                    "url": "https://video.twimg.com/x.mp4", "type": "video",
+                    "thumbnail": "https://pbs.twimg.com/t.jpg",
+                }],
             })
         )
         self.h.runtime.integrations.legacy = SimpleNamespace(client=client)
@@ -1282,8 +1285,10 @@ class RichCaptionTests(unittest.IsolatedAsyncioTestCase):
         first, second = rich_calls
         self.assertEqual(first["items"][0]["kind"], "video")
         self.assertIn("url", first["items"][0])
+        self.assertEqual(first["items"][0]["thumb_url"], "https://pbs.twimg.com/t.jpg")
         self.assertEqual(second["items"][0]["kind"], "video")
         self.assertIn("path", second["items"][0])
+        self.assertIn("thumb_path", second["items"][0])
         self.assertEqual(second["html"], first["html"])
         self.assertIn("@streamvaulteu on twitter", second["html"])
         self.assertFalse(any(name == "send_media_group" for name, _a, _k in self.h.bot.calls))

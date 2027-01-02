@@ -251,14 +251,25 @@ async def _send_rich_downloaded(
                 result = await download_media(temp_path, item["url"], client)
                 if not result.success or result.path is None:
                     return None
-                return result.path
+                thumb_path = None
+                if item["kind"] != "photo" and item.get("thumb"):
+                    thumb_result = await download_media(temp_path, item["thumb"], client)
+                    if thumb_result.success and thumb_result.path is not None:
+                        thumb_path = thumb_result.path
+                return result.path, thumb_path
 
         fetched = await asyncio.gather(*(_fetch(item) for item in items))
-        rich_items = [
-            {"kind": item["kind"], "path": path, "filename": path.name}
-            for item, path in zip(items, fetched)
-            if path is not None
-        ]
+        rich_items = []
+        for item, pair in zip(items, fetched):
+            if pair is None:
+                continue
+            path, thumb_path = pair
+            entry = {"kind": item["kind"], "path": path, "filename": path.name}
+            if thumb_path is not None:
+                entry["thumb_path"] = thumb_path
+            if item.get("duration"):
+                entry["duration"] = item["duration"]
+            rich_items.append(entry)
         if not rich_items:
             return False
         ok, _detail = await send_rich_media(
@@ -420,7 +431,15 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
                 context,
                 chat.id,
                 html=caption_html,
-                items=[{"kind": item["kind"], "url": item["url"]} for item in items],
+                items=[
+                    {
+                        "kind": item["kind"],
+                        "url": item["url"],
+                        **({"thumb_url": item["thumb"]} if item.get("thumb") else {}),
+                        **({"duration": item["duration"]} if item.get("duration") else {}),
+                    }
+                    for item in items
+                ],
                 reply_to_message_id=reply_target,
             )
         except Exception:
@@ -1417,7 +1436,15 @@ async def _send_youtube_media(
                     context,
                     message.chat.id,
                     html=caption_html,
-                    items=[{"kind": kind, "path": path, "filename": path.name}],
+                    items=[
+                        {
+                            "kind": kind,
+                            "path": path,
+                            "filename": path.name,
+                            **({"thumb_path": thumbnail} if thumbnail else {}),
+                            **({"duration": duration} if duration else {}),
+                        }
+                    ],
                     reply_to_message_id=kwargs.get("reply_to_message_id"),
                     reply_markup=markup,
                 )

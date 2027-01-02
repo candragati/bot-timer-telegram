@@ -165,17 +165,33 @@ async def send_rich_media(
             media_id = f"m{index}"
             kind = str(item.get("kind") or "photo")
             path = item.get("path")
+            media_obj: dict = {"type": kind}
+            for key in ("duration", "width", "height"):
+                value = item.get(key)
+                if value:
+                    try:
+                        media_obj[key] = int(value)
+                    except (TypeError, ValueError):
+                        pass
+            thumb_path = item.get("thumb_path")
+            if thumb_path:
+                thumb_key = f"t{index}"
+                thumb_handle = await asyncio.to_thread(Path(thumb_path).open, "rb")
+                handles.append(thumb_handle)
+                files[thumb_key] = (Path(thumb_path).name, thumb_handle, "image/jpeg")
+                media_obj["thumbnail"] = f"attach://{thumb_key}"
+            elif item.get("thumb_url"):
+                media_obj["thumbnail"] = item["thumb_url"]
             if path:
-                media.append(
-                    {"id": media_id, "media": {"type": kind, "media": f"attach://{media_id}"}}
-                )
+                media_obj["media"] = f"attach://{media_id}"
                 handle = await asyncio.to_thread(Path(path).open, "rb")
                 handles.append(handle)
                 filename = item.get("filename") or Path(path).name
                 mime = "video/mp4" if kind == "video" else "image/jpeg"
                 files[media_id] = (filename, handle, mime)
             else:
-                media.append({"id": media_id, "media": {"type": kind, "media": item["url"]}})
+                media_obj["media"] = item["url"]
+            media.append({"id": media_id, "media": media_obj})
         rich = {mode: _with_media_refs(content or "", media, mode), "media": media}
         payload: dict = {"chat_id": chat_id, "rich_message": rich}
         if reply_to_message_id is not None:
