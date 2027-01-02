@@ -1034,8 +1034,9 @@ class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("set:sosmed:ON", datas)
         self.assertIn("set:youtube:ON", datas)
         self.assertIn("set:reddit:ON", datas)
-        for platform in ("ig", "fb", "tiktok", "twitter", "threads", "capcut"):
+        for platform in ("ig", "fb", "tiktok", "twitter", "threads"):
             self.assertIn(f"set:{platform}:ON", datas)
+        self.assertFalse(any(d.startswith("set:capcut") for d in datas))
         # single toggle buttons for spam/nsfw (checked = ON), no separate OFF flags
         self.assertIn("set:spam:ON", datas)
         self.assertIn("set:nsfw:ON", datas)

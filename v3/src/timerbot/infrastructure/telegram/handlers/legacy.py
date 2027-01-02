@@ -72,7 +72,6 @@ _SOCIAL_FEATURES = {
     "api/tiktok": "tiktok",
     "api/twit": "twitter",
     "api/thread": "threads",
-    "api/capcut": "capcut",
 }
 
 

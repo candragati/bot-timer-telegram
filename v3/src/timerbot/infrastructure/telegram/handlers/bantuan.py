@@ -82,7 +82,7 @@ Prompt ASL 10 menit (dengan ban timer) jalan otomatis saat member baru join bila
 | Perintah | Fungsi |
 |:---|:---|
 | `/setting asl ON/OFF/UMUR` | Aktifkan verifikasi ASL (`UMUR` = tidak pakai batas umur ketat) |
-| `/setting sosmed ON/OFF` (juga `ig`, `fb`, `tiktok`, `twitter`, `threads`, `capcut`, `youtube`, `reddit`) | Auto-download sumber itu di grup ini + `/cm` `/cyt` untuk non-sudo (default OFF; `sosmed` = master) |
+| `/setting sosmed ON/OFF` (juga `ig`, `fb`, `tiktok`, `twitter`, `threads`, `youtube`, `reddit`) | Auto-download sumber itu di grup ini + `/cm` `/cyt` untuk non-sudo (default OFF; `sosmed` = master) |
 | `/setting` | Menu tombol interaktif (sosmed, asl, spam, nsfw, english day) |
 | `/setting spam ON/OFF` | Filter spam otomatis |
 | `/setting nsfw ON/OFF` | Filter NSFW (butuh `nudenet`) |

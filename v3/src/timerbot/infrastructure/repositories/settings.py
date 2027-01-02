@@ -8,7 +8,7 @@ from .base import BaseRepository, id_text
 #: Feature names allowed in ``setting.fitur``.
 SETTING_FIELDS = frozenset({
     "english_day", "asl", "spam", "nsfw", "sosmed", "youtube", "reddit",
-    "ig", "fb", "tiktok", "twitter", "threads", "capcut",
+    "ig", "fb", "tiktok", "twitter", "threads",
 })
 
 

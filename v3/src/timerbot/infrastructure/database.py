@@ -219,7 +219,7 @@ COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
 #: ``(chat_id, chat_type, fitur, variabel)`` when an existing DB is opened.
 LEGACY_SETTING_COLUMNS: tuple[str, ...] = (
     "english_day", "asl", "spam", "nsfw", "sosmed", "youtube", "reddit",
-    "ig", "fb", "tiktok", "twitter", "threads", "capcut",
+    "ig", "fb", "tiktok", "twitter", "threads",
 )
 
 

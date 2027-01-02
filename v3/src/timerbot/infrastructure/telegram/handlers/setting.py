@@ -15,7 +15,7 @@ from timerbot.infrastructure.telegram.runtime import get_runtime
 logger = logging.getLogger(__name__)
 
 #: Feature switches shown in the callback menu.
-PLATFORM_FIELDS = ("ig", "fb", "tiktok", "twitter", "threads", "capcut")
+PLATFORM_FIELDS = ("ig", "fb", "tiktok", "twitter", "threads")
 TOGGLE_FIELDS = ("sosmed", "youtube", "reddit", "asl", "spam", "nsfw") + PLATFORM_FIELDS
 
 
@@ -45,7 +45,7 @@ async def build_menu(runtime, chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
         "",
         f"sosmed (master): {'ON' if on('sosmed') else 'OFF'}",
         " · ".join(f"{p}: {'ON' if on(p) else 'OFF'}" for p in ("ig", "fb", "tiktok")),
-        " · ".join(f"{p}: {'ON' if on(p) else 'OFF'}" for p in ("twitter", "threads", "capcut")),
+        " · ".join(f"{p}: {'ON' if on(p) else 'OFF'}" for p in ("twitter", "threads")),
         f"youtube: {'ON' if on('youtube') else 'OFF'} · reddit: {'ON' if on('reddit') else 'OFF'}",
         f"asl: {asl or 'OFF'} · spam: {flags.get('spam') or 'OFF'} · nsfw: {flags.get('nsfw') or 'OFF'}",
         f"english day: {day or 'OFF'}",
@@ -62,7 +62,7 @@ async def build_menu(runtime, chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
     rows = [
         [_toggle_button("sosmed", "sosmed (master)", on("sosmed"))],
         [_toggle_button(p, p, on(p)) for p in ("ig", "fb", "tiktok")],
-        [_toggle_button(p, p, on(p)) for p in ("twitter", "threads", "capcut")],
+        [_toggle_button(p, p, on(p)) for p in ("twitter", "threads")],
         [_toggle_button("youtube", "youtube", on("youtube")), _toggle_button("reddit", "reddit", on("reddit"))],
         [
             InlineKeyboardButton(_mark(asl == "ON") + "asl ON", callback_data="set:asl:ON"),

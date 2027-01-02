@@ -19,7 +19,6 @@ VALID_VALUES: dict[str, tuple[str, ...]] = {
     "tiktok": ("ON", "OFF"),
     "twitter": ("ON", "OFF"),
     "threads": ("ON", "OFF"),
-    "capcut": ("ON", "OFF"),
 }
 
 
