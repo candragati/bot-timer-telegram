@@ -76,12 +76,11 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     """,
     """
     CREATE TABLE IF NOT EXISTS setting (
-        chat_id INTEGER PRIMARY KEY,
+        chat_id INTEGER,
         chat_type TEXT,
-        english_day TEXT,
-        asl TEXT,
-        spam TEXT,
-        nsfw TEXT
+        fitur TEXT,
+        variabel TEXT,
+        UNIQUE(chat_id, fitur)
     )
     """,
     """
@@ -214,9 +213,13 @@ INDEX_STATEMENTS: tuple[str, ...] = (
 #: Each entry is ``(table, column, column_definition)``.
 COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("daftar_timer", "repeat_seconds", "INTEGER DEFAULT 0"),
-    ("setting", "sosmed", "TEXT"),
-    ("setting", "youtube", "TEXT"),
-    ("setting", "reddit", "TEXT"),
+)
+
+#: Wide columns of the old ``setting`` table, migrated to EAV rows
+#: ``(chat_id, chat_type, fitur, variabel)`` when an existing DB is opened.
+LEGACY_SETTING_COLUMNS: tuple[str, ...] = (
+    "english_day", "asl", "spam", "nsfw", "sosmed", "youtube", "reddit",
+    "ig", "fb", "tiktok", "twitter", "threads", "capcut",
 )
 
 
@@ -275,8 +278,30 @@ class Database:
         await conn.executescript(";\n".join(SCHEMA_STATEMENTS + INDEX_STATEMENTS))
         await conn.commit()
 
+    async def _migrate_setting_table_locked(self, conn) -> None:
+        """Rebuild the legacy wide ``setting`` table as EAV rows (idempotent)."""
+        cursor = await conn.execute("PRAGMA table_info(setting)")
+        columns = [row[1] for row in await cursor.fetchall()]
+        await cursor.close()
+        if not columns or "fitur" in columns:
+            return
+        legacy = [name for name in LEGACY_SETTING_COLUMNS if name in columns]
+        await conn.execute("ALTER TABLE setting RENAME TO setting_legacy")
+        await conn.execute(
+            "CREATE TABLE setting (chat_id INTEGER, chat_type TEXT, fitur TEXT, "
+            "variabel TEXT, UNIQUE(chat_id, fitur))"
+        )
+        for field in legacy:
+            await conn.execute(
+                f"INSERT OR IGNORE INTO setting (chat_id, chat_type, fitur, variabel) "
+                f"SELECT chat_id, chat_type, '{field}', {field} FROM setting_legacy "
+                f"WHERE {field} IS NOT NULL"
+            )
+        await conn.execute("DROP TABLE setting_legacy")
+
     async def _apply_migrations_locked(self) -> None:
         conn = self._require_conn()
+        await self._migrate_setting_table_locked(conn)
         for table, column, definition in COLUMN_MIGRATIONS:
             cursor = await conn.execute(f"PRAGMA table_info({table})")
             columns = {row[1] for row in await cursor.fetchall()}

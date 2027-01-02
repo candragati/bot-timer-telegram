@@ -115,6 +115,37 @@ def admin_only(
     return decorator
 
 
+def admin_or_sudo(denied: str = DENIED_ADMIN, *, parse_mode: str | None = None) -> Callable[[Handler], Handler]:
+    """Restrict to chat administrators OR superusers in ``SUDO_IDS``."""
+    if callable(denied):  # bare @admin_or_sudo
+        return admin_or_sudo()(denied)
+
+    def decorator(handler: Handler) -> Handler:
+        @functools.wraps(handler)
+        async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Any:
+            message = update.effective_message
+            chat = update.effective_chat
+            user = update.effective_user
+            if message is None or chat is None or user is None:
+                return None
+            if user.id in get_runtime(context).settings.sudo_ids:
+                return await handler(update, context)
+            try:
+                member = await chat.get_member(user.id)
+                status = str(member.status)
+            except Exception:
+                logger.exception("could not resolve chat member status")
+                status = ""
+            if status not in ADMIN_STATUSES:
+                await message.reply_text(denied, parse_mode=parse_mode)
+                return None
+            return await handler(update, context)
+
+        return wrapper
+
+    return decorator
+
+
 def safe_handler(handler: Handler) -> Handler:
     """Reply with the generic error message instead of raising out of the handler."""
 
@@ -132,4 +163,4 @@ def safe_handler(handler: Handler) -> Handler:
     return wrapper
 
 
-__all__ = ["admin_only", "requires_message", "safe_handler", "sudo_only"]
+__all__ = ["admin_only", "admin_or_sudo", "requires_message", "safe_handler", "sudo_only"]

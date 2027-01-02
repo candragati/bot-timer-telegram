@@ -66,8 +66,33 @@ async def _delete_source_message(message) -> None:
         pass
 
 
+_SOCIAL_FEATURES = {
+    "api/ig": "ig",
+    "api/fb": "fb",
+    "api/tiktok": "tiktok",
+    "api/twit": "twitter",
+    "api/thread": "threads",
+    "api/capcut": "capcut",
+}
+
+
+def _features_for_url(url: str | None) -> tuple[str, ...]:
+    """Settings fields that must be ON for ``url`` (sosmed master + platform)."""
+    if not url:
+        return ("sosmed",)
+    if _is_youtube(url):
+        return ("youtube",)
+    endpoint = detect_social_endpoint(urlparse(url).hostname)
+    if endpoint == "api/reddit":
+        return ("reddit",)
+    platform = _SOCIAL_FEATURES.get(endpoint or "")
+    if platform:
+        return ("sosmed", platform)
+    return ("sosmed",)
+
+
 async def _legacy_command_allowed(update: Update, context: ContextTypes.DEFAULT_TYPE,
-                                   feature: str = "sosmed") -> bool:
+                                   feature: str | tuple[str, ...] = "sosmed") -> bool:
     """``/cm``, ``/cyt`` and autodl gate.
 
     Sudo users may use them anywhere (DM or any group). Other users only in
@@ -84,10 +109,14 @@ async def _legacy_command_allowed(update: Update, context: ContextTypes.DEFAULT_
         return True
     if chat.type not in ("group", "supergroup"):
         return False
+    features = (feature,) if isinstance(feature, str) else tuple(feature)
     try:
-        return await runtime.services.settings.feature_enabled(chat.id, feature)
+        for item in features:
+            if not await runtime.services.settings.feature_enabled(chat.id, item):
+                return False
+        return True
     except Exception:
-        logger.exception("could not read %s setting", feature)
+        logger.exception("could not read %s setting", features)
         return False
 
 
@@ -234,10 +263,7 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
         reply_target = message.reply_to_message.message_id
         if not url:
             url = _first_url(message.reply_to_message)
-    feature = "sosmed"
-    if url and detect_social_endpoint(urlparse(url).hostname) == "api/reddit":
-        feature = "reddit"
-    if not await _legacy_command_allowed(update, context, feature):
+    if not await _legacy_command_allowed(update, context, _features_for_url(url)):
         return
     if delete_source:
         await _delete_source_message(message)
@@ -360,13 +386,7 @@ async def autodl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
     if not url:
         return
-    if _is_youtube(url):
-        feature = "youtube"
-    elif detect_social_endpoint(urlparse(url).hostname) == "api/reddit":
-        feature = "reddit"
-    else:
-        feature = "sosmed"
-    if not await _legacy_command_allowed(update, context, feature):
+    if not await _legacy_command_allowed(update, context, _features_for_url(url)):
         return
     # Bare "[url]" messages are removed; "args [url]" / "[url] args" stay.
     rest = text.replace(url, "", 1).strip()

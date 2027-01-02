@@ -5,57 +5,54 @@ from typing import Any
 
 from .base import BaseRepository, id_text
 
-#: Columns that may be updated through :meth:`SettingRepository.upsert_field`.
-SETTING_FIELDS = frozenset({"english_day", "asl", "spam", "nsfw", "sosmed", "youtube", "reddit"})
+#: Feature names allowed in ``setting.fitur``.
+SETTING_FIELDS = frozenset({
+    "english_day", "asl", "spam", "nsfw", "sosmed", "youtube", "reddit",
+    "ig", "fb", "tiktok", "twitter", "threads", "capcut",
+})
 
 
 class SettingRepository(BaseRepository):
-    """Per-chat switches (``setting`` table)."""
+    """Per-chat switches (``setting`` table: chat_id, chat_type, fitur, variabel)."""
 
     async def get(self, chat_id: int) -> dict[str, Any] | None:
-        row = await self._db.fetch_one(
-            "SELECT english_day, asl, spam, nsfw, sosmed, youtube, reddit FROM setting WHERE CAST(chat_id AS TEXT) = ?",
+        rows = await self._db.fetch_all(
+            "SELECT fitur, variabel FROM setting WHERE CAST(chat_id AS TEXT) = ?",
             (id_text(chat_id),),
         )
-        if row is None:
+        if not rows:
             return None
-        return {"english_day": row[0], "asl": row[1], "spam": row[2], "nsfw": row[3], "sosmed": row[4], "youtube": row[5], "reddit": row[6]}
+        data: dict[str, Any] = {field: None for field in SETTING_FIELDS}
+        for fitur, variabel in rows:
+            data[fitur] = variabel
+        return data
 
     async def get_english_day(self, chat_id: int) -> str | None:
-        settings = await self.get(chat_id)
-        return settings["english_day"] if settings else None
+        return await self.get_flag(chat_id, "english_day")
 
     async def get_flag(self, chat_id: int, field: str) -> str | None:
         if field not in SETTING_FIELDS:
             raise ValueError(f"unknown setting field: {field}")
-        settings = await self.get(chat_id)
-        return settings[field] if settings else None
+        row = await self._db.fetch_one(
+            "SELECT variabel FROM setting WHERE CAST(chat_id AS TEXT) = ? AND fitur = ?",
+            (id_text(chat_id), field),
+        )
+        return row[0] if row is not None else None
 
     async def upsert_field(self, chat_id: int, chat_type: str, field: str, value: object) -> None:
-        """Insert a settings row or update ``field`` for ``chat_id``."""
+        """Insert or update one ``(chat, fitur)`` row."""
         if field not in SETTING_FIELDS:
             raise ValueError(f"unknown setting field: {field}")
-        # One transaction: two concurrent /setting calls for a new chat would
-        # otherwise both see "no row" and hit the chat_id PRIMARY KEY.
-        async with self._db.transaction() as tx:
-            existing = await tx.fetch_one(
-                "SELECT chat_id FROM setting WHERE CAST(chat_id AS TEXT) = ?",
-                (id_text(chat_id),),
-            )
-            if existing is None:
-                await tx.execute(
-                    f"INSERT INTO setting (chat_id, chat_type, {field}) VALUES (?,?,?)",
-                    (chat_id, chat_type, value),
-                )
-            else:
-                await tx.execute(
-                    f"UPDATE setting SET {field} = ? WHERE CAST(chat_id AS TEXT) = ?",
-                    (value, id_text(chat_id)),
-                )
+        await self._db.execute(
+            "INSERT INTO setting (chat_id, chat_type, fitur, variabel) VALUES (?,?,?,?) "
+            "ON CONFLICT(chat_id, fitur) DO UPDATE SET "
+            "variabel = excluded.variabel, chat_type = excluded.chat_type",
+            (chat_id, chat_type, field, value),
+        )
 
     async def clear_english_day(self, chat_id: int) -> None:
         await self._db.execute(
-            "UPDATE setting SET english_day = NULL WHERE CAST(chat_id AS TEXT) = ?",
+            "DELETE FROM setting WHERE CAST(chat_id AS TEXT) = ? AND fitur = 'english_day'",
             (id_text(chat_id),),
         )
 

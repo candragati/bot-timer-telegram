@@ -241,5 +241,41 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
                 await db.close()
 
 
+class SettingTableMigrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_wide_setting_table_is_migrated_to_eav(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "db.sqlite"
+            con = sqlite3.connect(path)
+            con.execute(
+                "CREATE TABLE setting (chat_id INTEGER PRIMARY KEY, chat_type TEXT, "
+                "english_day TEXT, asl TEXT, spam TEXT, nsfw TEXT)"
+            )
+            con.execute(
+                "INSERT INTO setting (chat_id, chat_type, english_day, asl, spam, nsfw) "
+                "VALUES (-100, 'supergroup', 'Sun', 'ON', NULL, 'OFF')"
+            )
+            con.commit()
+            con.close()
+            db = Database(path)
+            await db.connect()
+            rows = await db.fetch_all(
+                "SELECT chat_id, chat_type, fitur, variabel FROM setting ORDER BY fitur"
+            )
+            self.assertEqual(
+                rows,
+                [
+                    (-100, "supergroup", "asl", "ON"),
+                    (-100, "supergroup", "english_day", "Sun"),
+                    (-100, "supergroup", "nsfw", "OFF"),
+                ],
+            )
+            # idempotent: a second connect does not rebuild anything
+            await db.close()
+            db2 = Database(path)
+            await db2.connect()
+            count = await db2.fetch_one("SELECT COUNT(*) FROM setting")
+            self.assertEqual(count[0], 3)
+            await db2.close()
+
 if __name__ == "__main__":
     unittest.main()

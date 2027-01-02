@@ -97,16 +97,16 @@ class RaceConditionTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_concurrent_setting_upsert_keeps_one_row(self) -> None:
-        """Two /setting calls for a brand-new chat must not collide on the PK."""
+        """Concurrent /setting calls store one EAV row per (chat, fitur)."""
         await asyncio.gather(
             self.repos.settings.upsert_field(-55, "group", "asl", "ON"),
             self.repos.settings.upsert_field(-55, "group", "spam", "ON"),
         )
         rows = await self.db.fetch_all(
-            "SELECT asl, spam FROM setting WHERE CAST(chat_id AS TEXT) = ?", ("-55",)
+            "SELECT fitur, variabel FROM setting WHERE CAST(chat_id AS TEXT) = ? ORDER BY fitur",
+            ("-55",),
         )
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(set(rows[0]), {"ON"})
+        self.assertEqual(rows, [("asl", "ON"), ("spam", "ON")])
 
     async def test_concurrent_set_age_manual_inserts_once(self) -> None:
         """Two concurrent /setUmur for a new user must produce a single row."""
