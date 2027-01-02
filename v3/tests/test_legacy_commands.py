@@ -974,5 +974,23 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("permission", update.effective_message.replies[0])
 
 
+class PingCommandTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ping_replies_pong_then_edits_with_ms(self) -> None:
+        from timerbot.infrastructure.telegram.handlers import status
+
+        h = await BotHarness().start()
+        try:
+            update, context = h.invoke("/ping")
+            await status.ping(update, context)
+            message = update.effective_message
+            self.assertEqual(message.replies, ["pong"])
+            edited = message.replies_to[0].edits
+            self.assertTrue(edited)
+            self.assertTrue(edited[0].startswith("pong — "))
+            self.assertTrue(edited[0].endswith(" ms"))
+        finally:
+            await h.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

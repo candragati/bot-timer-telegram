@@ -86,6 +86,7 @@ def register_handlers(application: Application, settings: Settings) -> None:
         ("setumur", asl.setUmur),
         ("spam", spam.spam),
         ("status", status.status),
+        ("ping", status.ping),
         ("ex_rich_text", example.rich_text),
         ("ex_rich_html", example.rich_html),
         ("ex_html", example.rich_html_legacy),

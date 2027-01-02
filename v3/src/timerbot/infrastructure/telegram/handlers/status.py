@@ -211,3 +211,19 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     ok, _detail = await send_rich(context, message.chat.id, markdown=markdown)
     if not ok:
         await message.reply_text(markdown)
+
+
+async def ping(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """``/ping`` — reply ``pong`` then edit that message with the elapsed ms."""
+    import time
+
+    message = update.effective_message
+    if message is None:
+        return
+    started = time.monotonic()
+    sent = await message.reply_text("pong")
+    elapsed_ms = (time.monotonic() - started) * 1000.0
+    try:
+        await sent.edit_text(f"pong — {elapsed_ms:.0f} ms")
+    except Exception:
+        pass

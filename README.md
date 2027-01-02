@@ -31,7 +31,7 @@ whole group-management feature set. It now lives in [`v3/`](v3/README.md) as a
 | New-member ASL | 10-minute ASL prompt with ban timer, age history validation, `/lupaUmur`, `/setUmur` |
 | Moderation | Spam heuristics with auto-ban, NSFW filter (optional `nudenet`), English-day enforcement with warnings and 24 h mute |
 | Group settings | `/setting en|asl|spam|nsfw <value>` (admins only) |
-| Misc | `/berita` Google News RSS, `/cor` `/corstat` COVID stats + charts and subscriptions, `/status` process report (pm2 list style) + host metrics, `/help*`, admin `/log` (`-show` `-purge`) `/bash` `/eval` `/restart` `/restart_pull` |
+| Misc | `/berita` Google News RSS, `/cor` `/corstat` COVID stats + charts and subscriptions, `/status`, `/ping` process report (pm2 list style) + host metrics, `/help*`, admin `/log` (`-show` `-purge`) `/bash` `/eval` `/restart` `/restart_pull` |
 
 ## Quick start
 
@@ -102,7 +102,7 @@ See [`v3/.env.example`](v3/.env.example) for the annotated list.
 ## Command reference
 
 42 commands are registered by default: the 38 legacy-parity commands plus `/repeat`, `/hapus`,
-`/restart` and `/status`. With the 8 `/ex_*` demos that is 50 command handlers; group 0 holds 52
+`/restart` and `/status`, `/ping`. With the 8 `/ex_*` demos that is 50 command handlers; group 0 holds 52
 handlers in total (plus the callback-query router and the new-members message handler).
 
 ### Timers
@@ -152,7 +152,7 @@ timers. `/agenda` shows ids so members can copy the id they want to remove.
 | Reputation | `/rg <alasan>` (reply), `/rb <alasan>` (reply) |
 | Settings | `/setting en <Sen..Sun\|clear>`, `/setting asl\|spam\|nsfw ON\|OFF[\|UMUR]` |
 | ASL | `/lupaUmur`, `/setUmur <umur>` |
-| Misc | `/berita [id\|en] [kata kunci]`, `/cor <provinsi\|sub\|unsub>`, `/corstat <provinsi>`, `/status`, `/spam` (reply) |
+| Misc | `/berita [id\|en] [kata kunci]`, `/cor <provinsi\|sub\|unsub>`, `/corstat <provinsi>`, `/status`, `/ping`, `/spam` (reply) |
 | Admin (SUDO) | `/allow_chat [chatid,chatid...]` (toggle whitelist for /cm & /cyt; no args = list), `/log [name]`, `/log -cut N [name]`, `/log -show` (rich file list + sizes), `/log -purge`, `/log -trun [name]`, `/bash <cmd>` (live rich edit, throttled), `/eval <python>`, `/restart`, `/restart_pull` |
 | Legacy (opt-in; sudo anywhere, other users only in whitelisted chats, which also auto-download plain links without /cm or /cyt) | `/cm <link>` or `/cm` as a reply to a message containing the link (Instagram/TikTok/Facebook/X/Reddit via the socmed Worker; sends `⏳ processing…`, edits it on error, deletes it after the media), `/cyt` (video card + format buttons; `/cyt <url> --video 1080`, `/cyt <url> --audio [mp3|aac|flac|wav|opus|ogg]` (default opus); downloads stop only after 900 s without progress (`CYT_TIMEOUT` overrides; active downloads keep going), `/usmedia`, `/umedia`, `/itungin` |
 
