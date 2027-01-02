@@ -25,6 +25,7 @@ the restart worked.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime
 import html
 import json
@@ -62,9 +63,14 @@ CHECK_INTERVAL = float(os.environ.get("KANDANG_INTERVAL", "10"))
 ALERT_COOLDOWN = float(os.environ.get("KANDANG_COOLDOWN", "600"))
 #: Wait after ``pm2 restart`` before checking the new status.
 RESTART_SETTLE_SECONDS = 5.0
+#: How long to poll pm2 for ``online`` after a restart before declaring failure.
+ONLINE_WAIT_SECONDS = float(os.environ.get("KANDANG_ONLINE_WAIT", "25"))
 #: A dead process is left to pm2's own autorestart for this long before kandang
 #: steps in with ``pm2 restart`` (pm2 gives up when status stays errored).
 DEAD_GRACE_SECONDS = float(os.environ.get("KANDANG_DEAD_GRACE", "60"))
+#: While the bot process is dead, answer /status /error /ping with this token
+#: (getUpdates is free then; the poller stops before pm2 restart).
+TAKEOVER_ENABLED = os.environ.get("KANDANG_TAKEOVER", "1").strip().lower() not in {"0", "false", "no", "off"}
 
 
 def _now_str() -> str:
@@ -317,6 +323,95 @@ def pm2_health(status: str, hb_age: float | None, stuck_timeout: float = STUCK_T
     return "alive"
 
 
+async def _tg_call(settings: Settings, method: str, payload: dict, timeout: float = 40.0) -> dict:
+    """Raw Bot API call (JSON body); returns ``{}`` on any failure."""
+    if not settings.token:
+        return {}
+    url = f"https://api.telegram.org/bot{settings.token}/{method}"
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(url, data=payload)
+        return response.json()
+    except Exception:
+        return {}
+
+
+async def _pm2_env(settings: Settings, name: str) -> dict:
+    entries = await _pm2_jlist(settings)
+    return (_find_pm2_entry(entries, name) or {}).get("pm2_env") or {}
+
+
+async def dead_status_report(settings: Settings, name: str) -> str:
+    """``/status`` answer while the bot is dead (pm2 facts + error tail)."""
+    env = await _pm2_env(settings, name)
+    hb_age = heartbeat_age(settings)
+    log_path = env.get("pm_err_log_path") or env.get("pm_out_log_path")
+    return format_report(
+        f"🔴 {name} mati — sarbot takeover",
+        status=str(env.get("status") or "unknown"),
+        exit_code=env.get("exit_code"),
+        restarts=env.get("restart_time"),
+        uptime=_pm2_uptime_seconds(env),
+        hb_age=hb_age,
+        log_tail=tail_text(log_path, max_lines=12),
+    )
+
+
+async def dead_error_report(settings: Settings, name: str) -> str:
+    """``/error`` answer while the bot is dead: last lines of the pm2 error log."""
+    env = await _pm2_env(settings, name)
+    log_path = env.get("pm_err_log_path") or env.get("pm_out_log_path")
+    return format_report(
+        f"📄 {name} error log",
+        status=str(env.get("status") or "unknown"),
+        exit_code=env.get("exit_code"),
+        log_tail=tail_text(log_path, max_lines=40, max_chars=3600),
+    )
+
+
+async def takeover_loop(settings: Settings, name: str, stop: asyncio.Event) -> None:
+    """Answer ``/status``, ``/error``, ``/ping`` while ``timerbot31`` is dead.
+
+    Only runs when the bot process is not polling (status != online), so the
+    shared token has no ``getUpdates`` conflict; it stops before a restart.
+    """
+    offset: int | None = None
+    while not stop.is_set():
+        payload: dict = {"timeout": 20}
+        if offset is not None:
+            payload["offset"] = offset
+        result = await _tg_call(settings, "getUpdates", payload, timeout=30.0)
+        if not result.get("ok"):
+            await asyncio.sleep(2)
+            continue
+        for update in result.get("result") or []:
+            offset = int(update.get("update_id", 0)) + 1
+            message = update.get("message") or {}
+            text = (message.get("text") or "").strip()
+            chat_id = (message.get("chat") or {}).get("id")
+            if not chat_id or not text.startswith("/"):
+                continue
+            command = text.split()[0].split("@")[0].lower()
+            if command == "/ping":
+                body = f"pong — sarbot takeover ({name} mati)"
+            elif command in {"/status", "/kandang", "/sarbot"}:
+                body = await dead_status_report(settings, name)
+            elif command in {"/error", "/log"}:
+                body = await dead_error_report(settings, name)
+            else:
+                continue
+            await _tg_call(
+                settings,
+                "sendMessage",
+                {
+                    "chat_id": chat_id,
+                    "text": body,
+                    "parse_mode": "HTML",
+                    "reply_to_message_id": message.get("message_id"),
+                },
+            )
+
+
 async def monitor_pm2(settings: Settings, name: str) -> None:
     """Watch the pm2-managed bot: report why it crashed/stuck, restart when needed.
 
@@ -331,14 +426,42 @@ async def monitor_pm2(settings: Settings, name: str) -> None:
     last_alert = 0.0
     last_restarts: int | None = None
     dead_since: float | None = None
+    takeover_task: asyncio.Task | None = None
+    takeover_stop = asyncio.Event()
+
+    async def _stop_takeover() -> None:
+        nonlocal takeover_task, takeover_stop
+        if takeover_task is not None:
+            takeover_stop.set()
+            takeover_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await takeover_task
+            takeover_task = None
+            takeover_stop = asyncio.Event()
+
+    async def _start_takeover() -> None:
+        nonlocal takeover_task
+        if not TAKEOVER_ENABLED or takeover_task is not None:
+            return
+        takeover_task = asyncio.create_task(takeover_loop(settings, name, takeover_stop))
+
+    async def _wait_online(timeout: float | None = None) -> tuple[str, dict]:
+        """Poll pm2 until the process is online (pm2 restart takes a few seconds)."""
+        deadline = time.monotonic() + (ONLINE_WAIT_SECONDS if timeout is None else timeout)
+        status2, env2 = "unknown", {}
+        while True:
+            entries = await _pm2_jlist(settings)
+            env2 = (_find_pm2_entry(entries, name) or {}).get("pm2_env") or {}
+            status2 = str(env2.get("status") or "unknown")
+            if status2 == "online" or time.monotonic() >= deadline:
+                return status2, env2
+            await asyncio.sleep(1.0)
 
     async def _restart_and_confirm() -> None:
         nonlocal last_restarts
         await _pm2_restart(settings, name)
         await asyncio.sleep(RESTART_SETTLE_SECONDS)
-        entries = await _pm2_jlist(settings)
-        env2 = (_find_pm2_entry(entries, name) or {}).get("pm2_env") or {}
-        status2 = str(env2.get("status") or "unknown")
+        status2, env2 = await _wait_online()
         if status2 == "online":
             await send_telegram_message(
                 settings,
@@ -346,10 +469,18 @@ async def monitor_pm2(settings: Settings, name: str) -> None:
                 html_mode=True,
             )
         else:
+            log_path = env2.get("pm_err_log_path") or env2.get("pm_out_log_path")
             await send_telegram_message(
                 settings,
-                f"⚠️ <b>{html.escape(name)}</b> masih "
-                f"<code>{html.escape(status2)}</code> setelah restart.",
+                format_report(
+                    f"⚠️ {name} masih {status2} setelah restart",
+                    status=status2,
+                    exit_code=env2.get("exit_code"),
+                    restarts=env2.get("restart_time"),
+                    uptime=_pm2_uptime_seconds(env2),
+                    hb_age=heartbeat_age(settings),
+                    log_tail=tail_text(log_path),
+                ),
                 html_mode=True,
             )
         last_restarts = env2.get("restart_time")
@@ -368,6 +499,7 @@ async def monitor_pm2(settings: Settings, name: str) -> None:
                     alerted = "missing"
                 last_restarts = None
                 dead_since = None
+                await _stop_takeover()
             else:
                 env = entry.get("pm2_env") or {}
                 status = str(env.get("status") or "unknown")
@@ -421,6 +553,7 @@ async def monitor_pm2(settings: Settings, name: str) -> None:
                         alerted = None
                         restarted = True
                 elif health == "dead":
+                    await _start_takeover()
                     if dead_since is None:
                         dead_since = now
                     if alerted != "dead" or now - last_alert > ALERT_COOLDOWN:
@@ -442,11 +575,13 @@ async def monitor_pm2(settings: Settings, name: str) -> None:
                     if now - dead_since >= DEAD_GRACE_SECONDS:
                         # pm2 did not bring it back (errored/stopped): step in.
                         logger.warning("%s masih mati %.0f dtk; pm2 restart", name, now - dead_since)
+                        await _stop_takeover()
                         await _restart_and_confirm()
                         dead_since = None
                         alerted = None
                         restarted = True
                 else:
+                    await _stop_takeover()
                     dead_since = None
                     if alerted is not None:
                         await send_telegram_message(

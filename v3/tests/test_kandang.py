@@ -150,6 +150,44 @@ class MonitorPm2Tests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("online lagi setelah restart", messages[1][0])
 
 
+class StillErroredTests(unittest.IsolatedAsyncioTestCase):
+    async def test_still_errored_after_restart_shows_reason(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "err.log").write_text("telegram.error.Conflict: terminated\n", encoding="utf-8")
+            settings = Settings(token="1:T", base_dir=base, bot_chat_id=42,
+                                pm2_process_name="timerbot31")
+            dead = {"pm2_env": {"name": "timerbot31", "status": "errored", "exit_code": 1,
+                                "restart_time": 12, "pm_err_log_path": str(base / "err.log")}}
+            messages: list[str] = []
+
+            async def fake_jlist(_settings):
+                return [dead]
+
+            async def fake_restart(_settings, name):
+                return None
+
+            async def fake_send(_settings, message, *, html_mode=False):
+                messages.append(message)
+
+            with patch.object(kandang, "_pm2_jlist", fake_jlist), \
+                 patch.object(kandang, "_pm2_restart", fake_restart), \
+                 patch.object(kandang, "send_telegram_message", fake_send), \
+                 patch.object(kandang, "CHECK_INTERVAL", 0.01), \
+                 patch.object(kandang, "RESTART_SETTLE_SECONDS", 0.01), \
+                 patch.object(kandang, "DEAD_GRACE_SECONDS", 0.0), \
+                 patch.object(kandang, "ONLINE_WAIT_SECONDS", 0.0):
+                task = asyncio.create_task(kandang.monitor_pm2(settings, "timerbot31"))
+                await asyncio.sleep(0.05)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+            self.assertTrue(any("masih errored setelah restart" in m for m in messages))
+            still = next(m for m in messages if "masih errored setelah restart" in m)
+            self.assertIn("exit: <code>1</code>", still)
+            self.assertIn("Conflict", still)
+
 class DeadGraceTests(unittest.IsolatedAsyncioTestCase):
     async def test_dead_within_grace_only_reports_no_restart(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -264,6 +302,52 @@ class CrashDetectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("timerbot31 crash", messages[0])
             self.assertIn("exit: <code>1</code>", messages[0])
             self.assertIn("TimedOut", messages[0])
+
+class TakeoverTests(unittest.IsolatedAsyncioTestCase):
+    async def test_takeover_answers_status_error_ping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            settings = Settings(token="1:T", base_dir=base, bot_chat_id=42,
+                                pm2_process_name="timerbot31")
+            entry = {"pm2_env": {"name": "timerbot31", "status": "errored",
+                                 "exit_code": 1, "restart_time": 9,
+                                 "pm_err_log_path": str(base / "err.log")}}
+            (base / "err.log").write_text("Traceback: boom\n", encoding="utf-8")
+
+            updates = [
+                {"update_id": 10, "message": {"text": "/ping", "chat": {"id": 42}, "message_id": 1}},
+                {"update_id": 11, "message": {"text": "/status", "chat": {"id": 42}, "message_id": 2}},
+                {"update_id": 12, "message": {"text": "/error", "chat": {"id": 42}, "message_id": 3}},
+                {"update_id": 13, "message": {"text": "hello", "chat": {"id": 42}, "message_id": 4}},
+            ]
+            sent: list[dict] = []
+            stop = asyncio.Event()
+            calls = {"get": 0}
+
+            async def fake_tg_call(_settings, method, payload, timeout=40.0):
+                if method == "getUpdates":
+                    calls["get"] += 1
+                    if calls["get"] == 1:
+                        return {"ok": True, "result": updates}
+                    stop.set()
+                    return {"ok": True, "result": []}
+                if method == "sendMessage":
+                    sent.append(payload)
+                return {"ok": True}
+
+            async def fake_jlist(_settings):
+                return [entry]
+
+            with patch.object(kandang, "_tg_call", fake_tg_call), \
+                 patch.object(kandang, "_pm2_jlist", fake_jlist):
+                await asyncio.wait_for(kandang.takeover_loop(settings, "timerbot31", stop), 5)
+
+            self.assertEqual(len(sent), 3)
+            self.assertIn("pong — sarbot takeover", sent[0]["text"])
+            self.assertIn("timerbot31 mati — sarbot takeover", sent[1]["text"])
+            self.assertIn("error log", sent[2]["text"])
+            self.assertIn("Traceback: boom", sent[2]["text"])
+            self.assertEqual(sent[0]["chat_id"], 42)
 
 if __name__ == "__main__":
     unittest.main()

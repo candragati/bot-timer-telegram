@@ -465,7 +465,12 @@ These are bugs in master that would crash or misbehave; feature intent is kept:
   - status not `online` → HTML report (status, exit code/signal, restarts, last
     uptime, heartbeat age, error-log tail); pm2 owns the autorestart, kandang
     only runs `pm2 restart <name>` when it stays dead longer than
-    `KANDANG_DEAD_GRACE` (60 s);
+    `KANDANG_DEAD_GRACE` (60 s); after a restart it polls up to
+    `KANDANG_ONLINE_WAIT` (25 s) for `online`, and the "masih <status> setelah
+    restart" report carries the same exit code + error-log tail;
+  - while the bot is dead (`KANDANG_TAKEOVER`, default on) kandang answers
+    `/status`, `/error`, `/ping` itself via `getUpdates` (free when the bot is
+    not polling; stopped before the restart);
   - `online` but heartbeat older than `KANDANG_STUCK_TIMEOUT` (90 s) → report
     STUCK + `pm2 restart` right away;
   - `restart_time` bumped (pm2 auto-restarted a crash) → report the crash with

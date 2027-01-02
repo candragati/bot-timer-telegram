@@ -96,6 +96,9 @@ def _proc_rows(info: dict[str, Any]) -> list[str]:
         watching = "enabled" if pm2["pm2_watching"] else "disabled"
         rows.append(f"| watching | `{watching}` |")
     rows.append(f"| thread | `{info.get('process_threads') or 0}` |")
+    hb_age = info.get("heartbeat_age")
+    if hb_age is not None:
+        rows.append(f"| heartbeat | `{hb_age:.0f}` dtk lalu (event loop) |")
     python_version = info.get("python") or "unknown"
     rows.append(f"| python · SQLite | `{python_version}` · `{info.get('sqlite', 'unknown')}` |")
     started = info.get("process_started_at")
@@ -218,6 +221,9 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     info["pid"] = os.getpid()
     info["pm2_process"] = settings.pm2_process_name
     info["location"] = await asyncio.to_thread(systeminfo.collect_location)
+    from timerbot.heartbeat import heartbeat_age
+
+    info["heartbeat_age"] = heartbeat_age(settings.base_dir)
     info["collected_at"] = datetime.datetime.now().isoformat(timespec="seconds")
     markdown = render_status(info)
     ok, _detail = await send_rich(context, message.chat.id, markdown=markdown)

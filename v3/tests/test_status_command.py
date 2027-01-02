@@ -158,6 +158,13 @@ class StatusRenderTests(unittest.TestCase):
 
 
 class HumanFormatTests(unittest.TestCase):
+    def test_render_status_shows_heartbeat_age(self) -> None:
+        info = dict(FULL_INFO)
+        info["heartbeat_age"] = 2.4
+        markdown = status.render_status(info)
+        self.assertIn("| heartbeat | `2` dtk lalu (event loop) |", markdown)
+        self.assertNotIn("heartbeat", status.render_status(dict(FULL_INFO)))
+
     def test_country_flag(self) -> None:
         self.assertEqual(systeminfo.country_flag("ID"), "\U0001F1EE\U0001F1E9")
         self.assertEqual(systeminfo.country_flag("sg"), "\U0001F1F8\U0001F1EC")
