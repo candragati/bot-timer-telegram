@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Awaitable, Callable
+from typing import Awaitable, Callable
 
 from telegram import Update
 from telegram.ext import ApplicationHandlerStop, ContextTypes

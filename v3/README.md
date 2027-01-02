@@ -171,8 +171,9 @@ v3/
 │           ├── messenger.py           MessengerPort adapter over Bot (+ UnboundMessenger)
 │           ├── jobs.py                timer-poll (1 s), timer-purge (03:00), corona-poll (5 min), daily-backup (18:00)
 │           ├── compat.py              forward_origin helpers (replace Message.forward_from)
+│           ├── cooldown.py            per-user message cooldown gate (handler group -1)
 │           └── handlers/              thin presentation layer (17 modules)
-│               ├── __init__.py        register_handlers() — 42 commands + message groups 1-8
+│               ├── __init__.py        register_handlers() — 42 commands + message groups -1-8
 │               ├── timer.py           /start /set /repeat /hitung /agenda /hapus + prayer
 │               ├── admin.py           /log (one file) /eval /bash (live rich stream) /restart /restart_pull
 │               └── ../live.py          LiveRichMessage: throttled rich edit for long commands
@@ -181,7 +182,7 @@ v3/
 │               ├── asl.py, langdetect.py, spam.py, nsfw.py, berita.py, kawal_corona.py
 │               ├── bantuan.py         /help /help_qotd /help_timer /help_jadwal_sholat
 │               ├── legacy.py          opt-in: /cm /cyt (yt-dlp card) /usmedia /umedia /itungin
-└── tests/                             offline unittest suite (511 tests)
+└── tests/                             offline unittest suite (615 tests)
 ```
 
 ### Layers and dependency rule
@@ -289,6 +290,14 @@ Handlers obtain it with `get_runtime(context)` from `bot_data[RUNTIME_KEY]`.
   `run_polling(drop_pending_updates=...)`, so updates that queued while the bot
   was offline are discarded instead of being replayed as a burst of old
   commands; set `false` to process the backlog after an outage.
+* **Per-user message cooldown:** `infrastructure/telegram/cooldown.py` registers
+  a `MessageHandler(filters.ALL, ...)` in handler group **-1** (added before
+  group 0, because PTB iterates handler groups in insertion order). One message
+  per user per `MESSAGE_COOLDOWN_SECONDS` (default 3, `0` disables) is
+  dispatched; further messages inside the window raise
+  `ApplicationHandlerStop` so every later group is skipped. Key is
+  `effective_user.id`, falling back to `sender_chat.id` then the chat id.
+  Callback queries are not message updates and stay outside the gate.
 * **Bot API endpoint:** the PTB `Application` always polls and sends through the
   official `https://api.telegram.org` endpoint (lowest latency). `BOT_API_URL`
   (optional, e.g. `http://127.0.0.1:8082/` for a `--local` Local Bot API Server)
@@ -511,7 +520,7 @@ python -m compileall -q src scripts
 python -m pyflakes src scripts tests             # clean
 ```
 
-Result on this branch: **511 tests, OK** (coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
+Result on this branch: **615 tests, OK** (2 skipped; coverage ~68% of `src/timerbot`), pyflakes clean, compileall clean.
 Coverage includes:
 
 | File | Focus |
@@ -522,7 +531,8 @@ Coverage includes:
 | `test_timers.py` | `TimerService`: schedule, repeat guards (min interval, empty message, per-user limit), ownership-enforced cancel, cancel-all, agenda overdue logic, complete/reschedule |
 | `test_timer_delivery.py` | fake-bot delivery: plain message, repeating reschedule + second fire + `/hapus` stop, sholat template, ban, failed ban |
 | `test_commands_timer.py` | handler-level `/set`, `/repeat`, `/agenda`, `/hapus`, `/hapus all` flows through services to replies |
-| `test_registration.py` | offline `build_application`: 42 commands (38 legacy parity + `/repeat` + `/hapus` + `/restart` + `/status`), handler groups 0–8, job names, runtime wiring, opt-in legacy commands |
+| `test_registration.py` | offline `build_application`: 42 commands (38 legacy parity + `/repeat` + `/hapus` + `/restart` + `/status`), handler groups -1–8, job names, runtime wiring, opt-in legacy commands |
+| `test_message_cooldown.py` | per-user message cooldown: window/drop/per-user isolation, sender-chat fallback, `ApplicationHandlerStop`, `MESSAGE_COOLDOWN_SECONDS` parsing, group -1 gate registration |
 
 Also verified manually: ReportLab PDF build, Quart `GET /` with the template,
 script modules import in a subprocess, `timerbot31.py`/`config.py` shims import.

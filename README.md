@@ -92,6 +92,7 @@ See [`v3/.env.example`](v3/.env.example) for the annotated list.
 | `PM2_PROCESS_NAME` | none | When set, `/restart` and `/restart_pull` call `pm2 restart <name>` instead of `os.execl` |
 | `PM2_BIN` | `pm2` | PM2 executable path (set an absolute path when PATH is minimal) |
 | `TIMER_DONE_RETENTION_DAYS` | `7` | Daily 03:00 sweep deletes `daftar_timer` rows with `done = 1` older than N days; `0` disables it |
+| `MESSAGE_COOLDOWN_SECONDS` | `3` | Per-user message cooldown: only the first message from a user inside N seconds is served; the rest of a burst is dropped across all handler groups; `0` disables it |
 | `GITHUB_WEBHOOK_SECRET` | none | HMAC secret for the GitHub push webhook (enables the receiver together with the port below) |
 | `GITHUB_WEBHOOK_PORT` | none | Port the bot listens on for `POST /api/git_webhook` |
 | `GITHUB_NOTIFY_CHAT_ID` | `BOT_CHAT_ID` | Chat that receives GitHub push notifications |
@@ -156,12 +157,14 @@ timers. `/agenda` shows ids so members can copy the id they want to remove.
 | Admin (SUDO) | `/allow_chat [chatid,chatid...]` (toggle whitelist for /cm & /cyt; no args = list), `/log [name]`, `/log -cut N [name]`, `/log -show` (rich file list + sizes), `/log -purge`, `/log -trun [name]`, `/bash <cmd>` (live rich edit, throttled), `/eval <python>`, `/restart`, `/restart_pull` |
 | Legacy (opt-in; sudo anywhere, other users only in whitelisted chats, which also auto-download plain links without /cm or /cyt) | `/cm <link>` or `/cm` as a reply to a message containing the link (Instagram/TikTok/Facebook/X/Reddit via the socmed Worker; sends `⏳ processing…`, edits it on error, deletes it after the media), `/cyt` (video card + format buttons; `/cyt <url> --video 1080`, `/cyt <url> --audio [mp3|aac|flac|wav|opus|ogg]` (default opus); downloads stop only after 900 s without progress (`CYT_TIMEOUT` overrides; active downloads keep going), `/usmedia`, `/umedia`, `/itungin` |
 
-Automatic behaviour (message handler groups, unchanged from master):
-new members get the ASL prompt (group 0), mentions/replies to AFK members are
-answered (group 1), non-English messages on the English day are warned/muted
-(group 2), messages are recorded while `/baca` is active (group 3), any message
-clears AFK (group 4), ASL answers are parsed (group 5), spam is auto-banned when
-`setting spam ON` (group 7), NSFW media is deleted when `setting nsfw ON` (group 8).
+Automatic behaviour (message handler groups, unchanged from master): a per-user
+message cooldown gate (group -1) serves only the first message of a burst and
+drops the rest, then new members get the ASL prompt (group 0), mentions/replies
+to AFK members are answered (group 1), non-English messages on the English day
+are warned/muted (group 2), messages are recorded while `/baca` is active
+(group 3), any message clears AFK (group 4), ASL answers are parsed (group 5),
+spam is auto-banned when `setting spam ON` (group 7), NSFW media is deleted when
+`setting nsfw ON` (group 8).
 
 ## Architecture
 
@@ -210,8 +213,9 @@ bot-timer-telegram/
     │           ├── messenger.py    MessengerPort adapter over Bot
     │           ├── jobs.py         timer-poll, timer-purge, corona-poll, daily-backup
     │           ├── compat.py       forward_origin helpers
+    │           ├── cooldown.py     per-user message cooldown gate (handler group -1)
     │           └── handlers/       thin presentation layer (17 modules)
-    └── tests/                      unittest suite (offline, 511 tests)
+    └── tests/                      unittest suite (offline, 615 tests)
 ```
 
 Dependency rule: `domain` ← `application` ← `infrastructure` ← `app`. Handlers
@@ -222,7 +226,7 @@ runtime container and render the result.
 
 ```bash
 cd v3
-python -m unittest discover -s tests -t . -v   # stdlib unittest (511 tests, offline)
+python -m unittest discover -s tests -t . -v   # stdlib unittest (615 tests, offline)
 python -m compileall -q src scripts            # syntax check
 python -m pyflakes src scripts tests           # lint
 # with dev extras (pip install -e ".[dev]"):

@@ -558,7 +558,6 @@ def _render_pillow(
 
     title_font = _font(48, bold=True, base_dir=base_dir)
     sub_font = _font(20, base_dir=base_dir)
-    name_font = _font_for_text(name, 48, base_dir, bold=True)
     tier_font = _font(28, bold=True, base_dir=base_dir)
     small_font = _font(20, base_dir=base_dir)
     count_font = _font(24, bold=True, base_dir=base_dir)

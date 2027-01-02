@@ -7,7 +7,6 @@ call. Values are plain strings; callers keep the key names in one place.
 from __future__ import annotations
 
 import datetime
-import json
 
 from .base import BaseRepository
 

@@ -521,7 +521,6 @@ async def autodl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     whose ``sosmed`` setting is not OFF (default ON). Messages that start with
     ``/`` are left to the normal command handlers, and bot accounts are ignored.
     """
-    runtime = get_runtime(context)
     message = update.effective_message
     chat = update.effective_chat
     user = update.effective_user

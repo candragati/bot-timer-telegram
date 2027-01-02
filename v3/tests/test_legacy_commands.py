@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 from timerbot.infrastructure.integrations import youtube
 
-from timerbot.infrastructure.telegram.handlers import admin, legacy, media
+from timerbot.infrastructure.telegram.handlers import legacy, media
 from tests.support import BotHarness, FakeChat, FakeMessage, FakeUser
 
 
