@@ -878,6 +878,61 @@ class LegacyGateTests(unittest.IsolatedAsyncioTestCase):
             await legacy.cyt(update, context)
         self.assertEqual(calls[0]["url"], "https://youtu.be/abc")
 
+    async def test_autodl_bare_url_deletes_message(self) -> None:
+        client = FakeLegacyClient(
+            get=FakeResponse({"success": True, "caption": "cap", "media": [{"url": "https://cdn.test/1.jpg"}]})
+        )
+        self.h.runtime.integrations.legacy = SimpleNamespace(client=client)
+        self.h.runtime.settings = replace(
+            self.h.runtime.settings, api_socmed_base="http://api.test"
+        )
+        self.h.chat = FakeChat(-1001162202776)
+        update, context = self.h.invoke("https://www.instagram.com/p/abc/")
+        await legacy.autodl(update, context)
+        self.assertTrue(update.effective_message.deleted)
+        self.assertTrue(client.calls)
+
+    async def test_autodl_url_with_args_keeps_message(self) -> None:
+        client = FakeLegacyClient(
+            get=FakeResponse({"success": True, "caption": "cap", "media": [{"url": "https://cdn.test/1.jpg"}]})
+        )
+        self.h.runtime.integrations.legacy = SimpleNamespace(client=client)
+        self.h.runtime.settings = replace(
+            self.h.runtime.settings, api_socmed_base="http://api.test"
+        )
+        self.h.chat = FakeChat(-1001162202776)
+        update, context = self.h.invoke("https://www.instagram.com/p/abc/ lihat ini")
+        await legacy.autodl(update, context)
+        self.assertFalse(update.effective_message.deleted)
+        self.assertTrue(client.calls)
+
+    async def test_cm_command_always_deletes_message(self) -> None:
+        client = FakeLegacyClient(
+            get=FakeResponse({"success": True, "caption": "cap", "media": [{"url": "https://cdn.test/1.jpg"}]})
+        )
+        self.h.runtime.integrations.legacy = SimpleNamespace(client=client)
+        self.h.runtime.settings = replace(
+            self.h.runtime.settings, api_socmed_base="http://api.test"
+        )
+        self.h.user = FakeUser(self.h.sudo_id, "owner")
+        self.h.chat = FakeChat(-1001162202776)
+        update, context = self.h.invoke(
+            "/cm https://www.instagram.com/p/abc/", ["https://www.instagram.com/p/abc/"]
+        )
+        await legacy.cm(update, context)
+        self.assertTrue(update.effective_message.deleted)
+
+    async def test_cyt_command_always_deletes_message(self) -> None:
+        async def fake_ytdlp(update, context, url, **kwargs):
+            return None
+
+        self.h.user = FakeUser(self.h.sudo_id, "owner")
+        self.h.chat = FakeChat(-1001162202776)
+        update, context = self.h.invoke("/cyt https://youtu.be/abc", ["https://youtu.be/abc"])
+        with patch.object(legacy, "_ytdlp_download", side_effect=fake_ytdlp):
+            await legacy.cyt(update, context)
+        self.assertTrue(update.effective_message.deleted)
+
     async def test_autodl_ignored_outside_whitelist(self) -> None:
         client = FakeLegacyClient(get=FakeResponse({"success": True, "media": []}))
         self.h.runtime.integrations.legacy = SimpleNamespace(client=client)

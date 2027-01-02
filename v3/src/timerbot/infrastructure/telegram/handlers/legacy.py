@@ -58,6 +58,14 @@ def _first_url(message) -> str | None:
     return extract_first_url(text, link_urls)
 
 
+async def _delete_source_message(message) -> None:
+    """Remove the triggering message (command or bare link) before processing."""
+    try:
+        await message.delete()
+    except Exception:
+        pass
+
+
 async def _legacy_command_allowed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     """``/cm`` and ``/cyt`` gate.
 
@@ -206,7 +214,8 @@ async def _delete_status(status_msg) -> None:
         pass
 
 
-async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
+             delete_source: bool = True) -> None:
     """``/cm`` — download media from a social-media link in the message."""
     runtime = get_runtime(context)
     settings = runtime.settings
@@ -216,6 +225,8 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if not await _legacy_command_allowed(update, context):
         return
+    if delete_source:
+        await _delete_source_message(message)
     url = _first_url(message)
     reply_target = message.message_id
     if message.reply_to_message is not None:
@@ -303,11 +314,7 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     await asyncio.to_thread(handle.close)
         except Exception:
             logger.exception("tiktok slideshow failed")
-    if (message.text or "").lstrip().startswith("/cm") and len((message.text or "").split()) < 2:
-        try:
-            await message.delete()
-        except Exception:
-            pass
+
 
 
 async def autodl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -344,11 +351,14 @@ async def autodl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
     if not url:
         return
-    logger.info("autodl chat=%s user=%s url=%s", chat.id, user.id, url)
+    # Bare "[url]" messages are removed; "args [url]" / "[url] args" stay.
+    rest = text.replace(url, "", 1).strip()
+    bare_url = not rest and len(_all_urls(message)) == 1
+    logger.info("autodl chat=%s user=%s url=%s delete=%s", chat.id, user.id, url, bare_url)
     if _is_youtube(url):
-        await cyt(update, context)
+        await cyt(update, context, delete_source=bare_url)
     else:
-        await cm(update, context)
+        await cm(update, context, delete_source=bare_url)
 
 
 def _all_urls(message) -> list[str]:
@@ -823,7 +833,8 @@ async def _stored_cookies(runtime) -> str | None:
     return path
 
 
-async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
+              delete_source: bool = True) -> None:
     """``/cyt`` — download a YouTube video and show the metadata card.
 
     The card matches the reference layout: video with a metadata caption
@@ -841,6 +852,8 @@ async def cyt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if not await _legacy_command_allowed(update, context):
         return
+    if delete_source:
+        await _delete_source_message(message)
     args = list(context.args or [])
     if "--cookies" in args:
         stored = await _store_cookies(update, context, args)
