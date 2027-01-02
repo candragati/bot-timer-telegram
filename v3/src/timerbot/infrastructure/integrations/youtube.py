@@ -2151,6 +2151,46 @@ def format_size(size: object) -> str:
     return f"{size / 1024:.0f} KB"
 
 
+def build_caption_html(
+    *,
+    title: str,
+    channel: str = "",
+    upload_date: str = "",
+    duration: object = None,
+    view_count: object = None,
+    filesize: object = None,
+    audio_only: bool = False,
+    audio_format: str = "",
+    height: int | None = None,
+    url: str | None = None,
+) -> str:
+    """Rich-message HTML caption: hyperlinked title + metadata lines."""
+    from html import escape
+
+    def esc(value: object) -> str:
+        return escape(str(value or ""), quote=False)
+
+    title_text = esc((title or "N/A")[:200])
+    if url:
+        head = f'<a href="{escape(url, quote=True)}"><b>🎬 {title_text}</b></a>'
+    else:
+        head = f"<b>🎬 {title_text}</b>"
+    lines = [
+        head,
+        f"📺 Channel: {esc(channel or 'N/A')[:120]}",
+        f"📅 Uploaded: {esc(format_upload_date(upload_date))}",
+        f"⏱ Duration: {esc(format_duration(duration))}",
+        f"👁 Views: {esc(format_views(view_count))}",
+    ]
+    if audio_only:
+        lines.append(f"🎵 Format: Audio only ({esc((audio_format or 'audio').upper())})")
+    elif height:
+        lines.append(f"📺 Format: Video {height}p")
+    if filesize:
+        lines.append(f"📦 Size: {esc(format_size(filesize))}")
+    return "<br>".join(lines)
+
+
 def build_caption(
     *,
     title: str,

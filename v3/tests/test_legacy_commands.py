@@ -1204,6 +1204,17 @@ class RichCaptionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("<blockquote expandable>baris satu<br>baris dua</blockquote>", caption)
 
+    def test_youtube_caption_html_hyperlinks_title(self) -> None:
+        from timerbot.infrastructure.integrations import youtube as youtube_module
+
+        html = youtube_module.build_caption_html(
+            title="A & B", channel="chan", duration=125, view_count=1000,
+            filesize=2 * 1024 * 1024, height=720, url="https://youtu.be/x",
+        )
+        self.assertIn('<a href="https://youtu.be/x"><b>🎬 A &amp; B</b></a>', html)
+        self.assertIn("Video 720p", html)
+        self.assertIn("2.0 MB", html)
+
     async def test_cm_single_media_uses_rich_caption(self) -> None:
         client = FakeLegacyClient(
             get=FakeResponse({
@@ -1246,15 +1257,64 @@ class RichCaptionTests(unittest.IsolatedAsyncioTestCase):
                 rich_calls.append({"chat_id": chat_id, **kwargs})
                 return True, ""
 
+            from timerbot.infrastructure.integrations import youtube as youtube_module
+
+            caption_html = youtube_module.build_caption_html(
+                title="Judul", channel="chan", duration=10, url="https://youtu.be/x"
+            )
             with patch.object(legacy, "send_rich_media", side_effect=fake_rich):
                 await legacy._send_youtube_media(
                     context, update.effective_message, path, "**🎬 Judul**", None, None,
+                    caption_html=caption_html,
                     duration=10, audio=False, title="Judul", performer="chan", reply=False,
                 )
         self.assertEqual(len(rich_calls), 1)
         self.assertEqual(rich_calls[0]["items"][0]["kind"], "video")
-        self.assertIn("**🎬 Judul**", rich_calls[0]["markdown"])
+        self.assertIn("https://youtu.be/x", rich_calls[0]["html"])
+        self.assertIn("<b>🎬 Judul</b>", rich_calls[0]["html"])
         self.assertFalse(any(name == "send_video" for name, _a, _k in self.h.bot.calls))
+
+    async def test_youtube_audio_uses_rich_caption(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from timerbot.infrastructure.integrations import youtube as youtube_module
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a.mp3"
+            path.write_bytes(b"ID3\x04\x00")
+            update, context = self.h.invoke("/x")
+            rich_calls: list[dict] = []
+
+            async def fake_rich(context, chat_id, **kwargs):
+                rich_calls.append({"chat_id": chat_id, **kwargs})
+                return True, ""
+
+            caption_html = youtube_module.build_caption_html(
+                title="Judul", channel="chan", audio_only=True, audio_format="mp3", url="https://youtu.be/x"
+            )
+            with patch.object(legacy, "send_rich_media", side_effect=fake_rich):
+                await legacy._send_youtube_media(
+                    context, update.effective_message, path, "**🎬 Judul**", None, None,
+                    caption_html=caption_html,
+                    audio=True, title="Judul", performer="chan", reply=False,
+                )
+        self.assertEqual(len(rich_calls), 1)
+        self.assertEqual(rich_calls[0]["items"][0]["kind"], "audio")
+        self.assertIn("Audio only (MP3)", rich_calls[0]["html"])
+        self.assertFalse(any(name == "send_audio" for name, _a, _k in self.h.bot.calls))
+
+    def test_multi_media_refs_use_slideshow(self) -> None:
+        from timerbot.infrastructure.telegram.rich import _with_media_refs
+
+        media = [
+            {"id": "m0", "media": {"type": "photo", "media": "attach://m0"}},
+            {"id": "m1", "media": {"type": "photo", "media": "attach://m1"}},
+        ]
+        html = _with_media_refs("caption", media, "html")
+        self.assertIn("<tg-slideshow>", html)
+        self.assertEqual(html.count("<img"), 2)
+        self.assertIn("caption", html)
 
 class PingCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_ping_replies_pong_then_edits_with_ms(self) -> None:

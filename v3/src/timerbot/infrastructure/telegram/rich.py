@@ -123,7 +123,14 @@ def _with_media_refs(content: str, media: list[dict], mode: str = "markdown") ->
             refs.append(f"![media](tg://{kind}?id={media_id})")
     if not refs:
         return content
-    prefix = "\n".join(refs) if mode == "html" else "\n\n".join(refs)
+    if len(refs) > 1:
+        prefix = (
+            "<tg-slideshow>" + "".join(refs) + "</tg-slideshow>"
+            if mode == "html"
+            else "<tg-slideshow>\n\n" + "\n\n".join(refs) + "\n\n</tg-slideshow>"
+        )
+    else:
+        prefix = refs[0]
     return f"{prefix}\n{content}" if content else prefix
 
 

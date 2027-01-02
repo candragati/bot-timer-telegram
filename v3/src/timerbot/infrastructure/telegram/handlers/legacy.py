@@ -368,7 +368,7 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
         return
     medias = _to_input_media(items)
     sent_rich = False
-    if len(items) == 1:
+    if items:
         try:
             sent_rich, _detail = await send_rich_media(
                 context,
@@ -380,7 +380,7 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
                     fullname=payload.get("fullname"),
                     platform=_PLATFORM_NAMES.get(sosmed or "", (sosmed or "").split("/")[-1]),
                 ),
-                items=[{"kind": items[0]["kind"], "url": items[0]["url"]}],
+                items=[{"kind": item["kind"], "url": item["url"]} for item in items],
                 reply_to_message_id=reply_target,
             )
         except Exception:
@@ -1225,6 +1225,18 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
             audio_format=audio_format or "",
             height=None if audio_format else height,
         )
+        caption_html = youtube.build_caption_html(
+            title=download.title or info.title or strip_query(url),
+            channel=download.channel or info.channel,
+            upload_date=download.upload_date or info.upload_date,
+            duration=download.duration or info.duration,
+            view_count=download.view_count if download.view_count is not None else info.view_count,
+            filesize=download.filesize,
+            audio_only=bool(audio_format),
+            audio_format=audio_format or "",
+            height=None if audio_format else height,
+            url=watch or url,
+        )
         markup = youtube.build_keyboard(video_id, watch, user.id if user else None) if video_id else None
         upload_started = time.monotonic()
         await live.flush(
@@ -1232,6 +1244,7 @@ async def _ytdlp_download(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
         )
         await _send_youtube_media(
             context, message, download.path, caption, markup, thumbnail,
+            caption_html=caption_html,
             duration=download.duration, audio=bool(audio_format),
             title=download.title, performer=download.channel,
             tracker=live, label=label, reply=not source_deleted,
@@ -1300,6 +1313,7 @@ async def _send_youtube_media(
     markup: dict | None,
     thumbnail: Path | None,
     *,
+    caption_html: str | None = None,
     duration: int | None = None,
     audio: bool = False,
     title: str = "",
@@ -1347,7 +1361,21 @@ async def _send_youtube_media(
             # memory on init, so httpx streams the wrapper chunk by chunk.
             kwargs["read_timeout"] = 300
             kwargs["write_timeout"] = 300
-        if audio:
+        kind = "audio" if audio else "video"
+        rich_ok = False
+        if caption_html:
+            try:
+                rich_ok, _detail = await send_rich_media(
+                    context,
+                    message.chat.id,
+                    html=caption_html,
+                    items=[{"kind": kind, "path": path, "filename": path.name}],
+                    reply_to_message_id=kwargs.get("reply_to_message_id"),
+                    reply_markup=markup,
+                )
+            except Exception:
+                logger.exception("rich youtube media failed")
+        if not rich_ok and audio:
             kwargs["audio"] = InputFile(
                 upload_wrapper or handle, filename=path.name,
                 read_file_handle=upload_wrapper is None,
@@ -1356,26 +1384,13 @@ async def _send_youtube_media(
             if performer:
                 kwargs["performer"] = performer
             await context.bot.send_audio(**kwargs)
-        else:
-            rich_ok = False
-            try:
-                rich_ok, _detail = await send_rich_media(
-                    context,
-                    message.chat.id,
-                    markdown=caption,
-                    items=[{"kind": "video", "path": path, "filename": path.name}],
-                    reply_to_message_id=kwargs.get("reply_to_message_id"),
-                    reply_markup=markup,
-                )
-            except Exception:
-                logger.exception("rich youtube video failed")
-            if not rich_ok:
-                kwargs["video"] = InputFile(
-                    upload_wrapper or handle, filename=path.name,
-                    read_file_handle=upload_wrapper is None,
-                )
-                kwargs["supports_streaming"] = True
-                await context.bot.send_video(**kwargs)
+        elif not rich_ok:
+            kwargs["video"] = InputFile(
+                upload_wrapper or handle, filename=path.name,
+                read_file_handle=upload_wrapper is None,
+            )
+            kwargs["supports_streaming"] = True
+            await context.bot.send_video(**kwargs)
     finally:
         await asyncio.to_thread(handle.close)
         if thumb_handle is not None:

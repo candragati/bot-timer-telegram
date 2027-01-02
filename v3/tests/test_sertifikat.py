@@ -158,8 +158,13 @@ class SertifikatNicknameTests(unittest.IsolatedAsyncioTestCase):
             {"id": "m1", "media": {"type": "photo", "media": "https://x/y.jpg"}},
         ]
         text = _with_media_refs("**cap**\n\n> body", media)
-        self.assertTrue(text.startswith("![media](tg://video?id=m0)\n\n![media](tg://photo?id=m1)"))
+        self.assertTrue(text.startswith("<tg-slideshow>"))
+        self.assertIn("![media](tg://video?id=m0)", text)
+        self.assertIn("![media](tg://photo?id=m1)", text)
+        self.assertIn("</tg-slideshow>", text)
         self.assertIn("**cap**", text)
+        single = _with_media_refs("cap", media[:1])
+        self.assertTrue(single.startswith("![media](tg://video?id=m0)\n"))
 
 if __name__ == "__main__":
     unittest.main()
