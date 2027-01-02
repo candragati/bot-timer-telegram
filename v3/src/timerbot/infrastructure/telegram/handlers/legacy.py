@@ -228,6 +228,45 @@ async def _resend_downloaded(
                 await asyncio.to_thread(handle.close)
 
 
+async def _send_rich_downloaded(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    items: list[dict],
+    html: str,
+    reply_to: int | None,
+    client: httpx.AsyncClient | None = None,
+) -> bool:
+    """Rich caption retry: download the media locally and upload via attach://.
+
+    Telegram rejects remote URLs it cannot fetch (hotlink protection, expired
+    signed URLs); uploading the bytes keeps the rich caption instead of falling
+    back to the old plain caption.
+    """
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        sem = asyncio.Semaphore(MEDIA_SEND_WORKERS)
+
+        async def _fetch(item: dict):
+            async with sem:
+                result = await download_media(temp_path, item["url"], client)
+                if not result.success or result.path is None:
+                    return None
+                return result.path
+
+        fetched = await asyncio.gather(*(_fetch(item) for item in items))
+        rich_items = [
+            {"kind": item["kind"], "path": path, "filename": path.name}
+            for item, path in zip(items, fetched)
+            if path is not None
+        ]
+        if not rich_items:
+            return False
+        ok, _detail = await send_rich_media(
+            context, chat_id, html=html, items=rich_items, reply_to_message_id=reply_to
+        )
+        return ok
+
+
 async def _edit_status(status_msg, text: str) -> None:
     """Edit the processing placeholder in place (falls back to nothing on failure)."""
     if status_msg is None:
@@ -368,23 +407,32 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
         return
     medias = _to_input_media(items)
     sent_rich = False
+    caption_html = build_rich_caption(
+        strip_query(url),
+        caption_text,
+        username=payload.get("username"),
+        fullname=payload.get("fullname"),
+        platform=_PLATFORM_NAMES.get(sosmed or "", (sosmed or "").split("/")[-1]),
+    )
     if items:
         try:
             sent_rich, _detail = await send_rich_media(
                 context,
                 chat.id,
-                html=build_rich_caption(
-                    strip_query(url),
-                    caption_text,
-                    username=payload.get("username"),
-                    fullname=payload.get("fullname"),
-                    platform=_PLATFORM_NAMES.get(sosmed or "", (sosmed or "").split("/")[-1]),
-                ),
+                html=caption_html,
                 items=[{"kind": item["kind"], "url": item["url"]} for item in items],
                 reply_to_message_id=reply_target,
             )
         except Exception:
             logger.exception("rich caption send failed")
+        if not sent_rich:
+            try:
+                sent_rich = await _send_rich_downloaded(
+                    context, chat.id, items, caption_html, reply_target,
+                    runtime.integrations.legacy.client,
+                )
+            except Exception:
+                logger.exception("rich caption upload retry failed")
     if not sent_rich:
         try:
             await _send_media_chunks(context.bot, chat.id, medias, reply_target)

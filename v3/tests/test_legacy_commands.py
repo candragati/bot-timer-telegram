@@ -1243,6 +1243,51 @@ class RichCaptionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call["items"], [{"kind": "video", "url": "https://cdn.test/1.mp4"}])
         self.assertFalse(any(name == "send_media_group" for name, _a, _k in self.h.bot.calls))
 
+    async def test_cm_rich_url_rejected_falls_back_to_upload(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        client = FakeLegacyClient(
+            get=FakeResponse({
+                "success": True, "caption": "cap x", "username": "streamvaulteu",
+                "fullname": "StreamVault",
+                "media": [{"url": "https://video.twimg.com/x.mp4", "type": "video"}],
+            })
+        )
+        self.h.runtime.integrations.legacy = SimpleNamespace(client=client)
+        rich_calls: list[dict] = []
+
+        async def fake_rich(context, chat_id, **kwargs):
+            rich_calls.append({"chat_id": chat_id, **kwargs})
+            if len(rich_calls) == 1:
+                return False, "Bad Request: failed to get HTTP URL content"
+            return True, ""
+
+        tmp = tempfile.TemporaryDirectory()
+        path = Path(tmp.name) / "x.mp4"
+        path.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+        update, context = self.h.invoke(
+            "/cm https://x.com/streamvaulteu/status/1", ["https://x.com/streamvaulteu/status/1"]
+        )
+        try:
+            with patch.object(legacy, "send_rich_media", side_effect=fake_rich), patch.object(
+                legacy, "download_media",
+                new=AsyncMock(return_value=SimpleNamespace(success=True, path=path)),
+            ):
+                await legacy.cm(update, context)
+        finally:
+            tmp.cleanup()
+        self.assertEqual(len(rich_calls), 2)
+        first, second = rich_calls
+        self.assertEqual(first["items"][0]["kind"], "video")
+        self.assertIn("url", first["items"][0])
+        self.assertEqual(second["items"][0]["kind"], "video")
+        self.assertIn("path", second["items"][0])
+        self.assertEqual(second["html"], first["html"])
+        self.assertIn("@streamvaulteu on twitter", second["html"])
+        self.assertFalse(any(name == "send_media_group" for name, _a, _k in self.h.bot.calls))
+
     async def test_youtube_video_uses_rich_caption(self) -> None:
         import tempfile
         from pathlib import Path
