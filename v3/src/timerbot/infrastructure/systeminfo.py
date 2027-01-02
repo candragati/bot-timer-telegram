@@ -394,3 +394,69 @@ def human_duration(seconds: float | None) -> str:
     elif seconds and len(parts) < 2:
         parts.append(f"{seconds} detik")
     return " ".join(parts[:3])
+
+
+# --------------------------------------------------------------------------- #
+# Server location (public IP geolocation, cached)
+# --------------------------------------------------------------------------- #
+
+_GEO_CACHE: dict[str, Any] = {"at": 0.0, "data": None}
+GEO_TTL_SECONDS = 3600.0
+
+
+def country_flag(country_code: str | None) -> str:
+    """``"ID"`` -> ``"🇮🇩"`` (regional indicator symbols); empty when invalid."""
+    code = (country_code or "").strip().upper()
+    if len(code) != 2 or not code.isalpha():
+        return ""
+    return "".join(chr(0x1F1E6 + ord(char) - 65) for char in code)
+
+
+def _geolocate(timeout: float) -> dict[str, Any] | None:
+    import json
+    import urllib.request
+
+    def fetch(url: str) -> dict[str, Any] | None:
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as response:
+                return json.load(response)
+        except Exception:
+            return None
+
+    payload = fetch("https://ipwho.is/")
+    if isinstance(payload, dict) and payload.get("success"):
+        connection = payload.get("connection") or {}
+        return {
+            "ip": payload.get("ip"),
+            "country": payload.get("country"),
+            "country_code": payload.get("country_code"),
+            "city": payload.get("city"),
+            "region": payload.get("region"),
+            "isp": connection.get("isp") or connection.get("org"),
+        }
+    payload = fetch("http://ip-api.com/json/")
+    if isinstance(payload, dict) and payload.get("status") == "success":
+        return {
+            "ip": payload.get("query"),
+            "country": payload.get("country"),
+            "country_code": payload.get("countryCode"),
+            "city": payload.get("city"),
+            "region": payload.get("regionName"),
+            "isp": payload.get("isp"),
+        }
+    return None
+
+
+def collect_location(timeout: float = 4.0) -> dict[str, Any] | None:
+    """Public IP + country/city/ISP of this host; cached for an hour."""
+    import time
+
+    now = time.time()
+    cached = _GEO_CACHE.get("data")
+    if cached and now - float(_GEO_CACHE.get("at") or 0.0) < GEO_TTL_SECONDS:
+        return cached
+    data = _geolocate(timeout)
+    if data:
+        _GEO_CACHE["at"] = now
+        _GEO_CACHE["data"] = data
+    return data or cached

@@ -8,6 +8,15 @@ from timerbot.infrastructure import systeminfo
 from timerbot.infrastructure.telegram.handlers import status
 from tests.support import BotHarness
 
+LOCATION = {
+    "ip": "203.0.113.7",
+    "country": "Singapore",
+    "country_code": "SG",
+    "city": "Singapore",
+    "region": "Singapore",
+    "isp": "Example ISP",
+}
+
 FULL_INFO = {
     "hostname": "srv-01",
     "os": "Debian GNU/Linux 13 (trixie)",
@@ -149,6 +158,21 @@ class StatusRenderTests(unittest.TestCase):
 
 
 class HumanFormatTests(unittest.TestCase):
+    def test_country_flag(self) -> None:
+        self.assertEqual(systeminfo.country_flag("ID"), "\U0001F1EE\U0001F1E9")
+        self.assertEqual(systeminfo.country_flag("sg"), "\U0001F1F8\U0001F1EC")
+        self.assertEqual(systeminfo.country_flag(""), "")
+        self.assertEqual(systeminfo.country_flag("XXX"), "")
+
+    def test_render_status_shows_location_and_flag(self) -> None:
+        info = dict(FULL_INFO)
+        info["location"] = LOCATION
+        markdown = status.render_status(info)
+        self.assertIn("Lokasi server", markdown)
+        self.assertIn("\U0001F1F8\U0001F1EC `Singapore", markdown)
+        self.assertIn("203.0.113.7", markdown)
+        self.assertIn("Example ISP", markdown)
+
     def test_human_bytes(self) -> None:
         self.assertEqual(systeminfo.human_bytes(0), "0 B")
         self.assertEqual(systeminfo.human_bytes(1024), "1 KB")
@@ -233,7 +257,8 @@ class StatusCommandTests(unittest.IsolatedAsyncioTestCase):
         with patch(
             "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
             return_value=FakeClient(),
-        ), patch.object(systeminfo, "pm2_query", return_value=[]):
+        ), patch.object(systeminfo, "pm2_query", return_value=[]), \
+             patch.object(systeminfo, "collect_location", return_value=LOCATION):
             await status.status(update, context)
         self.assertEqual(len(posted), 1)
         markdown = posted[0]["rich_message"]["markdown"]
@@ -261,7 +286,8 @@ class StatusCommandTests(unittest.IsolatedAsyncioTestCase):
         with patch(
             "timerbot.infrastructure.telegram.rich.httpx.AsyncClient",
             return_value=FakeClient(),
-        ), patch.object(systeminfo, "pm2_query", return_value=[]):
+        ), patch.object(systeminfo, "pm2_query", return_value=[]), \
+             patch.object(systeminfo, "collect_location", return_value=LOCATION):
             await status.status(update, context)
         message = update.effective_message
         self.assertEqual(len(message.replies), 1)

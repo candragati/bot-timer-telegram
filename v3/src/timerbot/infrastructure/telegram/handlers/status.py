@@ -185,6 +185,19 @@ def render_status(info: dict[str, Any]) -> str:
         )
     if info.get("db_size") is not None:
         lines.append(f"| Ukuran database | `{systeminfo.human_bytes(info['db_size'])}` |")
+    location = info.get("location") or {}
+    if location:
+        flag = systeminfo.country_flag(location.get("country_code"))
+        place = " · ".join(
+            str(part) for part in (location.get("city"), location.get("region"), location.get("country"))
+            if part
+        ) or "—"
+        isp = str(location.get("isp") or "—").replace("|", "/")
+        ip = location.get("ip") or "—"
+        lines.append(
+            f"| Lokasi server | {flag + ' ' if flag else ''}`{place.replace('|', '/')}` · "
+            f"`{ip}` · {isp} |"
+        )
     lines += [
         f"| OS | {info.get('os', 'unknown')} · `{info.get('kernel', 'unknown')}` · "
         f"`{info.get('arch', 'unknown')}` |",
@@ -206,6 +219,7 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
     info["pid"] = os.getpid()
     info["pm2_process"] = settings.pm2_process_name
+    info["location"] = await asyncio.to_thread(systeminfo.collect_location)
     info["collected_at"] = datetime.datetime.now().isoformat(timespec="seconds")
     markdown = render_status(info)
     ok, _detail = await send_rich(context, message.chat.id, markdown=markdown)
