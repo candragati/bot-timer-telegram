@@ -369,17 +369,41 @@ async def dead_error_report(settings: Settings, name: str) -> str:
     )
 
 
-async def _git_pull_text(settings: Settings) -> str:
-    """Run ``git pull`` in the project dir; returns the last 1500 chars of output."""
-    args = ["git", "pull"]
-    if settings.git_branch:
-        args = ["git", "pull", "origin", settings.git_branch]
+async def _run_git(settings: Settings, *args: str) -> tuple[int, str]:
     process = await asyncio.create_subprocess_exec(
-        *args, cwd=str(settings.base_dir),
+        "git", *args, cwd=str(settings.base_dir),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
     )
     stdout, _ = await process.communicate()
-    return stdout.decode(errors="replace").strip()[-1500:]
+    return process.returncode or 0, stdout.decode(errors="replace").strip()
+
+
+async def pull_branch(settings: Settings) -> str:
+    """Branch to pull: the checked-out branch wins (like /restart_pull).
+
+    ``GIT_BRANCH`` is only consulted when HEAD is detached; the remote default
+    branch is the last resort.
+    """
+    code, out = await _run_git(settings, "rev-parse", "--abbrev-ref", "HEAD")
+    current = out.strip()
+    if code == 0 and current and current != "HEAD":
+        return current
+    configured = (settings.git_branch or "").strip()
+    if configured:
+        return configured
+    code, out = await _run_git(
+        settings, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"
+    )
+    if code == 0 and out.strip():
+        return out.strip().rsplit("/", 1)[-1]
+    return "master"
+
+
+async def _git_pull_text(settings: Settings) -> str:
+    """Pull the checked-out branch in the project dir; last 1500 chars of output."""
+    branch = await pull_branch(settings)
+    _, output = await _run_git(settings, "pull", "origin", branch)
+    return f"branch {branch}\n{output}"[-1500:]
 
 
 async def pull_and_restart(settings: Settings, name: str, do_pull: bool = True) -> str:

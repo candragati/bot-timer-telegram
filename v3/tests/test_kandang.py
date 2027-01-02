@@ -395,6 +395,51 @@ class TakeoverSudoGateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("error log", message["text"])
                 self.assertNotIn("exit:", message["text"])
 
+class PullBranchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pull_branch_prefers_checked_out_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(token="1:T", base_dir=Path(tmp), bot_chat_id=42,
+                                git_branch="master")
+
+            async def fake_git(_settings, *args):
+                if args[:2] == ("rev-parse", "--abbrev-ref"):
+                    return 0, "refactor/solid-async-ptb"
+                return 0, ""
+
+            with patch.object(kandang, "_run_git", fake_git):
+                self.assertEqual(await kandang.pull_branch(settings), "refactor/solid-async-ptb")
+
+    async def test_pull_branch_falls_back_to_git_branch_when_detached(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(token="1:T", base_dir=Path(tmp), bot_chat_id=42,
+                                git_branch="master")
+
+            async def fake_git(_settings, *args):
+                if args[:2] == ("rev-parse", "--abbrev-ref"):
+                    return 0, "HEAD"
+                return 1, ""
+
+            with patch.object(kandang, "_run_git", fake_git):
+                self.assertEqual(await kandang.pull_branch(settings), "master")
+
+    async def test_git_pull_text_pulls_current_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(token="1:T", base_dir=Path(tmp), bot_chat_id=42,
+                                git_branch="master")
+            calls: list[tuple[str, ...]] = []
+
+            async def fake_git(_settings, *args):
+                calls.append(args)
+                if args[:2] == ("rev-parse", "--abbrev-ref"):
+                    return 0, "refactor/solid-async-ptb"
+                return 0, "Already up to date."
+
+            with patch.object(kandang, "_run_git", fake_git):
+                text = await kandang._git_pull_text(settings)
+            self.assertEqual(calls[-1], ("pull", "origin", "refactor/solid-async-ptb"))
+            self.assertIn("branch refactor/solid-async-ptb", text)
+            self.assertIn("Already up to date.", text)
+
 class TakeoverRestartPullTests(unittest.IsolatedAsyncioTestCase):
     async def test_takeover_restart_pull_runs_git_pull_and_pm2_restart(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
