@@ -41,6 +41,7 @@ from timerbot.application.admin import (
 from timerbot import __version__
 from timerbot.domain.redaction import redact_ips
 from timerbot.domain.safety import check_code_safety
+from timerbot.infrastructure.telegram.rich import edit_rich
 from timerbot.infrastructure.telegram.decorators import sudo_only
 from timerbot.infrastructure.telegram.live import LiveRichMessage, code_block
 from timerbot.infrastructure.telegram.runtime import get_runtime
@@ -730,6 +731,49 @@ def _syntax_error_html(changed: str, error_msg: str) -> str:
     )
 
 
+def _split_safety_error(error_msg: str) -> tuple[str, str]:
+    """Split the safety-check message into (summary, detail body)."""
+    lines = error_msg.strip("\n").splitlines()
+    summary = "Detail error"
+    body_lines: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if (
+            not body_lines
+            and len(stripped) > 2
+            and stripped.startswith("*")
+            and stripped.endswith("*")
+            and stripped.count("*") == 2
+        ):
+            summary = stripped.strip("*")
+            continue
+        if stripped.startswith("*Error:*"):
+            line = "Error:" + stripped[len("*Error:*"):]
+        body_lines.append(line)
+    return summary, "\n".join(body_lines).strip("\n")
+
+
+def _syntax_error_rich_html(changed: str, error_msg: str, branch_html: str) -> str:
+    """Rich message HTML: short header + collapsible <details> tray with <pre>."""
+    summary, body = _split_safety_error(error_msg)
+    return (
+        f"❌ Error terdeteksi di <code>{html.escape(changed)}</code>\n\n"
+        f"<details><summary>⚠️ {html.escape(summary)} (tap untuk detail)</summary>\n"
+        f"<pre>{html.escape(body)}</pre>\n"
+        f"</details>\n\n{branch_html}"
+    )
+
+
+def _git_error_rich_html(title: str, output: str, branch_html: str) -> str:
+    """Rich message HTML for git failures: header + branch + collapsible output."""
+    return (
+        f"{title}\n\n{branch_html}\n\n"
+        f"<details><summary>📄 Output git (tap untuk detail)</summary>\n"
+        f"<pre>{html.escape((output or '').strip())}</pre>\n"
+        f"</details>"
+    )
+
+
 def _branch_line(active: str, target: str | None = None) -> str:
     """``/restart_pull`` status footer: always show the active branch."""
     line = f"Branch aktif: `{active}`"
@@ -881,11 +925,19 @@ async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 check_code_safety, remote_content, changed
             )
             if not is_safe:
-                await _edit(
-                    status,
-                    f"{_syntax_error_html(changed, error_msg)}\n{_branch_html(active, branch)}",
-                    parse_mode="HTML",
+                branch_html = _branch_html(active, branch)
+                ok, _detail = await edit_rich(
+                    context,
+                    status.chat.id,
+                    status.message_id,
+                    html=_syntax_error_rich_html(changed, error_msg, branch_html),
                 )
+                if not ok:
+                    await _edit(
+                        status,
+                        f"{_syntax_error_html(changed, error_msg)}\n{branch_html}",
+                        parse_mode="HTML",
+                    )
                 return
         await _edit(
             status,
@@ -928,22 +980,42 @@ async def restart_pull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 logger.info("stash save produced no entry: %s", stash_out.strip())
         code, pull_output = await _git("pull", "origin", branch, cwd=settings.base_dir)
         if code != 0:
-            await _edit(
-                status,
-                f"❌ Gagal melakukan git pull:\n{_branch_line(active, branch)}\n```\n{pull_output}```",
-                parse_mode="Markdown",
+            branch_html = _branch_html(active, branch)
+            ok, _detail = await edit_rich(
+                context,
+                status.chat.id,
+                status.message_id,
+                html=_git_error_rich_html("❌ Gagal melakukan git pull", pull_output, branch_html),
             )
+            if not ok:
+                await _edit(
+                    status,
+                    f"❌ Gagal melakukan git pull:\n{branch_html}\n"
+                    f"<pre>{html.escape((pull_output or '').strip())}</pre>",
+                    parse_mode="HTML",
+                )
             return
         if stashed:
             code, stash_pop = await _git("stash", "pop", cwd=settings.base_dir)
             if code != 0:
-                await _edit(
-                    status,
-                    "⚠️ Berhasil pull tapi gagal mengembalikan perubahan lokal. Silakan cek git stash list.\n"
-                    + _branch_line(active, branch)
-                    + f"\n```\n{stash_pop}```",
-                    parse_mode="Markdown",
+                branch_html = _branch_html(active, branch)
+                title = (
+                    "⚠️ Berhasil pull tapi gagal mengembalikan perubahan lokal. "
+                    "Silakan cek git stash list."
                 )
+                ok, _detail = await edit_rich(
+                    context,
+                    status.chat.id,
+                    status.message_id,
+                    html=_git_error_rich_html(title, stash_pop, branch_html),
+                )
+                if not ok:
+                    await _edit(
+                        status,
+                        f"{title}\n{branch_html}\n"
+                        f"<pre>{html.escape((stash_pop or '').strip())}</pre>",
+                        parse_mode="HTML",
+                    )
                 return
         prev_msg = (
             f"✅ Pembaruan berhasil!\n{_branch_line(active, branch)}\n"

@@ -218,14 +218,48 @@ class RestartPullFlowTests(unittest.IsolatedAsyncioTestCase):
                 return 0, "print(undefined_name_for_test)\n"
             return await self._fake_git(0)(*args, cwd=cwd)
 
+        rich_calls: list[dict] = []
+
+        async def fake_edit_rich(context, chat_id, message_id, **kwargs):
+            rich_calls.append(kwargs)
+            return False, "stub"
+
         update, context = self.h.invoke("/restart_pull")
         with patch.object(admin, "_git", side_effect=fake_git), patch.object(
             admin.os, "execl"
-        ):
+        ), patch.object(admin, "edit_rich", side_effect=fake_edit_rich):
             await admin.restart_pull(update, context)
         status_msg = update.effective_message.replies_to[0]
         text = "\n".join(status_msg.edits)
         self.assertIn("Error terdeteksi", text)
+        self.assertEqual(len(rich_calls), 1)
+        self.assertIn("<details>", rich_calls[0]["html"])
+        self.assertIn("<pre>", rich_calls[0]["html"])
+
+    async def test_unsafe_remote_py_file_uses_rich_error_report(self) -> None:
+        async def fake_git(*args, cwd):
+            if args[0] == "show":
+                return 0, "print(undefined_name_for_test)\n"
+            return await self._fake_git(0)(*args, cwd=cwd)
+
+        rich_calls: list[dict] = []
+
+        async def fake_edit_rich(context, chat_id, message_id, **kwargs):
+            rich_calls.append(kwargs)
+            return True, ""
+
+        update, context = self.h.invoke("/restart_pull")
+        with patch.object(admin, "_git", side_effect=fake_git), patch.object(
+            admin.os, "execl"
+        ), patch.object(admin, "edit_rich", side_effect=fake_edit_rich):
+            await admin.restart_pull(update, context)
+        self.assertEqual(len(rich_calls), 1)
+        html_text = rich_calls[0]["html"]
+        self.assertIn("Error terdeteksi di <code>", html_text)
+        self.assertIn("<details><summary>⚠️ NameError di baris 1", html_text)
+        self.assertIn("<pre>", html_text)
+        self.assertIn("Branch aktif: <code>", html_text)
+        self.assertNotIn("\\_", html_text)
 
 
 class BranchDisplayTests(unittest.IsolatedAsyncioTestCase):
@@ -275,6 +309,17 @@ class BranchDisplayTests(unittest.IsolatedAsyncioTestCase):
         status_msg = update.effective_message.replies_to[0]
         text = "\n".join(status_msg.edits)
         self.assertIn("Branch aktif: `master`", text)
+
+    async def test_git_error_rich_html_details_tray(self) -> None:
+        text = admin._git_error_rich_html(
+            "❌ Gagal melakukan git pull",
+            "error: The following untracked working tree files\n v3/node_modules/x",
+            admin._branch_html("refactor/solid-async-ptb"),
+        )
+        self.assertTrue(text.startswith("❌ Gagal melakukan git pull"))
+        self.assertIn("<details><summary>📄 Output git (tap untuk detail)</summary>", text)
+        self.assertIn("<pre>error: The following untracked", text)
+        self.assertIn("Branch aktif: <code>refactor/solid-async-ptb</code>", text)
 
     async def test_syntax_error_html_no_markdown_escapes(self) -> None:
         text = admin._syntax_error_html(
