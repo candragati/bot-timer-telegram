@@ -126,6 +126,38 @@ class SertifikatNicknameTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         await self.h.stop()
 
+    async def test_sertifikat_uses_profile_photo(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import io as _io
+
+        from PIL import Image
+
+        buf = _io.BytesIO()
+        Image.new("RGB", (64, 64), (10, 80, 160)).save(buf, format="PNG")
+        photo_bytes = bytearray(buf.getvalue())
+
+        chat = FakeChat(-100)
+        self.h.chat = chat
+        self.h.user = FakeUser(42, "pemberi")
+        message = FakeMessage("", chat, self.h.user)
+        message.reply_photo = AsyncMock()
+        sizes = [SimpleNamespace(file_id="small"), SimpleNamespace(file_id="big")]
+        self.h.bot.get_user_profile_photos = AsyncMock(
+            return_value=SimpleNamespace(total_count=1, photos=[sizes])
+        )
+        self.h.bot.get_file = AsyncMock(
+            return_value=SimpleNamespace(download_as_bytearray=AsyncMock(return_value=photo_bytes))
+        )
+        update, context = self.h.invoke("/sertifikat", [], message=message)
+        await reputasi.sertifikat(update, context)
+        self.h.bot.get_user_profile_photos.assert_awaited_once_with(42, limit=1)
+        message.reply_photo.assert_awaited_once()
+        photo = message.reply_photo.await_args.kwargs["photo"]
+        data = photo.read() if hasattr(photo, "read") else photo.getvalue()
+        self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+
     async def test_sertifikat_username_shows_nickname(self) -> None:
         from unittest.mock import AsyncMock
 
@@ -165,6 +197,48 @@ class SertifikatNicknameTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("**cap**", text)
         single = _with_media_refs("cap", media[:1])
         self.assertTrue(single.startswith("![media](tg://video?id=m0)\n"))
+
+class CertificateRendererTests(unittest.TestCase):
+    def test_render_certificate_avatar_and_poop_row_pillow_fallback(self) -> None:
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from timerbot.infrastructure import certificate
+
+        avatar = Path("/tmp/avatar.png").read_bytes() if Path("/tmp/avatar.png").exists() else b""
+        if not avatar:
+            from PIL import Image
+            import io as _io
+
+            buf = _io.BytesIO()
+            Image.new("RGB", (64, 64), (30, 120, 200)).save(buf, format="PNG")
+            avatar = buf.getvalue()
+        with patch.object(certificate, "_node_env", return_value=None):
+            png = certificate.render_certificate(
+                "Riko ꦲꦏ꧀ 😀", 7, 46, "TERPELAJAR", 2, "02 January 2027",
+                avatar=avatar, base_dir=None,
+            )
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertGreater(len(png), 5000)
+
+    def test_node_renderer_used_when_available(self) -> None:
+        import os
+        import shutil
+        from pathlib import Path
+
+        from timerbot.infrastructure import certificate
+
+        if not shutil.which("node") or not os.environ.get("NODE_PATH"):
+            self.skipTest("node + NODE_PATH not available in this environment")
+        base = Path(os.environ["NODE_PATH"]).parent
+        if not (base / "storage" / "fonts" / "NotoSans-Regular.ttf").exists():
+            self.skipTest("fonts not prepared")
+        png = certificate.render_certificate(
+            "Riko ꦲꦏ꧀ꦱꦿ 😀🎉", 7, 46, "TERPELAJAR", 2, "02 January 2027",
+            avatar=None, base_dir=base,
+        )
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertGreater(len(png), 5000)
 
 if __name__ == "__main__":
     unittest.main()

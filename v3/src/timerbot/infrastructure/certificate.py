@@ -1,23 +1,194 @@
 """Reputation certificate image (PNG) rendered for ``/sertifikat``.
 
-Pure Pillow drawing (no external assets): cream card, double gold border, title,
-member name, tier label, gold/dark stars for good/bad reputation, date and a
-"lintas grup · N grup" footer. Emoji are deliberately avoided in the image
-(default Pillow fonts have no colour emoji glyphs); the caption carries them.
+Primary renderer: ``scripts/certificate_render.js`` (Node + ``@napi-rs/canvas``
+/ Skia). Skia shapes complex scripts and falls back per glyph across the
+registered Noto fonts (Latin, Javanese, Arabic, colour emoji) plus system
+fontconfig fonts, so a member name with emoji / regional scripts renders
+instead of tofu boxes. Fonts are downloaded once into ``<base_dir>/storage/fonts``.
+
+Fallback (node or the npm package missing): pure-Pillow card.
 """
 from __future__ import annotations
 
 import io
+import json
+import logging
 import math
+import os
+import shutil
+import subprocess
+import tempfile
+import urllib.request
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+# (filename, urls to try in order) — all Noto, OFL licensed.
+FONT_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "NotoSans-Regular.ttf",
+        ("https://github.com/notofonts/notofonts.github.io/raw/main/fonts/NotoSans/hinted/ttf/NotoSans-Regular.ttf",),
+    ),
+    (
+        "NotoSans-Bold.ttf",
+        ("https://github.com/notofonts/notofonts.github.io/raw/main/fonts/NotoSans/hinted/ttf/NotoSans-Bold.ttf",),
+    ),
+    (
+        "NotoSansJavanese-Regular.ttf",
+        ("https://github.com/notofonts/notofonts.github.io/raw/main/fonts/NotoSansJavanese/hinted/ttf/NotoSansJavanese-Regular.ttf",),
+    ),
+    (
+        "NotoSansArabic-Regular.ttf",
+        ("https://github.com/notofonts/notofonts.github.io/raw/main/fonts/NotoSansArabic/hinted/ttf/NotoSansArabic-Regular.ttf",),
+    ),
+    (
+        "NotoColorEmoji.ttf",
+        (
+            "https://fonts.gstatic.com/s/notocoloremoji/v30/Yq6P-KqIXTD0t4D9z1ESnKM3-HpFab5s79iz64w.ttf",
+            "https://github.com/googlefonts/noto-emoji/raw/main/fonts/NotoColorEmoji.ttf",
+        ),
+    ),
+)
 
 
-def _font(size: int):
+def fonts_dir(base_dir: str | Path | None = None) -> Path:
+    base = Path(base_dir) if base_dir else Path.cwd()
+    return base / "storage" / "fonts"
+
+
+def ensure_fonts(base_dir: str | Path | None = None) -> list[str]:
+    """Download the Noto font bundle once; returns the paths that exist."""
+    target = fonts_dir(base_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    paths: list[str] = []
+    for filename, urls in FONT_SPECS:
+        path = target / filename
+        if not path.exists() or path.stat().st_size == 0:
+            for url in urls:
+                try:
+                    req = urllib.request.Request(url, headers={"User-Agent": "curl/8"})
+                    with urllib.request.urlopen(req, timeout=120) as resp:
+                        data = resp.read()
+                    if data:
+                        tmp = path.with_suffix(path.suffix + ".part")
+                        tmp.write_bytes(data)
+                        tmp.replace(path)
+                        break
+                except Exception as exc:  # network hiccup -> try next mirror
+                    logger.warning("certificate font %s download failed: %s", filename, exc)
+        if path.exists() and path.stat().st_size > 0:
+            paths.append(str(path))
+    return paths
+
+
+def _scripts_dir() -> Path:
+    # certificate.py -> infrastructure -> timerbot -> src -> v3
+    return Path(__file__).resolve().parents[3]
+
+
+def _node_env() -> dict[str, str] | None:
+    node = shutil.which("node")
+    if not node:
+        return None
+    v3 = _scripts_dir()
+    node_modules = v3 / "node_modules"
+    env = dict(os.environ)
+    if node_modules.is_dir():
+        existing = env.get("NODE_PATH")
+        env["NODE_PATH"] = f"{node_modules}{os.pathsep}{existing}" if existing else str(node_modules)
+    elif not env.get("NODE_PATH"):
+        # @napi-rs/canvas not installed (``cd v3 && npm install --omit=dev``)
+        return None
+    return env
+
+
+def _render_node(
+    payload: dict,
+    avatar: bytes | None,
+    base_dir: str | Path | None,
+) -> bytes | None:
+    env = _node_env()
+    if env is None:
+        return None
+    script = _scripts_dir() / "scripts" / "certificate_render.js"
+    if not script.exists():
+        return None
+    fonts = ensure_fonts(base_dir)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        avatar_path = None
+        if avatar:
+            avatar_path = tmp_path / "avatar.jpg"
+            avatar_path.write_bytes(avatar)
+        out_path = tmp_path / "cert.png"
+        request = dict(payload)
+        request.update(
+            {
+                "avatar": str(avatar_path) if avatar_path else None,
+                "out": str(out_path),
+                "fonts": fonts,
+            }
+        )
+        try:
+            proc = subprocess.run(
+                [shutil.which("node") or "node", str(script)],
+                input=json.dumps(request),
+                capture_output=True,
+                text=True,
+                timeout=90,
+                env=env,
+            )
+        except Exception as exc:
+            logger.warning("certificate node render failed: %s", exc)
+            return None
+        if proc.returncode != 0 or not out_path.exists():
+            logger.warning(
+                "certificate node render exit=%s stderr=%s",
+                proc.returncode,
+                (proc.stderr or "")[-400:],
+            )
+            return None
+        data = out_path.read_bytes()
+        if data[:8] != b"\x89PNG\r\n\x1a\n":
+            return None
+        return data
+
+
+# --------------------------------------------------------------------------- #
+# Pillow fallback
+# --------------------------------------------------------------------------- #
+
+
+def _font(size: int, *, bold: bool = False, base_dir: str | Path | None = None):
     from PIL import ImageFont
 
+    folder = fonts_dir(base_dir)
+    candidates = (
+        ["NotoSans-Bold.ttf", "NotoSans-Regular.ttf"] if bold else ["NotoSans-Regular.ttf"]
+    )
+    for filename in candidates:
+        path = folder / filename
+        if path.exists():
+            try:
+                return ImageFont.truetype(str(path), size=size)
+            except Exception:
+                pass
     try:
         return ImageFont.load_default(size=size)
     except TypeError:  # Pillow < 10.1
         return ImageFont.load_default()
+
+
+def _emoji_font(size: int, base_dir: str | Path | None = None):
+    from PIL import ImageFont
+
+    path = fonts_dir(base_dir) / "NotoColorEmoji.ttf"
+    if not path.exists():
+        return None
+    try:
+        return ImageFont.truetype(str(path), size=size)
+    except Exception:
+        return None
 
 
 def _star(draw, cx: float, cy: float, radius: float, fill: str) -> None:
@@ -29,15 +200,37 @@ def _star(draw, cx: float, cy: float, radius: float, fill: str) -> None:
     draw.polygon(points, fill=fill)
 
 
-def render_certificate(
+def _paste_avatar(image, draw, avatar: bytes, cx: int, cy: int, radius: int) -> None:
+    from PIL import Image, ImageDraw
+
+    try:
+        photo = Image.open(io.BytesIO(avatar)).convert("RGB")
+        side = min(photo.width, photo.height)
+        left = (photo.width - side) // 2
+        top = (photo.height - side) // 2
+        photo = photo.crop((left, top, left + side, top + side)).resize(
+            (radius * 2, radius * 2), Image.LANCZOS
+        )
+        mask = Image.new("L", (radius * 2, radius * 2), 0)
+        ImageDraw.Draw(mask).ellipse([0, 0, radius * 2 - 1, radius * 2 - 1], fill=255)
+        image.paste(photo, (cx - radius, cy - radius), mask)
+        draw.ellipse(
+            [cx - radius, cy - radius, cx + radius, cy + radius], outline="#c8a63a", width=5
+        )
+    except Exception:
+        logger.debug("certificate avatar paste failed", exc_info=True)
+
+
+def _render_pillow(
     name: str,
     good: int,
     bad: int,
     tier: str,
     groups: int,
     date_str: str,
+    avatar: bytes | None = None,
+    base_dir: str | Path | None = None,
 ) -> bytes:
-    """Render the certificate and return PNG bytes."""
     from PIL import Image, ImageDraw
 
     width, height = 960, 680
@@ -51,44 +244,101 @@ def render_certificate(
     draw.rectangle([16, 16, width - 16, height - 16], outline=gold, width=6)
     draw.rectangle([34, 34, width - 34, height - 34], outline="#c8a63a", width=2)
 
-    title_font = _font(54)
-    sub_font = _font(24)
-    name_font = _font(56)
-    tier_font = _font(30)
-    small_font = _font(20)
-    count_font = _font(24)
+    title_font = _font(48, bold=True, base_dir=base_dir)
+    sub_font = _font(20, base_dir=base_dir)
+    name_font = _font(48, bold=True, base_dir=base_dir)
+    tier_font = _font(28, bold=True, base_dir=base_dir)
+    small_font = _font(20, base_dir=base_dir)
+    count_font = _font(24, bold=True, base_dir=base_dir)
 
     def center(text: str, y: float, font, fill: str = dark) -> None:
         text_width = draw.textlength(text, font=font)
         draw.text(((width - text_width) / 2, y), text, font=font, fill=fill)
 
-    center("SERTIFIKAT", 76, title_font, gold)
-    center("REPUTASI MEMBER", 146, sub_font, gold)
-    center("Diberikan kepada", 222, sub_font)
-    center(name[:30], 258, name_font)
-    draw.line([(width / 2 - 270, 342), (width / 2 + 270, 342)], fill="#c8a63a", width=2)
-    center(tier.upper(), 366, tier_font, ink)
+    center("SERTIFIKAT", 42, title_font, gold)
+    center("REPUTASI MEMBER", 102, sub_font, gold)
 
-    # good reputation stars (gold) — capped at 10, then "xN"
+    # avatar circle (photo or initial placeholder)
+    cx, cy, radius = width // 2, 196, 54
+    if avatar:
+        _paste_avatar(image, draw, avatar, cx, cy, radius)
+    else:
+        draw.ellipse(
+            [cx - radius, cy - radius, cx + radius, cy + radius],
+            fill="#efe6cc", outline="#c8a63a", width=5,
+        )
+        initial = (name.strip()[:1] or "?").upper()
+        initial_width = draw.textlength(initial, font=title_font)
+        draw.text((cx - initial_width / 2, cy - 30), initial, font=title_font, fill="#b08a1e")
+
+    center("Diberikan kepada", 266, sub_font)
+    center(name[:40], 300, name_font)
+    draw.line([(width / 2 - 270, 372), (width / 2 + 270, 372)], fill="#c8a63a", width=2)
+    center(tier.upper(), 388, tier_font, ink)
+
+    # good reputation: gold stars; bad reputation: poop emoji 💩
     shown_good = min(max(good, 0), 10)
     shown_bad = min(max(bad, 0), 10)
-    star_r = 15
-    spacing = 40
-    for row_index, (count, shown, fill, color) in enumerate(
-        ((good, shown_good, "#d4a017", dark), (bad, shown_bad, "#4a4a4a", "#4a4a4a"))
-    ):
-        y = 448 + row_index * 58
+    emoji_font = _emoji_font(26, base_dir=base_dir)
+    for row_index, (count, shown) in enumerate(((good, shown_good), (bad, shown_bad))):
+        y = 470 + row_index * 56
         label = f"+{count}" if row_index == 0 else f"-{count}"
         label_width = draw.textlength(label, font=count_font)
-        stars_width = shown * spacing
-        start_x = (width - (stars_width + 10 + label_width)) / 2
-        for index in range(shown):
-            _star(draw, start_x + index * spacing + spacing / 2, y, star_r, fill)
-        draw.text((start_x + stars_width + 10, y - 16), label, font=count_font, fill=color)
+        spacing = 40
+        row_width = shown * spacing
+        start_x = (width - (row_width + 10 + label_width)) / 2
+        if row_index == 0:
+            for index in range(shown):
+                _star(draw, start_x + index * spacing + spacing / 2, y, 15, "#d4a017")
+        elif emoji_font is not None:
+            for index in range(shown):
+                draw.text(
+                    (start_x + index * spacing, y - 22), "💩",
+                    font=emoji_font, embedded_color=True,
+                )
+        else:
+            for index in range(shown):
+                draw.ellipse(
+                    [start_x + index * spacing + 8, y - 12, start_x + index * spacing + 32, y + 12],
+                    fill="#7a4a1f",
+                )
+        draw.text(
+            (start_x + row_width + 10, y - 16), label,
+            font=count_font, fill=dark if row_index == 0 else "#4a4a4a",
+        )
 
-    center(f"{date_str} · lintas grup · {groups} grup", 574, small_font, "#6b6b6b")
-    center("SrabatSrobot", 604, small_font, gold)
+    center(f"{date_str} · lintas grup · {groups} grup", 590, small_font, "#6b6b6b")
+    center("SrabatSrobot", 618, small_font, gold)
 
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", optimize=True)
     return buffer.getvalue()
+
+
+def render_certificate(
+    name: str,
+    good: int,
+    bad: int,
+    tier: str,
+    groups: int,
+    date_str: str,
+    avatar: bytes | None = None,
+    base_dir: str | Path | None = None,
+) -> bytes:
+    """Render the certificate PNG (Node/Skia primary, Pillow fallback)."""
+    payload = {
+        "name": name,
+        "good": good,
+        "bad": bad,
+        "tier": tier,
+        "groups": groups,
+        "date": date_str,
+    }
+    try:
+        data = _render_node(payload, avatar, base_dir)
+    except Exception:
+        logger.exception("certificate node render crashed")
+        data = None
+    if data is not None:
+        return data
+    return _render_pillow(name, good, bad, tier, groups, date_str, avatar, base_dir)

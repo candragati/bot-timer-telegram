@@ -82,6 +82,25 @@ TIER_EMOJI = {
 }
 
 
+
+async def _profile_photo(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> bytes | None:
+    """Largest profile photo of the user as JPEG bytes (None when unavailable)."""
+    try:
+        photos = await context.bot.get_user_profile_photos(user_id, limit=1)
+    except Exception:
+        return None
+    if not getattr(photos, "total_count", 0) or not getattr(photos, "photos", None):
+        return None
+    try:
+        sizes = photos.photos[0]
+        file_id = sizes[-1].file_id
+        tg_file = await context.bot.get_file(file_id)
+        data = await tg_file.download_as_bytearray()
+        return bytes(data) if data else None
+    except Exception:
+        logger.debug("sertifikat: profile photo download failed", exc_info=True)
+        return None
+
 async def sertifikat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/sertifikat [@user|id]`` (or reply) — cross-group reputation certificate."""
     runtime = get_runtime(context)
@@ -141,8 +160,10 @@ async def sertifikat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     good, bad, groups = await runtime.services.reputation.global_summary(user_id)
     tier = runtime.services.reputation.tier(good, bad)
     date_str = datetime.date.today().strftime("%d %B %Y")
+    avatar = await _profile_photo(context, user_id)
     png = await asyncio.to_thread(
-        render_certificate, name, good, bad, tier, groups, date_str
+        render_certificate, name, good, bad, tier, groups, date_str, avatar,
+        runtime.settings.base_dir,
     )
     emoji = TIER_EMOJI.get(tier, "📄")
     caption = f"{emoji} **{tier}** — {name}\n⭐ {good} · 💩 {bad} · lintas {groups} grup"

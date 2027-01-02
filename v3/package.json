@@ -1,0 +1,8 @@
+{
+  "name": "timerbot-certificate",
+  "private": true,
+  "description": "Node renderer deps for the /sertifikat image (Skia text shaping)",
+  "dependencies": {
+    "@napi-rs/canvas": "^1.2.1"
+  }
+}

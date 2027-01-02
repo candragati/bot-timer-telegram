@@ -1,0 +1,209 @@
+#!/usr/bin/env node
+/**
+ * Reputation certificate renderer (Skia via @napi-rs/canvas).
+ *
+ * Reads one JSON object from stdin:
+ *   {name, good, bad, tier, groups, date, avatar, out, fonts: [paths...]}
+ * and writes the PNG to `out`. Skia shapes complex scripts and falls back per
+ * glyph across the registered Noto fonts + system fontconfig fonts, so names
+ * with emoji / Javanese / Arabic / CJK render instead of tofu boxes.
+ */
+const fs = require("fs");
+const { createCanvas, GlobalFonts, loadImage } = require("@napi-rs/canvas");
+
+function readStdin() {
+  return new Promise((resolve, reject) => {
+    let data = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => (data += chunk));
+    process.stdin.on("end", () => resolve(data));
+    process.stdin.on("error", reject);
+  });
+}
+
+function registerFonts(paths) {
+  const families = [];
+  for (const p of paths || []) {
+    try {
+      if (!fs.existsSync(p)) continue;
+      const res = GlobalFonts.registerFromPath(p);
+      const family = res && res.family ? res.family : null;
+      if (family) families.push(family);
+    } catch (err) {
+      // a broken font file must not kill the whole certificate
+      console.error(`font ${p}: ${err && err.message ? err.message : err}`);
+    }
+  }
+  return families;
+}
+
+function star(ctx, cx, cy, radius, fill) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+    const r = i % 2 === 0 ? radius : radius * 0.42;
+    const x = cx + r * Math.cos(angle);
+    const y = cy + r * Math.sin(angle);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+}
+
+async function main() {
+  const input = JSON.parse(await readStdin());
+  const name = String(input.name || "");
+  const good = Number(input.good || 0);
+  const bad = Number(input.bad || 0);
+  const tier = String(input.tier || "");
+  const groups = Number(input.groups || 0);
+  const date = String(input.date || "");
+  const width = 960;
+  const height = 680;
+
+  const families = registerFonts(input.fonts);
+  const primary =
+    families.find((f) => /noto sans$/i.test(f)) ||
+    families.find((f) => /^noto sans /i.test(f)) ||
+    families[0] ||
+    "DejaVu Sans";
+  const stack = `"${primary}", "Noto Sans Javanese", "Noto Sans Arabic", "Noto Color Emoji", "DejaVu Sans", sans-serif`;
+  const font = (size, bold = false) => `${bold ? "bold " : ""}${size}px ${stack}`;
+
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#f7f1df";
+  ctx.fillRect(0, 0, width, height);
+
+  const gold = "#a67c00";
+  const dark = "#2b2b2b";
+  const ink = "#7a1f1f";
+
+  ctx.strokeStyle = gold;
+  ctx.lineWidth = 6;
+  ctx.strokeRect(16, 16, width - 32, height - 32);
+  ctx.strokeStyle = "#c8a63a";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(34, 34, width - 68, height - 68);
+
+  const center = (text, y, size, fill = dark, bold = false) => {
+    ctx.font = font(size, bold);
+    ctx.fillStyle = fill;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText(text, width / 2, y);
+  };
+
+  center("SERTIFIKAT", 88, 48, gold, true);
+  center("REPUTASI MEMBER", 120, 20, gold, true);
+
+  // ---- avatar (circular, gold ring; initial placeholder when no photo) ----
+  const cx = width / 2;
+  const cy = 198;
+  const radius = 54;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.closePath();
+  ctx.clip();
+  ctx.fillStyle = "#efe6cc";
+  ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+  let drewPhoto = false;
+  if (input.avatar && fs.existsSync(input.avatar)) {
+    try {
+      const img = await loadImage(input.avatar);
+      const side = Math.min(img.width, img.height);
+      const sx = (img.width - side) / 2;
+      const sy = (img.height - side) / 2;
+      ctx.drawImage(img, sx, sy, side, side, cx - radius, cy - radius, radius * 2, radius * 2);
+      drewPhoto = true;
+    } catch (err) {
+      console.error(`avatar: ${err && err.message ? err.message : err}`);
+    }
+  }
+  if (!drewPhoto) {
+    const initial = Array.from(name.trim())[0] || "?";
+    ctx.font = font(56, true);
+    ctx.fillStyle = "#b08a1e";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(initial.toUpperCase(), cx, cy + 2);
+  }
+  ctx.restore();
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = "#c8a63a";
+  ctx.lineWidth = 5;
+  ctx.stroke();
+
+  center("Diberikan kepada", 284, 20, dark);
+
+  // ---- name: shrink to fit 840 px ----
+  let nameSize = 48;
+  const maxNameWidth = 840;
+  ctx.textAlign = "center";
+  while (nameSize > 22) {
+    ctx.font = font(nameSize, true);
+    if (ctx.measureText(name).width <= maxNameWidth) break;
+    nameSize -= 2;
+  }
+  ctx.font = font(nameSize, true);
+  ctx.fillStyle = dark;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillText(name, width / 2, 330);
+
+  ctx.strokeStyle = "#c8a63a";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(width / 2 - 270, 368);
+  ctx.lineTo(width / 2 + 270, 368);
+  ctx.stroke();
+
+  center(tier.toUpperCase(), 402, 28, ink, true);
+
+  // ---- good: gold stars · bad: poop emoji 💩 ----
+  const rows = [
+    { count: good, shown: Math.min(Math.max(good, 0), 10), color: dark, label: `+${good}`, kind: "star" },
+    { count: bad, shown: Math.min(Math.max(bad, 0), 10), color: "#4a4a4a", label: `-${bad}`, kind: "poop" },
+  ];
+  rows.forEach((row, index) => {
+    const y = 468 + index * 56;
+    const starRadius = 15;
+    const spacing = 40;
+    ctx.font = font(24, true);
+    const labelWidth = ctx.measureText(row.label).width;
+    const starsWidth = row.shown * spacing;
+    const startX = (width - (starsWidth + 10 + labelWidth)) / 2;
+    for (let i = 0; i < row.shown; i++) {
+      const cx = startX + i * spacing + spacing / 2;
+      if (row.kind === "star") {
+        star(ctx, cx, y, starRadius, "#d4a017");
+      } else {
+        ctx.font = `26px "Noto Color Emoji", "Noto Emoji", sans-serif`;
+        ctx.fillStyle = row.color;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("💩", cx, y + 1);
+      }
+    }
+    ctx.font = font(24, true);
+    ctx.fillStyle = row.color;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(row.label, startX + starsWidth + 10, y);
+    ctx.textBaseline = "alphabetic";
+  });
+
+  center(`${date} · lintas grup · ${groups} grup`, 596, 20, "#6b6b6b");
+  center("SrabatSrobot", 624, 20, gold);
+
+  fs.writeFileSync(input.out, canvas.toBuffer("image/png"));
+}
+
+main().catch((err) => {
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+});
