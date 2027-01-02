@@ -65,6 +65,10 @@ class ReputationService:
             return "Kontroversial"
         return "Perusak"
 
+    async def latest_reviews(self, user_id: int, limit: int = 5) -> list[dict]:
+        """Latest reputation reviews for the certificate block."""
+        return await self._profiles.latest_reviews(user_id, limit)
+
     async def render(self, chat_id: int, user_id: int) -> str:
         """Render the ``reputasi`` block (⭐ stars / 💩 poop) for a member."""
         good, bad = await self._profiles.reputation_summary(chat_id, user_id)

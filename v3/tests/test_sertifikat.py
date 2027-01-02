@@ -221,6 +221,45 @@ class CertificateRendererTests(unittest.TestCase):
         self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
         self.assertGreater(len(png), 5000)
 
+    def test_ensure_node_deps_ready_and_missing_npm(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from timerbot.infrastructure import certificate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            v3 = Path(tmp)
+            with patch.object(certificate, "_scripts_dir", return_value=v3):
+                self.assertFalse(certificate.node_deps_ready())
+                with patch.object(certificate.shutil, "which", return_value=None):
+                    self.assertFalse(certificate.ensure_node_deps())
+                canvas_dir = v3 / "node_modules" / "@napi-rs" / "canvas"
+                canvas_dir.mkdir(parents=True)
+                self.assertTrue(certificate.node_deps_ready())
+                self.assertTrue(certificate.ensure_node_deps())
+
+    def test_render_certificate_with_reviews(self) -> None:
+        from unittest.mock import patch
+
+        from timerbot.infrastructure import certificate
+
+        reviews = [
+            {"alasan": "membantu jawab soal", "from": "budi", "kind": "good"},
+            {"alasan": "bad word", "from": "andi", "kind": "bad"},
+        ]
+        with patch.object(certificate, "_node_env", return_value=None):
+            png = certificate.render_certificate(
+                "Riko", 7, 0, "TERPELAJAR", 2, "02 January 2027",
+                avatar=None, base_dir=None, reviews=reviews,
+            )
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        from PIL import Image
+        import io as _io
+
+        image = Image.open(_io.BytesIO(png))
+        self.assertEqual(image.size, (960, 820))
+
     def test_clean_name_strips_invisible_fillers(self) -> None:
         from timerbot.infrastructure.certificate import clean_name
 

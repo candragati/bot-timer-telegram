@@ -443,6 +443,10 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         rendered = await svc.render(-100, 77)
         self.assertIn("💩💩", rendered)
         self.assertNotIn(":shit", rendered)
+        reviews = await svc.latest_reviews(77, 5)
+        self.assertEqual(len(reviews), 3)
+        self.assertTrue(all(r["alasan"] for r in reviews))
+        self.assertEqual({r["kind"] for r in reviews}, {"good", "bad"})
 
     # --- corona ----------------------------------------------------------------------
     async def test_corona_command_and_stats(self) -> None:

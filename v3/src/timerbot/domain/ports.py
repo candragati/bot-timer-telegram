@@ -127,6 +127,9 @@ class ProfileRepositoryPort(Protocol):
     ) -> None: ...
     async def reputation_summary(self, chat_id: int, user_id: int) -> tuple[int, int]: ...
 
+    async def latest_reviews(self, user_id: int, limit: int = 5) -> list[dict]:
+        ...
+
 
 class QuoteRepositoryPort(Protocol):
     """Persistence for ``qotd``."""

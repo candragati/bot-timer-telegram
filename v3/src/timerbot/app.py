@@ -315,6 +315,18 @@ def main() -> None:
     """Load settings, configure logging and start long polling."""
     settings = load_settings()
     setup_logging(settings)
+    # Certificate renderer dependency: install @napi-rs/canvas in the
+    # background when missing so /sertifikat gets full font shaping.
+    try:
+        import threading
+
+        from timerbot.infrastructure.certificate import ensure_node_deps
+
+        threading.Thread(
+            target=ensure_node_deps, name="cert-node-deps", daemon=True
+        ).start()
+    except Exception:
+        logger.debug("certificate node deps startup check failed", exc_info=True)
     # Prefer the reachable IP family; a dead IPv6 (or IPv4) route would otherwise
     # burn the whole connect timeout on getMe.
     local_address = pick_ip_family(settings.token)

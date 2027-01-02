@@ -60,8 +60,9 @@ async function main() {
   const tier = String(input.tier || "");
   const groups = Number(input.groups || 0);
   const date = String(input.date || "");
+  const reviews = Array.isArray(input.reviews) ? input.reviews.slice(0, 5) : [];
   const width = 960;
-  const height = 680;
+  const height = reviews.length ? 820 : 680;
 
   const families = registerFonts(input.fonts);
   const primary =
@@ -69,8 +70,18 @@ async function main() {
     families.find((f) => /^noto sans /i.test(f)) ||
     families[0] ||
     "DejaVu Sans";
-  const stack = `"${primary}", "Noto Sans Javanese", "Noto Sans Arabic", "Noto Color Emoji", "DejaVu Sans", sans-serif`;
+  const stack = `"${primary}", "Noto Sans Javanese", "Noto Sans Arabic", "Noto Emoji", "Noto Color Emoji", "DejaVu Sans", sans-serif`;
   const font = (size, bold = false) => `${bold ? "bold " : ""}${size}px ${stack}`;
+  const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+  const JAVANESE_RE = /[\uA980-\uA9DF]/;
+  const stackFor = (text) => {
+    const families = [];
+    if (ARABIC_RE.test(text)) families.push('"Noto Sans Arabic"');
+    if (JAVANESE_RE.test(text)) families.push('"Noto Sans Javanese"');
+    families.push(`"${primary}"`, '"Noto Sans Arabic"', '"Noto Sans Javanese"', '"Noto Emoji"', '"Noto Color Emoji"', '"DejaVu Sans"', "sans-serif");
+    return families.join(", ");
+  };
+  const fontFor = (text, size, bold = false) => `${bold ? "bold " : ""}${size}px ${stackFor(text)}`;
 
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext("2d");
@@ -125,7 +136,7 @@ async function main() {
   }
   if (!drewPhoto) {
     const initial = Array.from(name.trim())[0] || "?";
-    ctx.font = font(56, true);
+    ctx.font = fontFor(initial, 56, true);
     ctx.fillStyle = "#b08a1e";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -145,11 +156,11 @@ async function main() {
   const maxNameWidth = 840;
   ctx.textAlign = "center";
   while (nameSize > 22) {
-    ctx.font = font(nameSize, true);
+    ctx.font = fontFor(name, nameSize, true);
     if (ctx.measureText(name).width <= maxNameWidth) break;
     nameSize -= 2;
   }
-  ctx.font = font(nameSize, true);
+  ctx.font = fontFor(name, nameSize, true);
   ctx.fillStyle = dark;
   ctx.textAlign = "center";
   ctx.textBaseline = "alphabetic";
@@ -197,8 +208,26 @@ async function main() {
     ctx.textBaseline = "alphabetic";
   });
 
-  center(`${date} · lintas grup · ${groups} grup`, 596, 20, "#6b6b6b");
-  center("SrabatSrobot", 624, 20, gold);
+  let footerY = 596;
+  if (reviews.length) {
+    center("Review terakhir", 586, 18, gold, true);
+    reviews.forEach((review, index) => {
+      let text = String(review.alasan || "").trim().replace(/\s+/g, " ");
+      if (text.length > 46) text = text.slice(0, 45).trimEnd() + "…";
+      let giver = String(review.from || "").trim();
+      if (giver.length > 18) giver = giver.slice(0, 17).trimEnd() + "…";
+      const positive = review.kind === "good";
+      const line = `${positive ? "+" : "−"} ${text}${giver ? " — " + giver : ""}`;
+      ctx.font = fontFor(line, 15);
+      ctx.fillStyle = positive ? dark : "#4a4a4a";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "alphabetic";
+      ctx.fillText(line, width / 2, 610 + index * 26);
+    });
+    footerY = 746;
+  }
+  center(`${date} · lintas grup · ${groups} grup`, footerY, 20, "#6b6b6b");
+  center("SrabatSrobot", footerY + 28, 20, gold);
 
   fs.writeFileSync(input.out, canvas.toBuffer("image/png"));
 }

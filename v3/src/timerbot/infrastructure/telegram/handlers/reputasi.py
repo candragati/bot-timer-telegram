@@ -161,9 +161,14 @@ async def sertifikat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     tier = runtime.services.reputation.tier(good, bad)
     date_str = datetime.date.today().strftime("%d %B %Y")
     avatar = await _profile_photo(context, user_id)
+    try:
+        reviews = await runtime.services.reputation.latest_reviews(user_id, 5)
+    except Exception:
+        logger.debug("sertifikat: latest reviews lookup failed", exc_info=True)
+        reviews = []
     png = await asyncio.to_thread(
         render_certificate, name, good, bad, tier, groups, date_str, avatar,
-        runtime.settings.base_dir,
+        runtime.settings.base_dir, reviews,
     )
     emoji = TIER_EMOJI.get(tier, "📄")
     caption = f"{emoji} **{tier}** — {name}\n⭐ {good} · 💩 {bad} · lintas {groups} grup"

@@ -92,6 +92,50 @@ def _scripts_dir() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
+def node_deps_ready() -> bool:
+    """True when ``v3/node_modules/@napi-rs/canvas`` is installed."""
+    return (_scripts_dir() / "node_modules" / "@napi-rs" / "canvas").is_dir()
+
+
+def ensure_node_deps(*, timeout: float = 300.0) -> bool:
+    """Install ``@napi-rs/canvas`` once at startup when it is missing.
+
+    No-op when node/npm or package.json are absent; failures are logged and
+    the certificate keeps using the Pillow fallback.
+    """
+    if node_deps_ready():
+        return True
+    npm = shutil.which("npm")
+    if not npm:
+        logger.info("certificate: npm not found; staying on Pillow fallback")
+        return False
+    v3 = _scripts_dir()
+    if not (v3 / "package.json").exists():
+        return False
+    logger.info("certificate: installing @napi-rs/canvas (npm install --omit=dev)...")
+    try:
+        proc = subprocess.run(
+            [npm, "install", "--omit=dev", "--no-audit", "--no-fund"],
+            cwd=str(v3),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except Exception as exc:
+        logger.warning("certificate: npm install failed: %s", exc)
+        return False
+    if proc.returncode != 0:
+        logger.warning(
+            "certificate: npm install exit=%s stderr=%s",
+            proc.returncode,
+            (proc.stderr or "")[-400:],
+        )
+        return False
+    ready = node_deps_ready()
+    logger.info("certificate: node deps installed (ready=%s)", ready)
+    return ready
+
+
 def _node_env() -> dict[str, str] | None:
     node = shutil.which("node")
     if not node:
@@ -102,9 +146,6 @@ def _node_env() -> dict[str, str] | None:
     if node_modules.is_dir():
         existing = env.get("NODE_PATH")
         env["NODE_PATH"] = f"{node_modules}{os.pathsep}{existing}" if existing else str(node_modules)
-    elif not env.get("NODE_PATH"):
-        # @napi-rs/canvas not installed (``cd v3 && npm install --omit=dev``)
-        return None
     return env
 
 
@@ -149,7 +190,7 @@ def _render_node(
             return None
         if proc.returncode != 0 or not out_path.exists():
             logger.warning(
-                "certificate node render exit=%s stderr=%s",
+                "certificate node render exit=%s stderr=%s (install deps: cd v3 && npm install --omit=dev)",
                 proc.returncode,
                 (proc.stderr or "")[-400:],
             )
@@ -255,10 +296,12 @@ def _render_pillow(
     date_str: str,
     avatar: bytes | None = None,
     base_dir: str | Path | None = None,
+    reviews: list[dict] | None = None,
 ) -> bytes:
     from PIL import Image, ImageDraw
 
-    width, height = 960, 680
+    reviews = list(reviews or [])[:5]
+    width, height = 960, 820 if reviews else 680
     image = Image.new("RGB", (width, height), "#f7f1df")
     draw = ImageDraw.Draw(image)
 
@@ -338,8 +381,24 @@ def _render_pillow(
             font=count_font, fill=dark if row_index == 0 else "#4a4a4a",
         )
 
-    center(f"{date_str} · lintas grup · {groups} grup", 590, small_font, "#6b6b6b")
-    center("SrabatSrobot", 618, small_font, gold)
+    footer_y = 590
+    if reviews:
+        review_head_font = _font(18, bold=True, base_dir=base_dir)
+        review_font = _font(15, base_dir=base_dir)
+        center("Review terakhir", 588, review_head_font, gold)
+        for index, review in enumerate(reviews):
+            text = str(review.get("alasan") or "").strip().replace("\n", " ")
+            if len(text) > 46:
+                text = text[:45].rstrip() + "…"
+            giver = str(review.get("from") or "").strip()
+            if len(giver) > 18:
+                giver = giver[:17].rstrip() + "…"
+            prefix = "+" if review.get("kind") == "good" else "−"
+            line = f"{prefix} {text}" + (f" — {giver}" if giver else "")
+            center(line, 612 + index * 26, review_font, dark if prefix == "+" else "#4a4a4a")
+        footer_y = 746
+    center(f"{date_str} · lintas grup · {groups} grup", footer_y, small_font, "#6b6b6b")
+    center("SrabatSrobot", footer_y + 28, small_font, gold)
 
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", optimize=True)
@@ -365,9 +424,11 @@ def render_certificate(
     date_str: str,
     avatar: bytes | None = None,
     base_dir: str | Path | None = None,
+    reviews: list[dict] | None = None,
 ) -> bytes:
     """Render the certificate PNG (Node/Skia primary, Pillow fallback)."""
     name = clean_name(name) or str(name or "")
+    reviews = list(reviews or [])[:5]
     payload = {
         "name": name,
         "good": good,
@@ -375,6 +436,7 @@ def render_certificate(
         "tier": tier,
         "groups": groups,
         "date": date_str,
+        "reviews": reviews,
     }
     try:
         data = _render_node(payload, avatar, base_dir)
@@ -383,4 +445,6 @@ def render_certificate(
         data = None
     if data is not None:
         return data
-    return _render_pillow(name, good, bad, tier, groups, date_str, avatar, base_dir)
+    return _render_pillow(
+        name, good, bad, tier, groups, date_str, avatar, base_dir, reviews
+    )

@@ -165,6 +165,25 @@ class ProfileRepository(BaseRepository):
             return 0, 0, 0
         return int(row[0] or 0), int(row[1] or 0), int(row[2] or 0)
 
+    async def latest_reviews(self, user_id: int, limit: int = 5) -> list[dict]:
+        """Most recent reputation entries (alasan + giver) across all groups."""
+        rows = await self._db.fetch_all(
+            "SELECT alasan, user_name_from, reputasi_good, reputasi_bad FROM reputasi "
+            "WHERE CAST(user_id AS TEXT) = ? AND alasan IS NOT NULL AND trim(alasan) <> '' "
+            "ORDER BY tanggal DESC, rowid DESC LIMIT ?",
+            (id_text(user_id), int(limit)),
+        )
+        reviews: list[dict] = []
+        for row in rows or []:
+            reviews.append(
+                {
+                    "alasan": str(row[0] or "").strip(),
+                    "from": str(row[1] or "").strip(),
+                    "kind": "good" if int(row[2] or 0) > 0 else "bad",
+                }
+            )
+        return reviews
+
     async def reputation_summary(self, chat_id: int, user_id: int) -> tuple[int, int]:
         row = await self._db.fetch_one(
             "SELECT SUM(reputasi_good), SUM(reputasi_bad) FROM reputasi "
