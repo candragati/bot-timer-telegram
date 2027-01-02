@@ -1196,11 +1196,13 @@ class RichCaptionTests(unittest.IsolatedAsyncioTestCase):
 
     def test_build_rich_caption_blockquote(self) -> None:
         caption = legacy.build_rich_caption(
-            "https://instagram.com/p/x", "baris satu\nbaris dua", username="tvonenews", fullname="tvOne"
+            "https://instagram.com/p/x", "baris satu\nbaris dua", username="tvonenews",
+            fullname="tvOne", platform="instagram",
         )
-        self.assertIn("[🔗 sumber](https://instagram.com/p/x)", caption)
-        self.assertIn("@tvonenews (tvOne)", caption)
-        self.assertIn("> baris satu\n> baris dua", caption)
+        self.assertIn(
+            '<a href="https://instagram.com/p/x">@tvonenews on instagram</a> (tvOne)', caption
+        )
+        self.assertIn("<blockquote expandable>baris satu<br>baris dua</blockquote>", caption)
 
     async def test_cm_single_media_uses_rich_caption(self) -> None:
         client = FakeLegacyClient(
@@ -1224,7 +1226,9 @@ class RichCaptionTests(unittest.IsolatedAsyncioTestCase):
             await legacy.cm(update, context)
         self.assertEqual(len(rich_calls), 1)
         call = rich_calls[0]
-        self.assertIn("> Stasiun radio misterius", call["markdown"])
+        self.assertIn("blockquote expandable", call["html"])
+        self.assertIn("Stasiun radio misterius", call["html"])
+        self.assertIn("@tvonenews on instagram", call["html"])
         self.assertEqual(call["items"], [{"kind": "video", "url": "https://cdn.test/1.mp4"}])
         self.assertFalse(any(name == "send_media_group" for name, _a, _k in self.h.bot.calls))
 

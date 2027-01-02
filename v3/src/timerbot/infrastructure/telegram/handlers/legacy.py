@@ -248,11 +248,15 @@ async def _delete_status(status_msg) -> None:
         pass
 
 
-def _escape_rich(text: str) -> str:
-    out = str(text or "").replace("\\", "\\\\")
-    for ch in ("*", "_", "`", "[", "]", ">", "#"):
-        out = out.replace(ch, "\\" + ch)
-    return out
+_PLATFORM_NAMES = {
+    "api/ig": "instagram",
+    "api/tiktok": "tiktok",
+    "api/fb": "facebook",
+    "api/twit": "twitter",
+    "api/thread": "threads",
+    "api/reddit": "reddit",
+    "api/capcut": "capcut",
+}
 
 
 def build_rich_caption(
@@ -260,26 +264,28 @@ def build_rich_caption(
     text: str | None,
     username: str | None = None,
     fullname: str | None = None,
+    platform: str | None = None,
 ) -> str:
-    """Rich markdown caption: link + author, body as a blockquote."""
-    parts = [f"[🔗 sumber]({link})"]
+    """Rich HTML caption: hyperlinked author + expandable blockquote body."""
+    from html import escape as _html_escape
+
+    href = _html_escape(link, quote=True)
     if username:
-        author = "@" + str(username)
+        label = f"@{username}" + (f" on {platform}" if platform else "")
+        author = f'<a href="{href}">{_html_escape(label)}</a>'
         if (
             fullname
             and str(fullname).strip()
             and str(fullname).strip().lower() != str(username).strip().lower()
         ):
-            author += f" ({fullname})"
-        parts.append(_escape_rich(author))
-    header = " · ".join(parts)
+            author += f" ({_html_escape(str(fullname).strip())})"
+    else:
+        author = f'<a href="{href}">{_html_escape(link)}</a>'
     body = (text or "").strip()
     if not body:
-        return header
-    quoted = "\n".join(
-        ("> " + _escape_rich(line)) if line.strip() else ">" for line in body.split("\n")
-    )
-    return f"{header}\n\n{quoted}"
+        return author
+    quoted = "<br>".join(_html_escape(line) for line in body.split("\n"))
+    return f"{author}\n\n<blockquote expandable>{quoted}</blockquote>"
 
 
 async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
@@ -367,11 +373,12 @@ async def cm(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
             sent_rich, _detail = await send_rich_media(
                 context,
                 chat.id,
-                markdown=build_rich_caption(
+                html=build_rich_caption(
                     strip_query(url),
                     caption_text,
                     username=payload.get("username"),
                     fullname=payload.get("fullname"),
+                    platform=_PLATFORM_NAMES.get(sosmed or "", (sosmed or "").split("/")[-1]),
                 ),
                 items=[{"kind": items[0]["kind"], "url": items[0]["url"]}],
                 reply_to_message_id=reply_target,
