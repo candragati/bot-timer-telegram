@@ -193,10 +193,8 @@ def render_status(info: dict[str, Any]) -> str:
             if part
         ) or "—"
         isp = str(location.get("isp") or "—").replace("|", "/")
-        ip = location.get("ip") or "—"
         lines.append(
-            f"| Lokasi server | {flag + ' ' if flag else ''}`{place.replace('|', '/')}` · "
-            f"`{ip}` · {isp} |"
+            f"| Lokasi server | {flag + ' ' if flag else ''}`{place.replace('|', '/')}` · {isp} |"
         )
     lines += [
         f"| OS | {info.get('os', 'unknown')} · `{info.get('kernel', 'unknown')}` · "

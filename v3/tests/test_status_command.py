@@ -170,7 +170,7 @@ class HumanFormatTests(unittest.TestCase):
         markdown = status.render_status(info)
         self.assertIn("Lokasi server", markdown)
         self.assertIn("\U0001F1F8\U0001F1EC `Singapore", markdown)
-        self.assertIn("203.0.113.7", markdown)
+        self.assertNotIn("203.0.113.7", markdown)
         self.assertIn("Example ISP", markdown)
 
     def test_human_bytes(self) -> None:
