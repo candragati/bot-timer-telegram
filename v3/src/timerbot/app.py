@@ -224,7 +224,18 @@ def build_application(
     builder = (
         ApplicationBuilder()
         .token(settings.token)
-        .request(HTTPXRequest(httpx_kwargs={"verify": False}))
+        .request(
+            HTTPXRequest(
+                connection_pool_size=256,
+                connect_timeout=10.0,
+                read_timeout=30.0,
+                write_timeout=60.0,
+                media_write_timeout=120.0,
+                pool_timeout=5.0,
+                http_version="1.1",
+                httpx_kwargs={"verify": False},
+            )
+        )
         .defaults(Defaults(tzinfo=build_tzinfo(settings.timezone)))
         .concurrent_updates(True)
         .post_init(post_init)
@@ -254,6 +265,7 @@ def main() -> None:
     application.run_polling(
         allowed_updates=Update.ALL_TYPES,
         drop_pending_updates=settings.drop_pending_updates,
+        bootstrap_retries=3,
     )
 
 
