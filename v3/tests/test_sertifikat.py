@@ -245,8 +245,8 @@ class CertificateRendererTests(unittest.TestCase):
         from timerbot.infrastructure import certificate
 
         reviews = [
-            {"alasan": "membantu jawab soal", "from": "budi", "kind": "good"},
-            {"alasan": "bad word", "from": "andi", "kind": "bad"},
+            {"alasan": "membantu jawab soal", "from": "budi", "kind": "good", "tanggal": "2026-12-31"},
+            {"alasan": "bad word", "from": "andi", "kind": "bad", "tanggal": "2026-12-30"},
         ]
         with patch.object(certificate, "_node_env", return_value=None):
             png = certificate.render_certificate(
@@ -258,7 +258,19 @@ class CertificateRendererTests(unittest.TestCase):
         import io as _io
 
         image = Image.open(_io.BytesIO(png))
-        self.assertEqual(image.size, (960, 820))
+        self.assertEqual(image.size, (960, 610 + 2 * 46 + 36 + 110))
+
+    def test_normalize_reviews_formats_date(self) -> None:
+        from timerbot.infrastructure.certificate import _normalize_reviews
+
+        reviews = _normalize_reviews([
+            {"alasan": " ok ", "from": "budi", "kind": "good", "tanggal": "2026-12-31"},
+            {"alasan": "x", "from": "a", "kind": "bad", "date": "kemarin"},
+        ])
+        self.assertEqual(reviews[0]["date"], "31 Dec 2026")
+        self.assertEqual(reviews[0]["alasan"], "ok")
+        self.assertEqual(reviews[1]["date"], "kemarin")
+        self.assertEqual(reviews[1]["kind"], "bad")
 
     def test_clean_name_strips_invisible_fillers(self) -> None:
         from timerbot.infrastructure.certificate import clean_name

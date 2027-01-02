@@ -62,7 +62,7 @@ async function main() {
   const date = String(input.date || "");
   const reviews = Array.isArray(input.reviews) ? input.reviews.slice(0, 5) : [];
   const width = 960;
-  const height = reviews.length ? 820 : 680;
+  const height = reviews.length ? 610 + reviews.length * 46 + 36 + 88 : 680;
 
   const families = registerFonts(input.fonts);
   const primary =
@@ -210,21 +210,27 @@ async function main() {
 
   let footerY = 596;
   if (reviews.length) {
-    center("Review terakhir", 586, 18, gold, true);
+    center("Review terakhir", 584, 18, gold, true);
+    const left = 70;
     reviews.forEach((review, index) => {
-      let text = String(review.alasan || "").trim().replace(/\s+/g, " ");
-      if (text.length > 46) text = text.slice(0, 45).trimEnd() + "…";
-      let giver = String(review.from || "").trim();
-      if (giver.length > 18) giver = giver.slice(0, 17).trimEnd() + "…";
+      const y = 610 + index * 46;
       const positive = review.kind === "good";
-      const line = `${positive ? "+" : "−"} ${text}${giver ? " — " + giver : ""}`;
-      ctx.font = fontFor(line, 15);
-      ctx.fillStyle = positive ? dark : "#4a4a4a";
-      ctx.textAlign = "center";
+      let giver = String(review.from || "").trim();
+      if (giver.length > 24) giver = giver.slice(0, 23).trimEnd() + "…";
+      const dateText = String(review.date || "").trim();
+      const meta = [dateText, giver].filter(Boolean).join(" · ");
+      ctx.font = fontFor(meta, 13, true);
+      ctx.fillStyle = "#6b6b6b";
+      ctx.textAlign = "left";
       ctx.textBaseline = "alphabetic";
-      ctx.fillText(line, width / 2, 610 + index * 26);
+      ctx.fillText(`${positive ? "+" : "−"} ${meta}`, left, y);
+      let text = String(review.alasan || "").trim().replace(/\s+/g, " ");
+      if (text.length > 74) text = text.slice(0, 73).trimEnd() + "…";
+      ctx.font = fontFor(text, 15);
+      ctx.fillStyle = positive ? dark : "#4a4a4a";
+      ctx.fillText(text, left, y + 19);
     });
-    footerY = 746;
+    footerY = 610 + reviews.length * 46 + 36;
   }
   center(`${date} · lintas grup · ${groups} grup`, footerY, 20, "#6b6b6b");
   center("SrabatSrobot", footerY + 28, 20, gold);

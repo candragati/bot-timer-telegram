@@ -10,11 +10,13 @@ Fallback (node or the npm package missing): pure-Pillow card.
 """
 from __future__ import annotations
 
+import datetime
 import io
 import json
 import logging
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -40,6 +42,10 @@ FONT_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "NotoSansArabic-Regular.ttf",
         ("https://github.com/notofonts/notofonts.github.io/raw/main/fonts/NotoSansArabic/hinted/ttf/NotoSansArabic-Regular.ttf",),
+    ),
+    (
+        "NotoSansArabic-Bold.ttf",
+        ("https://github.com/notofonts/notofonts.github.io/raw/main/fonts/NotoSansArabic/hinted/ttf/NotoSansArabic-Bold.ttf",),
     ),
     (
         "NotoEmoji-Regular.ttf",
@@ -105,14 +111,20 @@ def ensure_node_deps(*, timeout: float = 300.0) -> bool:
     """
     if node_deps_ready():
         return True
-    npm = shutil.which("npm")
+    npm = _find_npm()
     if not npm:
         logger.info("certificate: npm not found; staying on Pillow fallback")
         return False
     v3 = _scripts_dir()
     if not (v3 / "package.json").exists():
         return False
-    logger.info("certificate: installing @napi-rs/canvas (npm install --omit=dev)...")
+    env = dict(os.environ)
+    npm_dir = str(Path(npm).parent)
+    node = _find_node()
+    if node:
+        npm_dir = f"{npm_dir}{os.pathsep}{Path(node).parent}"
+    env["PATH"] = f"{npm_dir}{os.pathsep}{env.get('PATH', '')}"
+    logger.info("certificate: installing @napi-rs/canvas (npm install --omit=dev) with %s", npm)
     try:
         proc = subprocess.run(
             [npm, "install", "--omit=dev", "--no-audit", "--no-fund"],
@@ -120,6 +132,7 @@ def ensure_node_deps(*, timeout: float = 300.0) -> bool:
             capture_output=True,
             text=True,
             timeout=timeout,
+            env=env,
         )
     except Exception as exc:
         logger.warning("certificate: npm install failed: %s", exc)
@@ -136,13 +149,47 @@ def ensure_node_deps(*, timeout: float = 300.0) -> bool:
     return ready
 
 
+def _candidate_bins(name: str) -> list[str]:
+    """PATH lookup plus common install locations (nvm, ~/.local/bin, /usr/local)."""
+    found: list[str] = []
+    direct = shutil.which(name)
+    if direct:
+        found.append(direct)
+    home = Path.home()
+    candidates = [
+        home / ".local" / "bin" / name,
+        Path("/usr/local/bin") / name,
+        Path("/usr/bin") / name,
+    ]
+    nvm_root = home / ".nvm" / "versions" / "node"
+    if nvm_root.is_dir():
+        for version in sorted(nvm_root.iterdir(), reverse=True):
+            candidates.append(version / "bin" / name)
+    for candidate in candidates:
+        if candidate.exists() and os.access(candidate, os.X_OK) and str(candidate) not in found:
+            found.append(str(candidate))
+    return found
+
+
+def _find_node() -> str | None:
+    nodes = _candidate_bins("node")
+    return nodes[0] if nodes else None
+
+
+def _find_npm() -> str | None:
+    npms = _candidate_bins("npm")
+    return npms[0] if npms else None
+
+
 def _node_env() -> dict[str, str] | None:
-    node = shutil.which("node")
+    node = _find_node()
     if not node:
         return None
     v3 = _scripts_dir()
     node_modules = v3 / "node_modules"
     env = dict(os.environ)
+    node_bin = str(Path(node).parent)
+    env["PATH"] = f"{node_bin}{os.pathsep}{env.get('PATH', '')}"
     if node_modules.is_dir():
         existing = env.get("NODE_PATH")
         env["NODE_PATH"] = f"{node_modules}{os.pathsep}{existing}" if existing else str(node_modules)
@@ -178,7 +225,7 @@ def _render_node(
         )
         try:
             proc = subprocess.run(
-                [shutil.which("node") or "node", str(script)],
+                [_find_node() or "node", str(script)],
                 input=json.dumps(request),
                 capture_output=True,
                 text=True,
@@ -257,6 +304,99 @@ def _poop_image(size: int, base_dir: str | Path | None = None):
     return None
 
 
+_ARABIC_RE = re.compile(
+    r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]"
+)
+_JAVANESE_RE = re.compile(r"[\uA980-\uA9DF]")
+
+
+def _name_font_filename(text: str, bold: bool = True) -> str:
+    """Pick the Noto font matching the name's script for the Pillow fallback."""
+    if _ARABIC_RE.search(text or ""):
+        return "NotoSansArabic-Bold.ttf" if bold else "NotoSansArabic-Regular.ttf"
+    if _JAVANESE_RE.search(text or ""):
+        return "NotoSansJavanese-Regular.ttf"
+    return "NotoSans-Bold.ttf" if bold else "NotoSans-Regular.ttf"
+
+
+def _font_for_text(text: str, size: int, base_dir, *, bold: bool = True):
+    from PIL import ImageFont
+
+    folder = fonts_dir(base_dir)
+    candidates = [_name_font_filename(text, bold)]
+    if bold:
+        candidates.append("NotoSans-Regular.ttf")
+    for filename in candidates:
+        path = folder / filename
+        if path.exists():
+            try:
+                return ImageFont.truetype(str(path), size=size)
+            except Exception:
+                continue
+    return _font(size, bold=bold, base_dir=base_dir)
+
+
+def _segments_for_name(text: str) -> list[tuple[str, str]]:
+    """Split a name into (script, run) pieces: arabic / javanese / other."""
+    segments: list[tuple[str, str]] = []
+    for char in text:
+        if _ARABIC_RE.match(char):
+            script = "arabic"
+        elif _JAVANESE_RE.match(char):
+            script = "javanese"
+        else:
+            script = "other"
+        if segments and segments[-1][0] == script:
+            segments[-1] = (script, segments[-1][1] + char)
+        else:
+            segments.append((script, char))
+    return segments
+
+
+def _draw_mixed_name(draw, text: str, y: float, size: int, base_dir, fill: str, width: int) -> None:
+    """Draw a multi-script name centered, one font per script run (Pillow has no fallback)."""
+    runs: list[tuple[str, object]] = []
+    for script, run in _segments_for_name(text):
+        if script == "arabic":
+            font = _font_for_text(run, size, base_dir, bold=True)
+            run = _shape_for_pillow(run)
+        elif script == "javanese":
+            font = _font_for_text(run, size, base_dir, bold=True)
+        else:
+            font = _font_for_text(run, size, base_dir, bold=True)
+        runs.append((run, font))
+    total = sum(draw.textlength(run, font=font) for run, font in runs)
+    x = (width - total) / 2
+    for run, font in runs:
+        draw.text((x, y), run, font=font, fill=fill)
+        x += draw.textlength(run, font=font)
+
+
+def _shape_for_pillow(text: str) -> str:
+    """Reshape Arabic when Pillow lacks raqm (HarfBuzz); uses arabic-reshaper/bidi."""
+    if not text or not _ARABIC_RE.search(text):
+        return text
+    try:
+        from PIL import features
+
+        if features.check("raqm"):
+            return text
+    except Exception:
+        pass
+    try:
+        import arabic_reshaper
+
+        reshaped = arabic_reshaper.reshape(text)
+    except Exception:
+        return text
+    try:
+        from bidi.algorithm import get_display
+
+        return get_display(reshaped)
+    except Exception:
+        return reshaped
+
+
 def _star(draw, cx: float, cy: float, radius: float, fill: str) -> None:
     points = []
     for index in range(10):
@@ -300,8 +440,17 @@ def _render_pillow(
 ) -> bytes:
     from PIL import Image, ImageDraw
 
-    reviews = list(reviews or [])[:5]
-    width, height = 960, 820 if reviews else 680
+    reviews = _normalize_reviews(reviews)
+    if base_dir is not None:
+        try:
+            ensure_fonts(base_dir)
+        except Exception:
+            logger.debug("certificate fonts ensure failed", exc_info=True)
+    width = 960
+    if reviews:
+        height = 610 + len(reviews) * 46 + 36 + 110
+    else:
+        height = 700
     image = Image.new("RGB", (width, height), "#f7f1df")
     draw = ImageDraw.Draw(image)
 
@@ -314,7 +463,7 @@ def _render_pillow(
 
     title_font = _font(48, bold=True, base_dir=base_dir)
     sub_font = _font(20, base_dir=base_dir)
-    name_font = _font(48, bold=True, base_dir=base_dir)
+    name_font = _font_for_text(name, 48, base_dir, bold=True)
     tier_font = _font(28, bold=True, base_dir=base_dir)
     small_font = _font(20, base_dir=base_dir)
     count_font = _font(24, bold=True, base_dir=base_dir)
@@ -336,22 +485,18 @@ def _render_pillow(
             fill="#efe6cc", outline="#c8a63a", width=5,
         )
         initial = (name.strip()[:1] or "?").upper()
-        initial_width = draw.textlength(initial, font=title_font)
-        draw.text((cx - initial_width / 2, cy - 30), initial, font=title_font, fill="#b08a1e")
+        initial_font = _font_for_text(initial, 48, base_dir, bold=True)
+        initial_width = draw.textlength(initial, font=initial_font)
+        draw.text((cx - initial_width / 2, cy - 30), initial, font=initial_font, fill="#b08a1e")
 
     center("Diberikan kepada", 266, sub_font)
-    center(name[:40], 300, name_font)
-    draw.line([(width / 2 - 270, 372), (width / 2 + 270, 372)], fill="#c8a63a", width=2)
-    center(tier.upper(), 388, tier_font, ink)
+    _draw_mixed_name(draw, name[:40], 298, 48, base_dir, dark, width)
+    draw.line([(width / 2 - 270, 386), (width / 2 + 270, 386)], fill="#c8a63a", width=2)
+    center(tier.upper(), 398, tier_font, ink)
 
     # good reputation: gold stars; bad reputation: poop emoji 💩
     shown_good = min(max(good, 0), 10)
     shown_bad = min(max(bad, 0), 10)
-    if base_dir is not None:
-        try:
-            ensure_fonts(base_dir)
-        except Exception:
-            logger.debug("certificate fonts ensure failed", exc_info=True)
     poop = _poop_image(28, base_dir=base_dir)
     for row_index, (count, shown) in enumerate(((good, shown_good), (bad, shown_bad))):
         y = 470 + row_index * 56
@@ -384,19 +529,26 @@ def _render_pillow(
     footer_y = 590
     if reviews:
         review_head_font = _font(18, bold=True, base_dir=base_dir)
+        meta_font = _font(13, bold=True, base_dir=base_dir)
         review_font = _font(15, base_dir=base_dir)
-        center("Review terakhir", 588, review_head_font, gold)
+        center("Review terakhir", 584, review_head_font, gold)
+        left = 70
         for index, review in enumerate(reviews):
-            text = str(review.get("alasan") or "").strip().replace("\n", " ")
-            if len(text) > 46:
-                text = text[:45].rstrip() + "…"
-            giver = str(review.get("from") or "").strip()
-            if len(giver) > 18:
-                giver = giver[:17].rstrip() + "…"
-            prefix = "+" if review.get("kind") == "good" else "−"
-            line = f"{prefix} {text}" + (f" — {giver}" if giver else "")
-            center(line, 612 + index * 26, review_font, dark if prefix == "+" else "#4a4a4a")
-        footer_y = 746
+            y = 610 + index * 46
+            giver = review["from"]
+            if len(giver) > 24:
+                giver = giver[:23].rstrip() + "…"
+            meta = " · ".join(part for part in (review["date"], giver) if part)
+            marker = "+" if review["kind"] == "good" else "−"
+            draw.text((left, y), f"{marker} {meta}", font=meta_font, fill="#6b6b6b")
+            text = review["alasan"].replace("\n", " ")
+            if len(text) > 74:
+                text = text[:73].rstrip() + "…"
+            draw.text(
+                (left, y + 19), text, font=review_font,
+                fill=dark if review["kind"] == "good" else "#4a4a4a",
+            )
+        footer_y = 610 + len(reviews) * 46 + 36
     center(f"{date_str} · lintas grup · {groups} grup", footer_y, small_font, "#6b6b6b")
     center("SrabatSrobot", footer_y + 28, small_font, gold)
 
@@ -408,6 +560,30 @@ def _render_pillow(
 _INVISIBLE_NAME_CHARS = str.maketrans(
     "", "", "\u3164\uffa0\u115f\u1160\u200b\ufeff"
 )
+
+
+def _format_review_date(value: object) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        return datetime.datetime.strptime(raw[:10], "%Y-%m-%d").strftime("%d %b %Y")
+    except Exception:
+        return raw
+
+
+def _normalize_reviews(reviews: list[dict] | None) -> list[dict]:
+    normalized: list[dict] = []
+    for review in (reviews or [])[:5]:
+        normalized.append(
+            {
+                "date": _format_review_date(review.get("tanggal") or review.get("date")),
+                "from": str(review.get("from") or "").strip(),
+                "alasan": str(review.get("alasan") or "").strip(),
+                "kind": "good" if review.get("kind") == "good" else "bad",
+            }
+        )
+    return normalized
 
 
 def clean_name(name: str) -> str:
@@ -428,7 +604,7 @@ def render_certificate(
 ) -> bytes:
     """Render the certificate PNG (Node/Skia primary, Pillow fallback)."""
     name = clean_name(name) or str(name or "")
-    reviews = list(reviews or [])[:5]
+    reviews = _normalize_reviews(reviews)
     payload = {
         "name": name,
         "good": good,
@@ -445,6 +621,12 @@ def render_certificate(
         data = None
     if data is not None:
         return data
+    logger.info(
+        "certificate: Pillow fallback (node=%s npm=%s node_deps=%s)",
+        bool(_find_node()),
+        bool(_find_npm()),
+        node_deps_ready(),
+    )
     return _render_pillow(
         name, good, bad, tier, groups, date_str, avatar, base_dir, reviews
     )
