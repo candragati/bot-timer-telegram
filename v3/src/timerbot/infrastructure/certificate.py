@@ -628,7 +628,7 @@ def _render_pillow(
     footer_y = 590
     if reviews:
         review_head_font = _font(18, bold=True, base_dir=base_dir)
-        date_font = _font(12, base_dir=base_dir)
+        date_font = _font(12, bold=True, base_dir=base_dir)
         center("Review terakhir", 582, review_head_font, gold)
         left = 56
         max_right = width - 56
@@ -637,18 +637,18 @@ def _render_pillow(
             x = left
             date_text = review["date"]
             if date_text:
-                draw.text((x, y + 3), date_text, font=date_font, fill="#8a8a8a")
+                draw.text((x, y + 3), date_text, font=date_font, fill="#5a4a1f")
                 x += draw.textlength(date_text, font=date_font) + 8
             if review["kind"] == "good":
                 _star(draw, x + 8, y + 12, 7.5, "#d4a017")
-                x += 20
+                x += 23
             else:
                 if poop is not None:
                     image.paste(poop.resize((16, 16), Image.LANCZOS), (int(x), int(y + 3)), poop.resize((16, 16), Image.LANCZOS))
-                    x += 20
+                    x += 23
                 else:
                     draw.ellipse([x, y + 4, x + 14, y + 18], fill="#7a4a1f")
-                    x += 20
+                    x += 23
             giver = review["from"]
             if len(giver) > 20:
                 giver = giver[:19].rstrip() + "…"
@@ -657,7 +657,7 @@ def _render_pillow(
             text = review["alasan"].replace("\n", " ")
             _draw_runs(
                 draw, x, y + 1, text, 14, base_dir,
-                dark if review["kind"] == "good" else "#4a4a4a",
+                dark if review["kind"] == "good" else "#3f3f3f",
                 max_right=max_right,
             )
         footer_y = 606 + len(reviews) * 28 + 22

@@ -84,6 +84,43 @@ async function main() {
     return families.join(", ");
   };
   const fontFor = (text, size, bold = false) => `${bold ? "bold " : ""}${size}px ${stackFor(text)}`;
+  const EMOJI_RUN_RE = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}\u{20E3}]/u;
+  const richRuns = (text) => {
+    const runs = [];
+    for (const ch of Array.from(text)) {
+      const emoji = EMOJI_RUN_RE.test(ch);
+      if (runs.length && runs[runs.length - 1].emoji === emoji) runs[runs.length - 1].text += ch;
+      else runs.push({ text: ch, emoji });
+    }
+    return runs;
+  };
+  const setRunFont = (run, size, bold) => {
+    // explicit colour-emoji font for emoji runs: the fontconfig fallback picks
+    // the outline Noto Emoji for some codepoints even when colour is available
+    ctx.font = run.emoji
+      ? `${size}px "Noto Color Emoji", "Noto Emoji", sans-serif`
+      : fontFor(run.text, size, bold);
+  };
+  const measureRuns = (runs, size, bold) => {
+    let total = 0;
+    for (const run of runs) {
+      setRunFont(run, size, bold);
+      total += ctx.measureText(run.text).width;
+    }
+    return total;
+  };
+  const drawRuns = (runs, x, y, size, color, bold) => {
+    ctx.fillStyle = color;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    let cursor = x;
+    for (const run of runs) {
+      setRunFont(run, size, bold);
+      ctx.fillText(run.text, cursor, y);
+      cursor += ctx.measureText(run.text).width;
+    }
+    return cursor;
+  };
 
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext("2d");
@@ -156,17 +193,13 @@ async function main() {
   // ---- name: shrink to fit 840 px ----
   let nameSize = 48;
   const maxNameWidth = 840;
-  ctx.textAlign = "center";
   while (nameSize > 22) {
-    ctx.font = fontFor(name, nameSize, true);
-    if (ctx.measureText(name).width <= maxNameWidth) break;
+    if (measureRuns(richRuns(name), nameSize, true) <= maxNameWidth) break;
     nameSize -= 2;
   }
-  ctx.font = fontFor(name, nameSize, true);
-  ctx.fillStyle = dark;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "alphabetic";
-  ctx.fillText(name, width / 2, 330);
+  const nameRuns = richRuns(name);
+  const nameWidth = measureRuns(nameRuns, nameSize, true);
+  drawRuns(nameRuns, width / 2 - nameWidth / 2, 330, nameSize, dark, true);
 
   ctx.strokeStyle = "#c8a63a";
   ctx.lineWidth = 2;
@@ -226,15 +259,15 @@ async function main() {
       ctx.textBaseline = "alphabetic";
       const dateText = String(review.date || "").trim();
       if (dateText) {
-        ctx.font = fontFor(dateText, 12);
-        ctx.fillStyle = "#8a8a8a";
+        ctx.font = fontFor(dateText, 12, true);
+        ctx.fillStyle = "#5a4a1f";
         ctx.fillText(dateText, x, y);
         x += ctx.measureText(dateText).width + 8;
       }
       ctx.font = `16px "Noto Emoji", "Noto Color Emoji", sans-serif`;
       ctx.fillStyle = positive ? "#d4a017" : "#4a4a4a";
       ctx.fillText(positive ? "⭐" : "💩", x, y + 1);
-      x += 20;
+      x += 23;
       let giver = String(review.from || "").trim();
       if (giver.length > 20) giver = giver.slice(0, 19).trimEnd() + "…";
       const prefix = giver ? `${giver}: ` : "";
@@ -243,12 +276,16 @@ async function main() {
       ctx.fillText(prefix, x, y);
       x += ctx.measureText(prefix).width;
       const rawText = String(review.alasan || "").trim().replace(/\s+/g, " ");
+      let chars = Array.from(rawText);
       let text = rawText;
-      ctx.font = fontFor(text, 14);
-      while (text && x + ctx.measureText(text).width > maxRight) text = text.slice(0, -1);
-      if (text !== rawText && text) text = text.trimEnd().slice(0, -1).trimEnd() + "…";
-      ctx.fillStyle = positive ? dark : "#4a4a4a";
-      ctx.fillText(text, x, y);
+      while (chars.length && x + measureRuns(richRuns(text), 14, false) > maxRight) {
+        chars = chars.slice(0, -1);
+        text = chars.join("");
+      }
+      if (text !== rawText && text) {
+        text = Array.from(text.trimEnd()).slice(0, -1).join("").trimEnd() + "…";
+      }
+      drawRuns(richRuns(text), x, y, 14, positive ? dark : "#3f3f3f", false);
     });
     footerY = 616 + reviews.length * 28 + 22;
   }
