@@ -415,23 +415,18 @@ async def pull_and_restart(settings: Settings, name: str, do_pull: bool = True) 
 
 
 async def minimal_crash_notice(settings: Settings, name: str, command: str) -> str:
-    """Short crash info for any registered command while the bot is down."""
+    """Public crash notice for any registered command while the bot is down.
+
+    No diagnostics (exit code, restarts, log tail) and no sudo-only hints
+    (/status, /error, /restart_pull) — those are admin-only.
+    """
     env = await _pm2_env(settings, name)
     status = str(env.get("status") or "unknown")
-    details: list[str] = []
-    if env.get("exit_code") is not None:
-        details.append(f"exit <code>{env.get('exit_code')}</code>")
-    if env.get("restart_time") is not None:
-        details.append(f"restarts <code>{env.get('restart_time')}</code>")
-    hb_age = heartbeat_age(settings)
-    if hb_age is not None:
-        details.append(f"heartbeat <code>{hb_age:.0f} dtk</code>")
-    lines = [f"🔴 <b>{html.escape(name)}</b> masih <code>{html.escape(status)}</code>"]
-    if details:
-        lines.append(" · ".join(details))
-    lines.append(f"Perintah <code>{html.escape(command)}</code> tidak bisa dijalankan.")
-    lines.append("Detail: /status · /error · /restart_pull")
-    return "\n".join(lines)
+    return (
+        f"🔴 <b>{html.escape(name)}</b> sedang error (<code>{html.escape(status)}</code>)\n"
+        f"Perintah <code>{html.escape(command)}</code> tidak bisa dijalankan — "
+        "bot sedang error, admin akan segera memperbaiki."
+    )
 
 
 async def takeover_loop(
@@ -464,13 +459,15 @@ async def takeover_loop(
             if not chat_id or not text.startswith("/"):
                 continue
             command = text.split()[0].split("@")[0].lower()
+            sender_id = (message.get("from") or {}).get("id")
+            is_sudo = sender_id in settings.sudo_ids
             if command == "/ping":
                 body = f"pong — sarbot takeover ({name} mati)"
-            elif command in {"/status", "/kandang", "/sarbot"}:
+            elif command in {"/status", "/kandang", "/sarbot"} and is_sudo:
                 body = await dead_status_report(settings, name)
-            elif command in {"/error", "/log"}:
+            elif command in {"/error", "/log"} and is_sudo:
                 body = await dead_error_report(settings, name)
-            elif command in {"/restart_pull", "/restart"}:
+            elif command in {"/restart_pull", "/restart"} and is_sudo:
                 await _tg_call(
                     settings,
                     "sendMessage",

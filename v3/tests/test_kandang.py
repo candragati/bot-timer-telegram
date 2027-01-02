@@ -308,18 +308,18 @@ class TakeoverTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             settings = Settings(token="1:T", base_dir=base, bot_chat_id=42,
-                                pm2_process_name="timerbot31")
+                                pm2_process_name="timerbot31", sudo_ids=frozenset({42}))
             entry = {"pm2_env": {"name": "timerbot31", "status": "errored",
                                  "exit_code": 1, "restart_time": 9,
                                  "pm_err_log_path": str(base / "err.log")}}
             (base / "err.log").write_text("Traceback: boom\n", encoding="utf-8")
 
             updates = [
-                {"update_id": 10, "message": {"text": "/ping", "chat": {"id": 42}, "message_id": 1}},
-                {"update_id": 11, "message": {"text": "/status", "chat": {"id": 42}, "message_id": 2}},
-                {"update_id": 12, "message": {"text": "/error", "chat": {"id": 42}, "message_id": 3}},
-                {"update_id": 13, "message": {"text": "hello", "chat": {"id": 42}, "message_id": 4}},
-                {"update_id": 14, "message": {"text": "/rqotd", "chat": {"id": 42}, "message_id": 5}},
+                {"update_id": 10, "message": {"text": "/ping", "chat": {"id": 42}, "message_id": 1, "from": {"id": 42}}},
+                {"update_id": 11, "message": {"text": "/status", "chat": {"id": 42}, "message_id": 2, "from": {"id": 42}}},
+                {"update_id": 12, "message": {"text": "/error", "chat": {"id": 42}, "message_id": 3, "from": {"id": 42}}},
+                {"update_id": 13, "message": {"text": "hello", "chat": {"id": 42}, "message_id": 4, "from": {"id": 42}}},
+                {"update_id": 14, "message": {"text": "/rqotd", "chat": {"id": 42}, "message_id": 5, "from": {"id": 42}}},
             ]
             sent: list[dict] = []
             stop = asyncio.Event()
@@ -346,21 +346,63 @@ class TakeoverTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(sent), 4)
             self.assertIn("pong — sarbot takeover", sent[0]["text"])
             self.assertIn("/rqotd", sent[3]["text"])
-            self.assertIn("masih <code>errored</code>", sent[3]["text"])
-            self.assertIn("tidak bisa dijalankan", sent[3]["text"])
+            self.assertIn("sedang error", sent[3]["text"])
+            self.assertIn("admin akan segera memperbaiki", sent[3]["text"])
+            self.assertNotIn("Detail:", sent[3]["text"])
+            self.assertNotIn("restarts", sent[3]["text"])
+            self.assertNotIn("/restart_pull", sent[3]["text"])
             self.assertIn("timerbot31 mati — sarbot takeover", sent[1]["text"])
             self.assertIn("error log", sent[2]["text"])
             self.assertIn("Traceback: boom", sent[2]["text"])
             self.assertEqual(sent[0]["chat_id"], 42)
+
+class TakeoverSudoGateTests(unittest.IsolatedAsyncioTestCase):
+    async def test_takeover_non_sudo_status_gets_minimal_notice(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            settings = Settings(token="1:T", base_dir=base, bot_chat_id=42,
+                                pm2_process_name="timerbot31", sudo_ids=frozenset({42}))
+            entry = {"pm2_env": {"name": "timerbot31", "status": "errored", "exit_code": 1}}
+            updates = [
+                {"update_id": 30, "message": {"text": "/status", "chat": {"id": 99}, "message_id": 1, "from": {"id": 99}}},
+                {"update_id": 31, "message": {"text": "/restart_pull", "chat": {"id": 99}, "message_id": 2, "from": {"id": 99}}},
+            ]
+            sent: list[dict] = []
+            stop = asyncio.Event()
+            polls = {"n": 0}
+
+            async def fake_tg_call(_settings, method, payload, timeout=40.0):
+                if method == "getUpdates":
+                    polls["n"] += 1
+                    if polls["n"] == 1:
+                        return {"ok": True, "result": updates}
+                    stop.set()
+                    return {"ok": True, "result": []}
+                sent.append(payload)
+                return {"ok": True}
+
+            async def fake_jlist(_settings):
+                return [entry]
+
+            with patch.object(kandang, "_tg_call", fake_tg_call), \
+                 patch.object(kandang, "_pm2_jlist", fake_jlist):
+                await asyncio.wait_for(kandang.takeover_loop(settings, "timerbot31", stop), 5)
+
+            self.assertEqual(len(sent), 2)
+            for message in sent:
+                self.assertIn("sedang error", message["text"])
+                self.assertIn("admin akan segera memperbaiki", message["text"])
+                self.assertNotIn("error log", message["text"])
+                self.assertNotIn("exit:", message["text"])
 
 class TakeoverRestartPullTests(unittest.IsolatedAsyncioTestCase):
     async def test_takeover_restart_pull_runs_git_pull_and_pm2_restart(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             settings = Settings(token="1:T", base_dir=base, bot_chat_id=42,
-                                pm2_process_name="timerbot31")
+                                pm2_process_name="timerbot31", sudo_ids=frozenset({42}))
             updates = [
-                {"update_id": 20, "message": {"text": "/restart_pull", "chat": {"id": 42}, "message_id": 5}},
+                {"update_id": 20, "message": {"text": "/restart_pull", "chat": {"id": 42}, "message_id": 5, "from": {"id": 42}}},
             ]
             sent: list[dict] = []
             restarts: list[str] = []
