@@ -114,6 +114,8 @@ v3/
 │   ├── kandang_sarbot.py              pm2 monitor (heartbeat) + 18:00 backup
 │   ├── web_viewer.py                 optional async Quart (ASGI) media viewer
 │   ├── flask_web.py                  compat alias → web_viewer.py
+│   ├── certificate_render.js         Node/Skia reputation certificate renderer (/sertifikat)
+│   ├── certificate_generator.html    single-file HTML generator for the same design (edit + PNG export)
 │   └── check_safety_code.py           standalone AST safety checker
 ├── src/timerbot/
 │   ├── __init__.py, __main__.py, app.py, config.py, logging_setup.py

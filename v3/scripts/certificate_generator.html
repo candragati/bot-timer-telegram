@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sertifikat Reputasi Member — Generator</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@1,400;1,500&display=swap" rel="stylesheet">
+<style>
+  :root { --ink: #222222; --paper: #FDFBF6; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #EFEAE0; color: var(--ink);
+    font-family: "Montserrat", system-ui, sans-serif; }
+  #stageWrap { padding: 24px 24px 120px; display: flex; justify-content: center; }
+  #stage { width: 1280px; height: 920px; transform-origin: top center; }
+  #certificate { position: relative; width: 1280px; height: 920px; overflow: hidden;
+    background: #FDFBF6; box-shadow: 0 18px 50px rgba(0, 0, 0, .18); }
+  #certSvg { display: block; width: 1280px; height: 920px; }
+  #toolbar { position: fixed; right: 24px; bottom: 24px; display: flex; gap: 10px; z-index: 50; }
+  #toolbar button { font-family: inherit; font-weight: 700; font-size: 14px; border: 0;
+    border-radius: 12px; padding: 12px 18px; cursor: pointer; box-shadow: 0 6px 18px rgba(0,0,0,.16); }
+  #downloadBtn { background: #A68232; color: #fff; }
+  #editBtn { background: #fff; color: #2B2B2B; }
+  #editor { position: fixed; top: 24px; right: 24px; width: 340px; max-height: calc(100vh - 120px);
+    overflow: auto; background: #fff; border-radius: 16px; padding: 16px; z-index: 60;
+    box-shadow: 0 18px 50px rgba(0,0,0,.22); display: none; }
+  #editor.open { display: block; }
+  #editor h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: .4px; }
+  #editor label { display: block; font-size: 11px; font-weight: 700; letter-spacing: .4px;
+    text-transform: uppercase; color: #7A6A45; margin: 10px 0 4px; }
+  #editor input, #editor textarea { width: 100%; font: inherit; font-size: 13px; padding: 8px 10px;
+    border: 1px solid #E4DCC8; border-radius: 9px; background: #FCFAF4; color: #222; }
+  #editor textarea { min-height: 120px; resize: vertical; font-family: ui-monospace, monospace; font-size: 11px; }
+  #editor .row { display: flex; gap: 8px; }
+  #editor .row > div { flex: 1; }
+</style>
+</head>
+<body>
+<div id="stageWrap"><div id="stage"><div id="certificate"><svg id="certSvg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 920" width="1280" height="920"></svg></div></div></div>
+
+<div id="toolbar">
+  <button id="editBtn" type="button">Edit Data</button>
+  <button id="downloadBtn" type="button">Download PNG</button>
+</div>
+
+<div id="editor">
+  <h3>Quick Edit</h3>
+  <label>Nama Penerima</label>
+  <input id="fName" type="text">
+  <label>Gelar / Predicate</label>
+  <input id="fPredicate" type="text">
+  <div class="row">
+    <div><label>Poin Positif</label><input id="fGood" type="number" min="0"></div>
+    <div><label>Poin Negatif</label><input id="fBad" type="number" min="0"></div>
+  </div>
+  <label>Tanggal Penerbitan</label>
+  <input id="fDate" type="text">
+  <label>Organisasi</label>
+  <input id="fOrg" type="text">
+  <label>Jabatan Penandatangan</label>
+  <input id="fSigner" type="text">
+  <label>Foto Profil (URL)</label>
+  <input id="fAvatar" type="text" placeholder="https://…">
+  <label>Upload Foto Profil</label>
+  <input id="fAvatarFile" type="file" accept="image/*">
+  <label>Reviews (JSON array)</label>
+  <textarea id="fReviews" spellcheck="false"></textarea>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script>
+/* ------------------------------------------------------------------ *
+ * CERTIFICATE_DATA — single source of truth for every certificate field.
+ * Edit this object or mutate it from the quick-edit panel.
+ * ------------------------------------------------------------------ */
+const CERTIFICATE_DATA = {
+  title: "SERTIFIKAT",
+  subtitle: "REPUTASI MEMBER",
+  avatarUrl: "",
+  recipientName: "Aditya Kurniawan",
+  predicate: "SULTAN CHAT ABSURD TERHORMAT",
+  positivePoints: 1420,
+  negativePoints: 12,
+  reviews: [
+    { date: "12/10/2023", giver: "Rian",  kind: "good", text: "Selalu fast respon pas minjem duit" },
+    { date: "28/10/2023", giver: "Maya",  kind: "good", text: "Stiker meme-nya selalu bikin ngakak" },
+    { date: "05/11/2023", giver: "Dika",  kind: "bad",  text: "Sering ngilang pas ditagih patungan" },
+    { date: "15/11/2023", giver: "Sarah", kind: "good", text: "Suka traktir kopi, member teladan!" },
+    { date: "22/11/2023", giver: "Tommy", kind: "good", text: "Aktif 24 jam kayak satpam grup" }
+  ],
+  issueDate: "1 Desember 2023",
+  verifiedText: "Terverifikasi di",
+  verifiedDetail: "Lintas 8 Grup Komunitas",
+  orgName: "KOMUNITAS WARGA SANTAI INDONESIA",
+  signerTitle: "Ketua Komunitas"
+};
+
+const W = 1280, H = 920;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => (
+  { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+));
+const fmt = (n) => Number(n || 0).toLocaleString("en-US");
+
+/* measure text with the same fonts the SVG uses */
+const measureCanvas = document.createElement("canvas");
+const mctx = measureCanvas.getContext("2d");
+function measure(text, weight, size, family = "Montserrat") {
+  mctx.font = `${weight} ${size}px "${family}", sans-serif`;
+  return mctx.measureText(text).width;
+}
+function spacedWidth(text, weight, size, spacing, family = "Montserrat") {
+  const chars = Array.from(text);
+  return chars.reduce((t, ch) => t + measure(ch, weight, size, family), 0) + spacing * Math.max(0, chars.length - 1);
+}
+function spacedText(text, cx, baseline, size, weight, spacing, fill, family = "Montserrat", extra = "") {
+  const chars = Array.from(text);
+  const widths = chars.map((ch) => measure(ch, weight, size, family));
+  const total = widths.reduce((a, b) => a + b, 0) + spacing * Math.max(0, chars.length - 1);
+  let x = cx - total / 2;
+  let out = "";
+  chars.forEach((ch, i) => {
+    out += `<text x="${x.toFixed(2)}" y="${baseline}" font-family="${family}" font-weight="${weight}" font-size="${size}" fill="${fill}" ${extra}>${esc(ch)}</text>`;
+    x += widths[i] + spacing;
+  });
+  return out;
+}
+
+/* --- vector poop icon (24x24 design units) ------------------------- */
+function poopIcon(cx, cy, size) {
+  const s = size / 24;
+  const x = cx - size / 2, y = cy - size / 2;
+  return `<g transform="translate(${x.toFixed(2)} ${y.toFixed(2)}) scale(${s.toFixed(4)})">
+    <path d="M12 2.2c1.7 0 3.1 1.1 3.4 2.7 2 .4 3.4 1.9 3.4 3.7 0 .5-.1 1-.3 1.4 1.6.5 2.8 2 2.8 3.7 0 2.2-1.9 3.9-4.3 3.9H7c-2.4 0-4.3-1.7-4.3-3.9 0-1.7 1.2-3.2 2.8-3.7-.2-.4-.3-.9-.3-1.4 0-1.8 1.4-3.3 3.4-3.7C8.9 3.3 10.3 2.2 12 2.2z"
+      fill="#7B4B2A" stroke="#5A3318" stroke-width="1" stroke-linejoin="round"/>
+    <circle cx="9.2" cy="12.1" r="1.7" fill="#FFFFFF"/>
+    <circle cx="14.8" cy="12.1" r="1.7" fill="#FFFFFF"/>
+    <circle cx="9.5" cy="12.2" r="0.8" fill="#2B1A0F"/>
+    <circle cx="14.5" cy="12.2" r="0.8" fill="#2B1A0F"/>
+    <path d="M9.3 15.2c1.7 1.5 3.7 1.5 5.4 0" fill="none" stroke="#3B2412" stroke-width="1.3" stroke-linecap="round"/>
+  </g>`;
+}
+
+function starPoints(cx, cy, r) {
+  const pts = [];
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 5;
+    const rr = i % 2 === 0 ? r : r * 0.42;
+    pts.push(`${(cx + rr * Math.cos(a)).toFixed(2)},${(cy + rr * Math.sin(a)).toFixed(2)}`);
+  }
+  return pts.join(" ");
+}
+
+function notchedBorderPath(inset, radius) {
+  const l = inset, t = inset, r = W - inset, b = H - inset;
+  return [
+    `M ${l + radius} ${t}`,
+    `L ${r - radius} ${t}`,
+    `A ${radius} ${radius} 0 0 0 ${r} ${t + radius}`,
+    `L ${r} ${b - radius}`,
+    `A ${radius} ${radius} 0 0 0 ${r - radius} ${b}`,
+    `L ${l + radius} ${b}`,
+    `A ${radius} ${radius} 0 0 0 ${l} ${b - radius}`,
+    `L ${l} ${t + radius}`,
+    `A ${radius} ${radius} 0 0 0 ${l + radius} ${t}`,
+    "Z"
+  ].join(" ");
+}
+
+function rosette(cx, cy, r) {
+  let out = `<g opacity="0.5" fill="#E2D5B0">`;
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const px = cx + Math.cos(a) * r * 0.82;
+    const py = cy + Math.sin(a) * r * 0.82;
+    out += `<circle cx="${px.toFixed(2)}" cy="${py.toFixed(2)}" r="${(r * 0.28).toFixed(2)}"/>`;
+  }
+  out += `<circle cx="${cx}" cy="${cy}" r="${(r * 0.86).toFixed(2)}"/>`;
+  const tails = (sx) => {
+    const pts = [
+      [cx + sx * r * 0.42, cy + r * 0.78], [cx + sx * r * 0.52, cy + r * 1.55],
+      [cx + sx * r * 0.26, cy + r * 1.28], [cx + sx * r * 0.08, cy + r * 1.55],
+      [cx + sx * r * 0.04, cy + r * 0.78]
+    ];
+    return `<polygon points="${pts.map((p) => p.map((v) => v.toFixed(2)).join(",")).join(" ")}"/>`;
+  };
+  out += tails(-1) + tails(1) + `</g>`;
+  out += `<g opacity="0.75" fill="none" stroke="#F7F1E3" stroke-linecap="round">
+    <circle cx="${cx}" cy="${cy}" r="${(r * 0.55).toFixed(2)}" stroke-width="1.5"/>
+    <polyline points="${(cx - r * 0.18).toFixed(2)},${cy} ${(cx - r * 0.04).toFixed(2)},${(cy + r * 0.14).toFixed(2)} ${(cx + r * 0.2).toFixed(2)},${(cy - r * 0.14).toFixed(2)}" stroke-width="2.5"/>
+  </g>`;
+  return out;
+}
+
+function reviewLines(review, maxWidth) {
+  const size = 13, weightBold = 700, weightReg = 400;
+  const tokens = [];
+  const giver = String(review.giver || "").trim();
+  if (giver) tokens.push({ text: giver + ":", weight: weightBold });
+  const reason = String(review.text || "").trim().replace(/\s+/g, " ");
+  if (reason) {
+    const words = reason.split(" ");
+    words.forEach((word, wi) => {
+      let t = word;
+      if (wi === 0) t = '"' + t;
+      if (wi === words.length - 1) t = t + '"';
+      tokens.push({ text: t, weight: weightReg });
+    });
+  }
+  const spaceW = measure(" ", weightReg, size);
+  const lines = [];
+  let cur = [], curW = 0;
+  for (const tok of tokens) {
+    const w = measure(tok.text, tok.weight, size);
+    const gap = cur.length ? spaceW : 0;
+    if (cur.length && curW + gap + w > maxWidth) { lines.push(cur); cur = []; curW = 0; }
+    cur.push({ ...tok, width: w });
+    curW += (cur.length > 1 ? spaceW : 0) + w;
+  }
+  if (cur.length) lines.push(cur);
+  if (lines.length > 3) {
+    lines.length = 3;
+    const last = lines[2];
+    const ellW = measure("…", weightReg, size);
+    let total = last.reduce((t, tk, i) => t + (i ? spaceW : 0) + tk.width, 0);
+    while (last.length && total + ellW > maxWidth) { total -= last.pop().width + (last.length ? spaceW : 0); }
+    last.push({ text: "…", weight: weightReg, width: ellW });
+  }
+  return { lines, spaceW, size };
+}
+
+function renderCertificate() {
+  const d = CERTIFICATE_DATA;
+  const svg = [];
+  svg.push(`<defs>
+    <radialGradient id="paper" cx="50%" cy="50%" r="75%">
+      <stop offset="0%" stop-color="#FDFBF6"/><stop offset="100%" stop-color="#F3EDE0"/>
+    </radialGradient>
+    <linearGradient id="titleGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#9E7B2F"/><stop offset="50%" stop-color="#CFAF5E"/><stop offset="100%" stop-color="#A68232"/>
+    </linearGradient>
+    <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E7CC86"/><stop offset="45%" stop-color="#B08B3C"/>
+      <stop offset="70%" stop-color="#D9BC72"/><stop offset="100%" stop-color="#8E6D2A"/>
+    </linearGradient>
+    <linearGradient id="starGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F7D358"/><stop offset="100%" stop-color="#D49B1A"/>
+    </linearGradient>
+    <linearGradient id="wingL" x1="1" y1="0" x2="0" y2="0">
+      <stop offset="0%" stop-color="#B89546" stop-opacity=".95"/><stop offset="100%" stop-color="#B89546" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="wingR" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#B89546" stop-opacity=".95"/><stop offset="100%" stop-color="#B89546" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="softShadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000000" flood-opacity="0.08"/>
+    </filter>
+    <filter id="avatarShadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000000" flood-opacity="0.18"/>
+    </filter>
+    <clipPath id="avatarClip"><circle cx="640" cy="327" r="84"/></clipPath>
+  </defs>`);
+
+  svg.push(`<rect width="${W}" height="${H}" fill="url(#paper)"/>`);
+  svg.push(`<path d="${notchedBorderPath(40, 40)}" fill="none" stroke="#B89546" stroke-width="3"/>`);
+  svg.push(`<rect x="50" y="50" width="${W - 100}" height="${H - 100}" fill="none" stroke="#C6A659" stroke-width="1.5"/>`);
+
+  // header
+  svg.push(spacedText(String(d.title || "").toUpperCase(), W / 2, 160, 68, 800, 4, "url(#titleGrad)"));
+  svg.push(spacedText(String(d.subtitle || "").toUpperCase(), W / 2, 203, 24, 400, 6, "#2A2A2A"));
+
+  // avatar medallion
+  svg.push(`<circle cx="640" cy="327" r="99" fill="#EFE6CC" filter="url(#avatarShadow)"/>`);
+  if (d.avatarUrl) {
+    svg.push(`<image href="${esc(d.avatarUrl)}" x="556" y="243" width="168" height="168" preserveAspectRatio="xMidYMid slice" clip-path="url(#avatarClip)"/>`);
+  } else {
+    const initial = (String(d.recipientName || "").trim()[0] || "?").toUpperCase();
+    svg.push(`<circle cx="640" cy="327" r="84" fill="#EFE6CC"/>`);
+    svg.push(`<text x="640" y="329" text-anchor="middle" dominant-baseline="middle" font-family="Montserrat" font-weight="800" font-size="66" fill="#B08A1E">${esc(initial)}</text>`);
+  }
+  svg.push(`<circle cx="640" cy="327" r="89.5" fill="none" stroke="url(#ringGrad)" stroke-width="11"/>`);
+  svg.push(`<circle cx="640" cy="327" r="84.8" fill="none" stroke="#FFFFFF" stroke-opacity=".35" stroke-width="1.2"/>`);
+  svg.push(`<circle cx="640" cy="327" r="100.25" fill="none" stroke="#B08B3C" stroke-width="2.5"/>`);
+
+  // recipient
+  svg.push(`<text x="640" y="462" text-anchor="middle" font-family="'Playfair Display', serif" font-style="italic" font-weight="500" font-size="22" fill="#2D2D2D">Diberikan kepada</text>`);
+
+  const nameText = String(d.recipientName || "").toUpperCase();
+  let nameSize = 56;
+  while (nameSize > 22 && measure(nameText, 800, nameSize) > 1040) nameSize -= 2;
+  svg.push(`<text x="640" y="523" text-anchor="middle" font-family="Montserrat" font-weight="800" font-size="${nameSize}" fill="#2B2B2B">${esc(nameText)}</text>`);
+
+  // diamond divider
+  svg.push(`<polygon points="430,540 624,538.4 624,541.6" fill="url(#wingL)"/>`);
+  svg.push(`<polygon points="850,540 656,538.4 656,541.6" fill="url(#wingR)"/>`);
+  svg.push(`<polygon points="640,533 647,540 640,547 633,540" fill="#B89342"/>`);
+
+  // predicate
+  const tierText = String(d.predicate || "").toUpperCase();
+  let tierSize = 28;
+  while (tierSize > 16 && spacedWidth(tierText, 700, tierSize, 1) > 1040) tierSize -= 2;
+  svg.push(spacedText(tierText, W / 2, 598, tierSize, 700, 1, "#6F1414"));
+
+  // reputation pills
+  const pillFont = 18, pillPadX = 28, pillH = 46, pillGap = 20, pillIcon = 20, pillIconGap = 10, pillTop = 622;
+  const leftLabel = `${fmt(d.positivePoints)} POIN POSITIF`;
+  const rightLabel = `${fmt(d.negativePoints)} POIN NEGATIF`;
+  const leftTextW = measure(leftLabel, 700, pillFont);
+  const rightTextW = measure(rightLabel, 700, pillFont);
+  const leftPillW = pillPadX + pillIcon + pillIconGap + leftTextW + pillPadX;
+  const rightPillW = pillPadX + pillIcon + pillIconGap + rightTextW + pillPadX;
+  const pillsTotal = leftPillW + pillGap + rightPillW;
+  const leftPillX = W / 2 - pillsTotal / 2;
+  const rightPillX = leftPillX + leftPillW + pillGap;
+  const drawPill = (x, w, kind, label) => {
+    let out = `<rect x="${x.toFixed(2)}" y="${pillTop}" width="${w.toFixed(2)}" height="${pillH}" rx="${pillH / 2}" fill="#FFFFFF" filter="url(#softShadow)"/>`;
+    out += `<rect x="${x.toFixed(2)}" y="${pillTop}" width="${w.toFixed(2)}" height="${pillH}" rx="${pillH / 2}" fill="none" stroke="#000000" stroke-opacity=".04"/>`;
+    const iconCx = x + pillPadX + pillIcon / 2, iconCy = pillTop + pillH / 2;
+    if (kind === "star") {
+      out += `<polygon points="${starPoints(iconCx, iconCy, pillIcon / 2 + 1)}" fill="url(#starGrad)" stroke="#C99426" stroke-width="1"/>`;
+    } else {
+      out += poopIcon(iconCx, iconCy, pillIcon + 2);
+    }
+    out += `<text x="${(x + pillPadX + pillIcon + pillIconGap).toFixed(2)}" y="${(pillTop + pillH / 2 + 1).toFixed(2)}" dominant-baseline="middle" font-family="Montserrat" font-weight="700" font-size="${pillFont}" fill="#222222">${esc(label)}</text>`;
+    return out;
+  };
+  svg.push(drawPill(leftPillX, leftPillW, "star", leftLabel));
+  svg.push(drawPill(rightPillX, rightPillW, "poop", rightLabel));
+
+  // reviews
+  const contentLeft = 100, contentRight = W - 100;
+  const headerText = "REVIEW TERAKHIR";
+  const headerW = spacedWidth(headerText, 700, 15, 1);
+  svg.push(`<line x1="${contentLeft}" y1="698" x2="${(W / 2 - headerW / 2 - 14).toFixed(2)}" y2="698" stroke="#D4C5A1" stroke-width="1"/>`);
+  svg.push(`<line x1="${(W / 2 + headerW / 2 + 14).toFixed(2)}" y1="698" x2="${contentRight}" y2="698" stroke="#D4C5A1" stroke-width="1"/>`);
+  svg.push(spacedText(headerText, W / 2, 705, 15, 700, 1, "#1E1E1E"));
+
+  const colGap = 20, colW = (contentRight - contentLeft - colGap * 4) / 5;
+  const metaBaseline = 734, bodyTop = 752, reviewLine = 19;
+  (d.reviews || []).slice(0, 5).forEach((review, index) => {
+    const x = contentLeft + index * (colW + colGap);
+    const positive = review.kind === "good";
+    let cursor = x;
+    const dateText = String(review.date || "").trim();
+    if (dateText) {
+      svg.push(`<text x="${cursor.toFixed(2)}" y="${metaBaseline}" font-family="Montserrat" font-weight="400" font-size="13" fill="#222222">${esc(dateText)}</text>`);
+      cursor += measure(dateText, 400, 13);
+      svg.push(`<text x="${cursor.toFixed(2)}" y="${metaBaseline}" font-family="Montserrat" font-weight="400" font-size="13" fill="#222222"> | </text>`);
+      cursor += measure(" | ", 400, 13);
+    }
+    if (positive) {
+      for (let i = 0; i < 5; i++) {
+        svg.push(`<polygon points="${starPoints(cursor + 7 + i * 16, metaBaseline - 4, 6.5)}" fill="url(#starGrad)"/>`);
+      }
+    } else {
+      svg.push(poopIcon(cursor + 8, metaBaseline - 4, 16));
+    }
+    const { lines, spaceW, size } = reviewLines(review, colW);
+    lines.forEach((line, li) => {
+      const y = bodyTop + li * reviewLine;
+      let lx = x;
+      line.forEach((tok, ti) => {
+        if (ti > 0) lx += spaceW;
+        svg.push(`<text x="${lx.toFixed(2)}" y="${y}" font-family="Montserrat" font-weight="${tok.weight}" font-size="${size}" fill="#222222">${esc(tok.text)}</text>`);
+        lx += tok.width;
+      });
+    });
+  });
+  if (!(d.reviews || []).length) {
+    svg.push(`<text x="640" y="760" text-anchor="middle" font-family="Montserrat" font-size="14" fill="#6B6B6B">Belum ada review</text>`);
+  }
+
+  // footer
+  svg.push(`<line x1="${contentLeft}" y1="798" x2="${contentRight}" y2="798" stroke="#D4C5A1" stroke-width="1"/>`);
+  svg.push(`<text x="${contentLeft}" y="825" font-family="Montserrat" font-weight="400" font-size="14" fill="#2C2C2C">Tanggal Penerbitan:</text>`);
+  svg.push(`<text x="${contentLeft}" y="846" font-family="Montserrat" font-weight="700" font-size="15" fill="#222222">${esc(d.issueDate)}</text>`);
+  svg.push(rosette(640, 828, 24));
+  svg.push(`<text x="640" y="825" text-anchor="middle" font-family="Montserrat" font-weight="400" font-size="14" fill="#2C2C2C">${esc(d.verifiedText)}</text>`);
+  svg.push(`<text x="640" y="846" text-anchor="middle" font-family="Montserrat" font-weight="700" font-size="15" fill="#222222">${esc(d.verifiedDetail)}</text>`);
+  const org = String(d.orgName || "").toUpperCase();
+  const orgW = measure(org, 700, 15);
+  svg.push(`<text x="${contentRight}" y="825" text-anchor="end" font-family="Montserrat" font-weight="700" font-size="15" fill="#222222">${esc(org)}</text>`);
+  svg.push(`<text x="${(contentRight - orgW / 2).toFixed(2)}" y="846" text-anchor="middle" font-family="Montserrat" font-weight="400" font-size="14" fill="#2C2C2C">${esc(d.signerTitle)}</text>`);
+
+  $("certSvg").innerHTML = svg.join("");
+}
+
+/* ---------------- quick-edit panel ---------------- */
+function syncEditorFromData() {
+  $("fName").value = CERTIFICATE_DATA.recipientName;
+  $("fPredicate").value = CERTIFICATE_DATA.predicate;
+  $("fGood").value = CERTIFICATE_DATA.positivePoints;
+  $("fBad").value = CERTIFICATE_DATA.negativePoints;
+  $("fDate").value = CERTIFICATE_DATA.issueDate;
+  $("fOrg").value = CERTIFICATE_DATA.orgName;
+  $("fSigner").value = CERTIFICATE_DATA.signerTitle;
+  $("fAvatar").value = CERTIFICATE_DATA.avatarUrl || "";
+  $("fReviews").value = JSON.stringify(CERTIFICATE_DATA.reviews, null, 2);
+}
+
+function bindEditor() {
+  const bind = (id, apply) => $(id).addEventListener("input", () => { apply(); renderCertificate(); });
+  bind("fName", () => { CERTIFICATE_DATA.recipientName = $("fName").value; });
+  bind("fPredicate", () => { CERTIFICATE_DATA.predicate = $("fPredicate").value; });
+  bind("fGood", () => { CERTIFICATE_DATA.positivePoints = Number($("fGood").value || 0); });
+  bind("fBad", () => { CERTIFICATE_DATA.negativePoints = Number($("fBad").value || 0); });
+  bind("fDate", () => { CERTIFICATE_DATA.issueDate = $("fDate").value; });
+  bind("fOrg", () => { CERTIFICATE_DATA.orgName = $("fOrg").value; });
+  bind("fSigner", () => { CERTIFICATE_DATA.signerTitle = $("fSigner").value; });
+  bind("fAvatar", () => { CERTIFICATE_DATA.avatarUrl = $("fAvatar").value.trim(); });
+  $("fAvatarFile").addEventListener("change", () => {
+    const file = $("fAvatarFile").files && $("fAvatarFile").files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => { CERTIFICATE_DATA.avatarUrl = String(reader.result); $("fAvatar").value = "(uploaded)"; renderCertificate(); };
+    reader.readAsDataURL(file);
+  });
+  $("fReviews").addEventListener("change", () => {
+    try {
+      const parsed = JSON.parse($("fReviews").value);
+      if (Array.isArray(parsed)) { CERTIFICATE_DATA.reviews = parsed; renderCertificate(); }
+    } catch (err) { /* keep last valid reviews */ }
+  });
+}
+
+/* ---------------- toolbar actions ---------------- */
+function fitStage() {
+  const availW = window.innerWidth - 48;
+  const availH = window.innerHeight - 140;
+  const scale = Math.min(1, availW / W, availH / H);
+  const stage = $("stage");
+  stage.style.transform = `scale(${scale})`;
+  $("stageWrap").style.height = `${Math.round(H * scale) + 40}px`;
+}
+
+function wireToolbar() {
+  $("editBtn").addEventListener("click", () => {
+    const editor = $("editor");
+    editor.classList.toggle("open");
+    if (editor.classList.contains("open")) syncEditorFromData();
+  });
+  $("downloadBtn").addEventListener("click", async () => {
+    if (typeof html2canvas !== "function") { alert("html2canvas belum termuat (butuh koneksi CDN)."); return; }
+    const stage = $("stage");
+    const previous = stage.style.transform;
+    stage.style.transform = "none";
+    try {
+      const canvas = await html2canvas($("certificate"), { scale: 2, backgroundColor: "#FDFBF6", useCORS: true });
+      const link = document.createElement("a");
+      link.download = "sertifikat-reputasi-member.png";
+      link.href = canvas.toDataURL("image/png");
+      link.click();
+    } finally {
+      stage.style.transform = previous;
+    }
+  });
+}
+
+async function boot() {
+  bindEditor();
+  wireToolbar();
+  fitStage();
+  window.addEventListener("resize", fitStage);
+  try { await document.fonts.ready; } catch (err) { /* fonts fall back */ }
+  renderCertificate();
+  // expose for injection / debugging
+  window.CERTIFICATE_DATA = CERTIFICATE_DATA;
+  window.renderCertificate = renderCertificate;
+}
+
+boot();
+</script>
+</body>
+</html>

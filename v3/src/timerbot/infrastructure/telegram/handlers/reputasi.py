@@ -83,6 +83,13 @@ TIER_EMOJI = {
 
 
 
+#: Indonesian month names for the issue date on the certificate.
+BULAN = (
+    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember",
+)
+
+
 async def _profile_photo(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> bytes | None:
     """Largest profile photo of the user as JPEG bytes (None when unavailable)."""
     try:
@@ -159,7 +166,8 @@ async def sertifikat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     name = getattr(target, "full_name", None) or target.username or str(user_id)
     good, bad, groups = await runtime.services.reputation.global_summary(user_id)
     tier = runtime.services.reputation.tier(good, bad)
-    date_str = datetime.date.today().strftime("%d %B %Y")
+    date_str = datetime.date.today()
+    date_str = f"{date_str.day} {BULAN[date_str.month - 1]} {date_str.year}"
     avatar = await _profile_photo(context, user_id)
     try:
         reviews = await runtime.services.reputation.latest_reviews(user_id, 5)

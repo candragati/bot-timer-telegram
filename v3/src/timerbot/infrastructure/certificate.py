@@ -25,8 +25,32 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# (filename, urls to try in order) — all Noto, OFL licensed.
+# (filename, urls to try in order) — all Noto / Montserrat / Playfair, OFL licensed.
 FONT_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "Montserrat-Regular.ttf",
+        ("https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-Regular.ttf",),
+    ),
+    (
+        "Montserrat-Medium.ttf",
+        ("https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-Medium.ttf",),
+    ),
+    (
+        "Montserrat-SemiBold.ttf",
+        ("https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-SemiBold.ttf",),
+    ),
+    (
+        "Montserrat-Bold.ttf",
+        ("https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-Bold.ttf",),
+    ),
+    (
+        "Montserrat-ExtraBold.ttf",
+        ("https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-ExtraBold.ttf",),
+    ),
+    (
+        "PlayfairDisplay-Italic.ttf",
+        ("https://github.com/google/fonts/raw/main/ofl/playfairdisplay/PlayfairDisplay-Italic%5Bwght%5D.ttf",),
+    ),
     (
         "NotoSans-Regular.ttf",
         ("https://github.com/notofonts/notofonts.github.io/raw/main/fonts/NotoSans/hinted/ttf/NotoSans-Regular.ttf",),
@@ -294,13 +318,24 @@ def _render_node(
 # --------------------------------------------------------------------------- #
 
 
-def _font(size: int, *, bold: bool = False, base_dir: str | Path | None = None):
+_WEIGHT_FILES = {
+    400: "Montserrat-Regular.ttf",
+    500: "Montserrat-Medium.ttf",
+    600: "Montserrat-SemiBold.ttf",
+    700: "Montserrat-Bold.ttf",
+    800: "Montserrat-ExtraBold.ttf",
+}
+
+
+def _font(size: int, *, weight: int = 400, base_dir: str | Path | None = None):
     from PIL import ImageFont
 
     folder = fonts_dir(base_dir)
-    candidates = (
-        ["NotoSans-Bold.ttf", "NotoSans-Regular.ttf"] if bold else ["NotoSans-Regular.ttf"]
-    )
+    candidates = [_WEIGHT_FILES.get(weight, "Montserrat-Regular.ttf")]
+    if weight >= 600:
+        candidates += ["NotoSans-Bold.ttf", "NotoSans-Regular.ttf"]
+    else:
+        candidates += ["NotoSans-Regular.ttf"]
     for filename in candidates:
         path = folder / filename
         if path.exists():
@@ -312,6 +347,24 @@ def _font(size: int, *, bold: bool = False, base_dir: str | Path | None = None):
         return ImageFont.load_default(size=size)
     except TypeError:  # Pillow < 10.1
         return ImageFont.load_default()
+
+
+def _serif_font(size: int, base_dir: str | Path | None = None):
+    """Playfair Display Italic (variable font; weight 500 when supported)."""
+    from PIL import ImageFont
+
+    path = fonts_dir(base_dir) / "PlayfairDisplay-Italic.ttf"
+    if path.exists():
+        try:
+            font = ImageFont.truetype(str(path), size=size)
+            try:
+                font.set_variation_by_axes([500])
+            except Exception:
+                pass
+            return font
+        except Exception:
+            pass
+    return _font(size, weight=500, base_dir=base_dir)
 
 
 def _poop_image(size: int, base_dir: str | Path | None = None):
@@ -351,22 +404,23 @@ _ARABIC_RE = re.compile(
 _JAVANESE_RE = re.compile(r"[\uA980-\uA9DF]")
 
 
-def _name_font_filename(text: str, bold: bool = True) -> str:
-    """Pick the Noto font matching the name's script for the Pillow fallback."""
+def _name_font_filename(text: str, weight: int = 700) -> str:
+    """Pick the font matching the name's script for the Pillow fallback."""
     if _ARABIC_RE.search(text or ""):
-        return "NotoSansArabic-Bold.ttf" if bold else "NotoSansArabic-Regular.ttf"
+        return "NotoSansArabic-Bold.ttf" if weight >= 600 else "NotoSansArabic-Regular.ttf"
     if _JAVANESE_RE.search(text or ""):
         return "NotoSansJavanese-Regular.ttf"
-    return "NotoSans-Bold.ttf" if bold else "NotoSans-Regular.ttf"
+    return _WEIGHT_FILES.get(weight, "Montserrat-Regular.ttf")
 
 
-def _font_for_text(text: str, size: int, base_dir, *, bold: bool = True):
+def _font_for_text(text: str, size: int, base_dir, *, weight: int = 700):
     from PIL import ImageFont
 
     folder = fonts_dir(base_dir)
-    candidates = [_name_font_filename(text, bold)]
-    if bold:
-        candidates.append("NotoSans-Regular.ttf")
+    candidates = [_name_font_filename(text, weight)]
+    if weight >= 600:
+        candidates.append("NotoSans-Bold.ttf")
+    candidates.append("NotoSans-Regular.ttf")
     for filename in candidates:
         path = folder / filename
         if path.exists():
@@ -374,7 +428,7 @@ def _font_for_text(text: str, size: int, base_dir, *, bold: bool = True):
                 return ImageFont.truetype(str(path), size=size)
             except Exception:
                 continue
-    return _font(size, bold=bold, base_dir=base_dir)
+    return _font(size, weight=weight, base_dir=base_dir)
 
 
 _EMOJI_RE = re.compile(
@@ -401,7 +455,7 @@ def _script_runs(text: str) -> list[tuple[str, str]]:
     return segments
 
 
-def _font_for_script(script: str, run: str, size: int, base_dir, *, bold: bool = False):
+def _font_for_script(script: str, run: str, size: int, base_dir, *, weight: int = 400):
     from PIL import ImageFont
 
     if script == "emoji":
@@ -411,9 +465,9 @@ def _font_for_script(script: str, run: str, size: int, base_dir, *, bold: bool =
                 return ImageFont.truetype(str(path), size=size)
             except Exception:
                 pass
-        return _font(size, bold=bold, base_dir=base_dir)
+        return _font(size, weight=weight, base_dir=base_dir)
     if script == "arabic":
-        return _font_for_text(run, size, base_dir, bold=bold)
+        return _font_for_text(run, size, base_dir, weight=weight)
     if script == "javanese":
         path = fonts_dir(base_dir) / "NotoSansJavanese-Regular.ttf"
         if path.exists():
@@ -421,13 +475,13 @@ def _font_for_script(script: str, run: str, size: int, base_dir, *, bold: bool =
                 return ImageFont.truetype(str(path), size=size)
             except Exception:
                 pass
-    return _font_for_text(run, size, base_dir, bold=bold)
+    return _font_for_text(run, size, base_dir, weight=weight)
 
 
-def _run_widths(draw, text: str, size: int, base_dir, *, bold: bool = False):
+def _run_widths(draw, text: str, size: int, base_dir, *, weight: int = 400):
     runs: list[tuple[str, str, object]] = []
     for script, run in _script_runs(text):
-        font = _font_for_script(script, run, size, base_dir, bold=bold)
+        font = _font_for_script(script, run, size, base_dir, weight=weight)
         if script == "arabic":
             run = _shape_for_pillow(run)
         runs.append((script, run, font))
@@ -436,14 +490,14 @@ def _run_widths(draw, text: str, size: int, base_dir, *, bold: bool = False):
 
 def _draw_runs(
     draw, x: float, y: float, text: str, size: int, base_dir, fill: str,
-    *, bold: bool = False, max_right: float | None = None, ellipsis: bool = True,
+    *, weight: int = 400, max_right: float | None = None, ellipsis: bool = True,
     anchor: str | None = None,
 ) -> float:
     """Draw text with one font per script/emoji run; optionally truncate to max_right."""
     if max_right is not None:
         trimmed = False
         while text:
-            runs = _run_widths(draw, text, size, base_dir, bold=bold)
+            runs = _run_widths(draw, text, size, base_dir, weight=weight)
             width = sum(draw.textlength(run, font=font) for _s, run, font in runs)
             if x + width <= max_right:
                 break
@@ -451,16 +505,18 @@ def _draw_runs(
             trimmed = True
         if trimmed and text:
             text = text.rstrip()[:-1].rstrip() + "…"
-    runs = _run_widths(draw, text, size, base_dir, bold=bold)
+    runs = _run_widths(draw, text, size, base_dir, weight=weight)
     for _script, run, font in runs:
         draw.text((x, y), run, font=font, fill=fill, anchor=anchor)
         x += draw.textlength(run, font=font)
     return x
 
 
-def _draw_mixed_name(draw, text: str, y: float, size: int, base_dir, fill: str, width: int) -> None:
+def _draw_mixed_name(
+    draw, text: str, y: float, size: int, base_dir, fill: str, width: int, *, weight: int = 800
+) -> None:
     """Draw a multi-script/emoji name centered on a baseline, one font per run."""
-    runs = _run_widths(draw, text, size, base_dir, bold=True)
+    runs = _run_widths(draw, text, size, base_dir, weight=weight)
     total = sum(draw.textlength(run, font=font) for _s, run, font in runs)
     x = (width - total) / 2
     for _script, run, font in runs:
@@ -493,13 +549,15 @@ def _shape_for_pillow(text: str) -> str:
         return reshaped
 
 
-def _star(draw, cx: float, cy: float, radius: float, fill: str) -> None:
+def _star(draw, cx: float, cy: float, radius: float, fill: str, outline: str | None = None) -> None:
     points = []
     for index in range(10):
         angle = -math.pi / 2 + index * math.pi / 5
         r = radius if index % 2 == 0 else radius * 0.42
         points.append((cx + r * math.cos(angle), cy + r * math.sin(angle)))
     draw.polygon(points, fill=fill)
+    if outline:
+        draw.line(points + [points[0]], fill=outline, width=1)
 
 
 def _paste_avatar(image, draw, avatar: bytes, cx: int, cy: int, radius: int) -> None:
@@ -516,11 +574,119 @@ def _paste_avatar(image, draw, avatar: bytes, cx: int, cy: int, radius: int) -> 
         mask = Image.new("L", (radius * 2, radius * 2), 0)
         ImageDraw.Draw(mask).ellipse([0, 0, radius * 2 - 1, radius * 2 - 1], fill=255)
         image.paste(photo, (cx - radius, cy - radius), mask)
-        draw.ellipse(
-            [cx - radius, cy - radius, cx + radius, cy + radius], outline="#a88919", width=4
-        )
     except Exception:
         logger.debug("certificate avatar paste failed", exc_info=True)
+
+
+def _hex_rgb(color: str) -> tuple[int, int, int]:
+    color = color.lstrip("#")
+    return (int(color[0:2], 16), int(color[2:4], 16), int(color[4:6], 16))
+
+
+def _lerp_rgb(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def _radial_background(width: int, height: int, inner: str = "#FDFBF6", outer: str = "#F3EDE0"):
+    from PIL import Image
+
+    sw, sh = 160, 115
+    small = Image.new("RGB", (sw, sh))
+    px = small.load()
+    ic, oc = _hex_rgb(inner), _hex_rgb(outer)
+    cx, cy = (sw - 1) / 2, (sh - 1) / 2
+    maxd = math.hypot(cx, cy)
+    for y in range(sh):
+        for x in range(sw):
+            t = min(1.0, math.hypot(x - cx, y - cy) / maxd)
+            px[x, y] = _lerp_rgb(ic, oc, t)
+    return small.resize((width, height), Image.BICUBIC)
+
+
+def _draw_gradient_spaced(
+    draw, image, text: str, cx: float, baseline: float, size: int, weight: int,
+    spacing: float, base_dir, stops: list[tuple[float, str]],
+) -> None:
+    from PIL import Image, ImageDraw as _ImageDraw
+
+    font = _font(size, weight=weight, base_dir=base_dir)
+    chars = list(text)
+    widths = [draw.textlength(ch, font=font) for ch in chars]
+    total = sum(widths) + spacing * max(0, len(chars) - 1)
+    mask = Image.new("L", image.size, 0)
+    md = _ImageDraw.Draw(mask)
+    x = cx - total / 2
+    for ch, w in zip(chars, widths):
+        md.text((x, baseline), ch, font=font, fill=255, anchor="ls")
+        x += w + spacing
+    top = baseline - size * 0.78
+    bottom = baseline + size * 0.06
+    strip = Image.new("RGB", (1, image.size[1]))
+    for y in range(image.size[1]):
+        t = min(1.0, max(0.0, (y - top) / max(1.0, bottom - top)))
+        color = _hex_rgb(stops[-1][1])
+        for i in range(len(stops) - 1):
+            p0, c0 = stops[i]
+            p1, c1 = stops[i + 1]
+            if p0 <= t <= p1:
+                local = (t - p0) / max(1e-6, p1 - p0)
+                color = _lerp_rgb(_hex_rgb(c0), _hex_rgb(c1), local)
+                break
+        strip.putpixel((0, y), color)
+    image.paste(strip.resize(image.size), (0, 0), mask)
+
+
+def _draw_frame(draw, width: int, height: int, gold_outer: str, gold_inner: str) -> None:
+    inset, radius = 40, 40
+    l, t, r, b = inset, inset, width - inset, height - inset
+    draw.line([(l + radius, t), (r - radius, t)], fill=gold_outer, width=3)
+    draw.line([(r, t + radius), (r, b - radius)], fill=gold_outer, width=3)
+    draw.line([(l + radius, b), (r - radius, b)], fill=gold_outer, width=3)
+    draw.line([(l, t + radius), (l, b - radius)], fill=gold_outer, width=3)
+    draw.arc([r - radius, t - radius, r + radius, t + radius], 90, 180, fill=gold_outer, width=3)
+    draw.arc([r - radius, b - radius, r + radius, b + radius], 180, 270, fill=gold_outer, width=3)
+    draw.arc([l - radius, b - radius, l + radius, b + radius], 270, 360, fill=gold_outer, width=3)
+    draw.arc([l - radius, t - radius, l + radius, t + radius], 0, 90, fill=gold_outer, width=3)
+    draw.rectangle([l + 10, t + 10, r - 10, b - 10], outline=gold_inner, width=2)
+
+
+def _draw_rosette(image, cx: float, cy: float, r: float, color: str = "#E2D5B0", alpha: int = 140) -> None:
+    from PIL import Image, ImageDraw
+
+    layer = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    ld = ImageDraw.Draw(layer)
+    rgb = _hex_rgb(color) + (alpha,)
+    for i in range(12):
+        a = i / 12 * math.tau
+        px = cx + math.cos(a) * r * 0.82
+        py = cy + math.sin(a) * r * 0.82
+        pr = r * 0.28
+        ld.ellipse([px - pr, py - pr, px + pr, py + pr], fill=rgb)
+    rr = r * 0.86
+    ld.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=rgb)
+    ld.polygon(
+        [
+            (cx - r * 0.42, cy + r * 0.78), (cx - r * 0.52, cy + r * 1.55),
+            (cx - r * 0.26, cy + r * 1.28), (cx - r * 0.08, cy + r * 1.55),
+            (cx - r * 0.04, cy + r * 0.78),
+        ],
+        fill=rgb,
+    )
+    ld.polygon(
+        [
+            (cx + r * 0.04, cy + r * 0.78), (cx + r * 0.08, cy + r * 1.55),
+            (cx + r * 0.26, cy + r * 1.28), (cx + r * 0.52, cy + r * 1.55),
+            (cx + r * 0.42, cy + r * 0.78),
+        ],
+        fill=rgb,
+    )
+    ring = (247, 241, 227, min(255, alpha + 40))
+    ld.ellipse([cx - r * 0.55, cy - r * 0.55, cx + r * 0.55, cy + r * 0.55], outline=ring, width=2)
+    ld.line(
+        [(cx - r * 0.18, cy), (cx - r * 0.04, cy + r * 0.14), (cx + r * 0.2, cy - r * 0.14)],
+        fill=ring, width=3,
+    )
+    image.paste(layer.convert("RGB"), (0, 0), layer.split()[3])
 
 
 def _render_pillow(
@@ -534,7 +700,7 @@ def _render_pillow(
     base_dir: str | Path | None = None,
     reviews: list[dict] | None = None,
 ) -> bytes:
-    from PIL import Image, ImageDraw
+    from PIL import Image, ImageDraw, ImageFilter
 
     reviews = _normalize_reviews(reviews)
     if base_dir is not None:
@@ -542,165 +708,290 @@ def _render_pillow(
             ensure_fonts(base_dir)
         except Exception:
             logger.debug("certificate fonts ensure failed", exc_info=True)
-    width, height = 1200, 900
-    image = Image.new("RGB", (width, height), "#f5f0df")
+
+    width, height = 1280, 920
+    image = _radial_background(width, height)
     draw = ImageDraw.Draw(image)
 
-    gold = "#a88919"
-    dark = "#2b2b2b"
-    maroon = "#7a1f1f"
-    muted = "#6b6b6b"
-    review_date = "#5a4a1f"
-    star_fill = "#c9991e"
+    gold_outer = "#B89546"
+    gold_inner = "#C6A659"
+    gold_line = "#D4C5A1"
+    dark = "#2B2B2B"
+    ink = "#222222"
+    maroon = "#6F1414"
+    star_a = "#F7D358"
+    star_edge = "#C99426"
 
-    draw.rectangle([24, 24, width - 24, height - 24], outline=gold, width=3)
-    draw.rectangle([40, 40, width - 40, height - 40], outline=gold, width=1)
+    _draw_frame(draw, width, height, gold_outer, gold_inner)
 
-    def center(text: str, y: float, font, fill: str = dark) -> None:
-        draw.text((width / 2, y), text, font=font, fill=fill, anchor="ms")
+    # ---- header ----------------------------------------------------------------
+    _draw_gradient_spaced(
+        draw, image, "SERTIFIKAT", width / 2, 160, 68, 800, 4, base_dir,
+        [(0.0, "#9E7B2F"), (0.5, "#CFAF5E"), (1.0, "#A68232")],
+    )
 
     def spaced_center(text: str, y: float, font, fill: str, spacing: float) -> None:
         chars = list(text)
         widths = [draw.textlength(ch, font=font) for ch in chars]
         total = sum(widths) + spacing * max(0, len(chars) - 1)
         x = (width - total) / 2
-        for ch, ch_width in zip(chars, widths):
+        for ch, w in zip(chars, widths):
             draw.text((x, y), ch, font=font, fill=fill, anchor="ls")
-            x += ch_width + spacing
+            x += w + spacing
 
-    spaced_center("SERTIFIKAT", 122, _font(68, bold=True, base_dir=base_dir), gold, 10)
-    spaced_center("REPUTASI MEMBER", 160, _font(22, bold=True, base_dir=base_dir), gold, 5)
+    spaced_center("REPUTASI MEMBER", 203, _font(24, weight=400, base_dir=base_dir), "#2A2A2A", 6)
 
-    # avatar circle (photo or initial placeholder)
-    cx, cy, radius = width // 2, 244, 66
+    # ---- avatar medallion ------------------------------------------------------
+    cx, cy = width // 2, 327
+    photo_r = 84
+    shadow = Image.new("L", (width, height), 0)
+    ImageDraw.Draw(shadow).ellipse([cx - 99, cy - 99 + 6, cx + 99, cy + 99 + 6], fill=40)
+    shadow = shadow.filter(ImageFilter.GaussianBlur(9))
+    image.paste((0, 0, 0), (0, 0), shadow)
     if avatar:
-        _paste_avatar(image, draw, avatar, cx, cy, radius)
+        _paste_avatar(image, draw, avatar, cx, cy, photo_r)
     else:
-        draw.ellipse(
-            [cx - radius, cy - radius, cx + radius, cy + radius],
-            fill="#efe6cc", outline=gold, width=4,
-        )
+        draw.ellipse([cx - photo_r, cy - photo_r, cx + photo_r, cy + photo_r], fill="#EFE6CC")
         initial = (name.strip()[:1] or "?").upper()
-        initial_font = _font_for_text(initial, 62, base_dir, bold=True)
-        draw.text((cx, cy + 2), initial, font=initial_font, fill="#b08a1e", anchor="mm")
+        initial_font = _font_for_text(initial, 66, base_dir, weight=800)
+        draw.text((cx, cy + 2), initial, font=initial_font, fill="#B08A1E", anchor="mm")
+    # thick beveled gradient ring (concentric 1px rings, light -> dark)
+    ring_widths = 11
+    steps = 11
+    for i in range(steps):
+        t = i / max(1, steps - 1)
+        rr = photo_r + 0.5 + ring_widths * (i + 0.5) / steps
+        color = _lerp_rgb(_hex_rgb("#E7CC86"), _hex_rgb("#8E6D2A"), t)
+        draw.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], outline=color, width=1)
+    draw.ellipse(
+        [cx - photo_r - 0.8, cy - photo_r - 0.8, cx + photo_r + 0.8, cy + photo_r + 0.8],
+        outline=(255, 255, 255), width=1,
+    )
+    outer_r = 100
+    draw.ellipse([cx - outer_r, cy - outer_r, cx + outer_r, cy + outer_r], outline="#B08B3C", width=3)
 
-    center("Diberikan kepada", 348, _font(21, base_dir=base_dir), dark)
+    # ---- recipient -------------------------------------------------------------
+    draw.text(
+        (width / 2, 462), "Diberikan kepada",
+        font=_serif_font(22, base_dir), fill="#2D2D2D", anchor="ms",
+    )
 
+    name_text = name.upper()
     name_size = 56
     while name_size > 22:
-        runs = _run_widths(draw, name[:40], name_size, base_dir, bold=True)
+        runs = _run_widths(draw, name_text, name_size, base_dir, weight=800)
         total = sum(draw.textlength(run, font=font) for _s, run, font in runs)
-        if total <= 920:
+        if total <= 1040:
             break
         name_size -= 2
-    _draw_mixed_name(draw, name[:40], 404, name_size, base_dir, dark, width)
+    _draw_mixed_name(draw, name_text, 523, name_size, base_dir, dark, width, weight=800)
 
-    draw.line([(width / 2 - 260, 442), (width / 2 + 260, 442)], fill=gold, width=2)
+    # gold diamond divider with tapered wings
+    div_y = 540
+    layer = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    ld = ImageDraw.Draw(layer)
+    for direction in (-1, 1):
+        segments = 24
+        for i in range(segments):
+            t0 = i / segments
+            t1 = (i + 1) / segments
+            x0 = width / 2 + direction * (16 + (210 - 16) * t0)
+            x1 = width / 2 + direction * (16 + (210 - 16) * t1)
+            half0 = 1.6 * (1 - t0)
+            half1 = 1.6 * (1 - t1)
+            alpha = int(240 * (1 - t0) ** 1.2)
+            ld.polygon(
+                [(x0, div_y - half0), (x0, div_y + half0), (x1, div_y + half1), (x1, div_y - half1)],
+                fill=(184, 149, 70, max(0, alpha)),
+            )
+    ld.polygon(
+        [
+            (width / 2, div_y - 7), (width / 2 + 7, div_y),
+            (width / 2, div_y + 7), (width / 2 - 7, div_y),
+        ],
+        fill=(184, 147, 66, 255),
+    )
+    image.paste(layer.convert("RGB"), (0, 0), layer.split()[3])
 
+    # humorous predicate: uppercase bold maroon
     tier_text = tier.upper()
-    tier_size = 36
-    while tier_size > 20:
-        tier_font = _font(tier_size, bold=True, base_dir=base_dir)
-        if draw.textlength(tier_text, font=tier_font) <= 920:
+    tier_size = 28
+    while tier_size > 16:
+        probe = _font(tier_size, weight=700, base_dir=base_dir)
+        probe_w = sum(draw.textlength(ch, font=probe) for ch in tier_text) + max(0, len(tier_text) - 1)
+        if probe_w <= 1040:
             break
         tier_size -= 2
-    tier_font = _font(tier_size, bold=True, base_dir=base_dir)
-    center(tier_text, 490, tier_font, maroon)
+    spaced_center(tier_text, 598, _font(tier_size, weight=700, base_dir=base_dir), maroon, 1)
 
-    # reputation rows: gold star + count, poop emoji + count (zero rows skipped)
-    # Rows share one label column so the icons line up vertically.
-    poop = _poop_image(30, base_dir=base_dir)
-    count_font = _font(28, bold=True, base_dir=base_dir)
-    indicator_rows: list[tuple[str, str]] = []
-    if good > 0:
-        indicator_rows.append(("good", f"+{good}"))
-    if bad > 0:
-        indicator_rows.append(("bad", f"-{bad}"))
-    if indicator_rows:
-        icon_width = 34
-        gap = 14
-        label_width = max(draw.textlength(label, font=count_font) for _k, label in indicator_rows)
-        start_x = (width - (icon_width + gap + label_width)) / 2
-        for index, (kind, label) in enumerate(indicator_rows):
-            row_y = 534 + index * 42
-            if kind == "good":
-                _star(draw, start_x + icon_width / 2, row_y, 16, star_fill)
-            elif poop is not None:
-                image.paste(poop, (int(start_x + (icon_width - 30) / 2), int(row_y - 15)), poop)
-            else:
-                draw.ellipse(
-                    [start_x + 4, row_y - 13, start_x + 30, row_y + 13], fill="#7a4a1f"
+    # ---- reputation pills ------------------------------------------------------
+    pill_font = _font(18, weight=700, base_dir=base_dir)
+    pill_pad_x, pill_h, pill_gap, pill_icon, pill_icon_gap = 28, 46, 20, 20, 10
+    left_label = f"{good:,} POIN POSITIF"
+    right_label = f"{bad:,} POIN NEGATIF"
+    left_text_w = draw.textlength(left_label, font=pill_font)
+    right_text_w = draw.textlength(right_label, font=pill_font)
+    left_w = pill_pad_x + pill_icon + pill_icon_gap + left_text_w + pill_pad_x
+    right_w = pill_pad_x + pill_icon + pill_icon_gap + right_text_w + pill_pad_x
+    total_w = left_w + pill_gap + right_w
+    pill_top = 622
+    left_x = width / 2 - total_w / 2
+    right_x = left_x + left_w + pill_gap
+
+    shadow = Image.new("L", image.size, 0)
+    sd = ImageDraw.Draw(shadow)
+    for px0, pw in ((left_x, left_w), (right_x, right_w)):
+        sd.rounded_rectangle(
+            [px0, pill_top + 6, px0 + pw, pill_top + pill_h + 6], radius=pill_h // 2, fill=22
+        )
+    shadow = shadow.filter(ImageFilter.GaussianBlur(8))
+    image.paste((0, 0, 0), (0, 0), shadow)
+
+    poop_pill = _poop_image(pill_icon + 2, base_dir=base_dir)
+    for px0, pw, kind, label in (
+        (left_x, left_w, "star", left_label),
+        (right_x, right_w, "poop", right_label),
+    ):
+        draw.rounded_rectangle(
+            [px0, pill_top, px0 + pw, pill_top + pill_h],
+            radius=pill_h // 2, fill="#FFFFFF", outline="#F0EAD8", width=1,
+        )
+        icon_cx = px0 + pill_pad_x + pill_icon / 2
+        icon_cy = pill_top + pill_h / 2
+        if kind == "star":
+            _star(draw, icon_cx, icon_cy, pill_icon / 2 + 1, star_a, outline=star_edge)
+        elif poop_pill is not None:
+            image.paste(
+                poop_pill,
+                (int(icon_cx - (pill_icon + 2) / 2), int(icon_cy - (pill_icon + 2) / 2)),
+                poop_pill,
+            )
+        draw.text(
+            (px0 + pill_pad_x + pill_icon + pill_icon_gap, pill_top + pill_h / 2 + 1),
+            label, font=pill_font, fill=ink, anchor="lm",
+        )
+
+    # ---- reviews: header line + 5-column grid ----------------------------------
+    content_left, content_right = 100, width - 100
+    header_text = "REVIEW TERAKHIR"
+    header_font = _font(15, weight=700, base_dir=base_dir)
+    header_w = sum(draw.textlength(ch, font=header_font) for ch in header_text) + max(
+        0, len(header_text) - 1
+    )
+    draw.line([(content_left, 698), (width / 2 - header_w / 2 - 14, 698)], fill=gold_line, width=1)
+    draw.line([(width / 2 + header_w / 2 + 14, 698), (content_right, 698)], fill=gold_line, width=1)
+    spaced_center(header_text, 705, header_font, "#1E1E1E", 1)
+
+    col_gap = 20
+    col_w = (content_right - content_left - col_gap * 4) / 5
+    review_size = 13
+    review_line = 19
+    meta_baseline = 734
+    body_top = 752
+    space_w = draw.textlength(" ", font=_font_for_text(" ", review_size, base_dir, weight=400))
+
+    def token_width(text: str, weight: int) -> float:
+        runs = _run_widths(draw, text, review_size, base_dir, weight=weight)
+        return sum(draw.textlength(run, font=font) for _s, run, font in runs)
+
+    poop_review = _poop_image(16, base_dir=base_dir)
+    for index, review in enumerate(reviews):
+        x = content_left + index * (col_w + col_gap)
+        positive = review["kind"] == "good"
+        date_font = _font(review_size, weight=400, base_dir=base_dir)
+        cursor = x
+        date_text = review["date"]
+        if date_text:
+            draw.text((cursor, meta_baseline), date_text, font=date_font, fill=ink, anchor="ls")
+            cursor += draw.textlength(date_text, font=date_font)
+            draw.text((cursor, meta_baseline), " | ", font=date_font, fill=ink, anchor="ls")
+            cursor += draw.textlength(" | ", font=date_font)
+        if positive:
+            for i in range(5):
+                _star(draw, cursor + 7 + i * 16, meta_baseline - 4, 6.5, star_a)
+        elif poop_review is not None:
+            image.paste(poop_review, (int(cursor), int(meta_baseline - 12)), poop_review)
+
+        giver = review["from"]
+        reason = review["alasan"].replace("\n", " ").strip()
+        tokens: list[tuple[str, int]] = []
+        if giver:
+            tokens.append((f"{giver}:", 700))
+        if reason:
+            words = reason.split()
+            for wi, word in enumerate(words):
+                token = word
+                if wi == 0:
+                    token = '"' + token
+                if wi == len(words) - 1:
+                    token = token + '"'
+                tokens.append((token, 400))
+        lines: list[list[tuple[str, int, float]]] = []
+        current: list[tuple[str, int, float]] = []
+        current_w = 0.0
+        for text, weight in tokens:
+            tw = token_width(text, weight)
+            gap = space_w if current else 0.0
+            if current and current_w + gap + tw > col_w:
+                lines.append(current)
+                current = []
+                current_w = 0.0
+            current.append((text, weight, tw))
+            current_w += (space_w if len(current) > 1 else 0.0) + tw
+        if current:
+            lines.append(current)
+        if len(lines) > 3:
+            lines = lines[:3]
+            last = lines[2]
+            ell_w = token_width("…", 400)
+            while last:
+                total = sum(t for _s, _w, t in last) + space_w * (len(last) - 1)
+                if total + ell_w <= col_w:
+                    break
+                last.pop()
+            last.append(("…", 400, ell_w))
+        for li, line in enumerate(lines):
+            y = body_top + li * review_line
+            lx = x
+            for ti, (text, weight, _tw) in enumerate(line):
+                if ti > 0:
+                    lx += space_w
+                lx = _draw_runs(
+                    draw, lx, y, text, review_size, base_dir, ink, weight=weight, anchor="ls"
                 )
-            draw.text(
-                (start_x + icon_width + gap, row_y + 1), label,
-                font=count_font, fill=dark, anchor="lm",
-            )
+    if not reviews:
+        draw.text(
+            (width / 2, 760), "Belum ada review",
+            font=_font(14, weight=400, base_dir=base_dir), fill="#6B6B6B", anchor="ms",
+        )
 
-    spaced_center("Review terakhir", 632, _font(22, bold=True, base_dir=base_dir), gold, 1)
-    if reviews:
-        def runs_width(text: str, size: int, bold: bool) -> float:
-            runs = _run_widths(draw, text, size, base_dir, bold=bold)
-            return sum(draw.textlength(run, font=font) for _s, run, font in runs)
-
-        def giver_label(review: dict) -> str:
-            giver = review["from"]
-            if len(giver) > 20:
-                giver = giver[:19].rstrip() + "…"
-            return giver
-
-        def comment_label(review: dict) -> str:
-            return review["alasan"].replace("\n", " ")
-
-        date_column = 112
-        icon_column = 26
-        max_block = width - 220
-        row_widths = []
-        for review in reviews:
-            giver = giver_label(review)
-            giver_width = (
-                runs_width(giver, 16, True) + runs_width(": ", 16, True) if giver else 0
-            )
-            row_widths.append(
-                date_column + icon_column + giver_width
-                + runs_width(comment_label(review), 16, False)
-            )
-        block_width = min(max_block, max(row_widths))
-        left = (width - block_width) / 2
-        max_right = left + block_width
-        date_font = _font(14, bold=True, base_dir=base_dir)
-        for index, review in enumerate(reviews):
-            y = 662 + index * 28
-            date_text = review["date"]
-            if date_text:
-                draw.text((left, y), date_text, font=date_font, fill=review_date, anchor="ls")
-            x = left + date_column
-            if review["kind"] == "good":
-                _star(draw, x + 8, y - 5, 7.5, star_fill)
-                x += icon_column
-            else:
-                if poop is not None:
-                    small = poop.resize((18, 18), Image.LANCZOS)
-                    image.paste(small, (int(x), int(y - 14)), small)
-                    x += icon_column
-                else:
-                    draw.ellipse([x, y - 14, x + 14, y], fill="#7a4a1f")
-                    x += icon_column
-            giver = giver_label(review)
-            if giver:
-                x = _draw_runs(
-                    draw, x, y, f"{giver}: ", 16, base_dir, dark, bold=True, anchor="ls"
-                )
-            text = comment_label(review)
-            _draw_runs(
-                draw, x, y, text, 16, base_dir,
-                dark if review["kind"] == "good" else "#3f3f3f",
-                max_right=max_right, anchor="ls",
-            )
-    else:
-        center("Belum ada review", 670, _font(18, base_dir=base_dir), muted)
-
-    center(f"{date_str} · lintas grup · {groups} grup", 806, _font(18, base_dir=base_dir), muted)
-    center("SrabatSrobot", 832, _font(20, bold=True, base_dir=base_dir), gold)
+    # ---- footer: divider + three columns ---------------------------------------
+    draw.line([(content_left, 798), (content_right, 798)], fill=gold_line, width=1)
+    draw.text(
+        (content_left, 825), "Tanggal Penerbitan:",
+        font=_font(14, weight=400, base_dir=base_dir), fill="#2C2C2C", anchor="ls",
+    )
+    draw.text(
+        (content_left, 846), date_str,
+        font=_font(15, weight=700, base_dir=base_dir), fill=ink, anchor="ls",
+    )
+    _draw_rosette(image, width // 2, 828, 24, "#E2D5B0", 128)
+    draw.text(
+        (width / 2, 825), "Terverifikasi di",
+        font=_font(14, weight=400, base_dir=base_dir), fill="#2C2C2C", anchor="ms",
+    )
+    draw.text(
+        (width / 2, 846), f"Lintas {groups} Grup Komunitas",
+        font=_font(15, weight=700, base_dir=base_dir), fill=ink, anchor="ms",
+    )
+    org = "KOMUNITAS SRABATSROBOT"
+    org_font = _font(15, weight=700, base_dir=base_dir)
+    org_w = draw.textlength(org, font=org_font)
+    draw.text((content_right, 825), org, font=org_font, fill=ink, anchor="rs")
+    draw.text(
+        (content_right - org_w / 2, 846), "Ketua Komunitas",
+        font=_font(14, weight=400, base_dir=base_dir), fill="#2C2C2C", anchor="ms",
+    )
 
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", optimize=True)
@@ -717,7 +1008,7 @@ def _format_review_date(value: object) -> str:
     if not raw:
         return ""
     try:
-        return datetime.datetime.strptime(raw[:10], "%Y-%m-%d").strftime("%d %b %Y")
+        return datetime.datetime.strptime(raw[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
     except Exception:
         return raw
 

@@ -259,7 +259,7 @@ class CertificateRendererTests(unittest.TestCase):
         import io as _io
 
         image = Image.open(_io.BytesIO(png))
-        self.assertEqual(image.size, (1200, 900))
+        self.assertEqual(image.size, (1280, 920))
 
     def test_normalize_reviews_formats_date(self) -> None:
         from timerbot.infrastructure.certificate import _normalize_reviews
@@ -268,7 +268,7 @@ class CertificateRendererTests(unittest.TestCase):
             {"alasan": " ok ", "from": "budi", "kind": "good", "tanggal": "2026-12-31"},
             {"alasan": "x", "from": "a", "kind": "bad", "date": "kemarin"},
         ])
-        self.assertEqual(reviews[0]["date"], "31 Dec 2026")
+        self.assertEqual(reviews[0]["date"], "31/12/2026")
         self.assertEqual(reviews[0]["alasan"], "ok")
         self.assertEqual(reviews[1]["date"], "kemarin")
         self.assertEqual(reviews[1]["kind"], "bad")
