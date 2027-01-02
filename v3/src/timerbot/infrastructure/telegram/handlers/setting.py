@@ -40,16 +40,23 @@ async def build_menu(runtime, chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
         return flags.get(field) == "ON"
 
     asl = flags.get("asl")
-    lines = [
-        "**⚙️ Setting grup ini**",
+
+    def state(active: bool, label: str = "ON") -> str:
+        return f"✅ {label}" if active else "❌ OFF"
+
+    lines = ["**⚙️ Setting grup ini**", "", "**📥 Auto-download**"]
+    for field in ("ig", "fb", "tiktok", "twitter", "threads", "youtube", "reddit"):
+        lines.append(f"• {field}: {state(on(field))}")
+    lines += [
         "",
-        " · ".join(f"{p}: {'ON' if on(p) else 'OFF'}" for p in ("ig", "fb", "tiktok")),
-        " · ".join(f"{p}: {'ON' if on(p) else 'OFF'}" for p in ("twitter", "threads")),
-        f"youtube: {'ON' if on('youtube') else 'OFF'} · reddit: {'ON' if on('reddit') else 'OFF'}",
-        f"asl: {asl or 'OFF'} · spam: {flags.get('spam') or 'OFF'} · nsfw: {flags.get('nsfw') or 'OFF'}",
-        f"english day: {day or 'OFF'}",
+        "**🛡 Filter**",
+        f"• asl: {state(asl in ('ON', 'UMUR'), asl or 'ON')}",
+        f"• spam: {state(on('spam'))}",
+        f"• nsfw: {state(on('nsfw'))}",
         "",
-        "tap tombol buat ubah; `/setting <fitur> <nilai>` tetap bisa",
+        f"**📅 English day:** {state(bool(day), day or 'ON')}",
+        "",
+        "Tekan tombol di bawah untuk ubah.",
     ]
     day_buttons = [
         InlineKeyboardButton(

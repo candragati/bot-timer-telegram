@@ -1035,7 +1035,7 @@ class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
         update, context = self.h.invoke("/setting", [])
         await setting_handler.setting(update, context)
         message = update.effective_message
-        self.assertIn("ig: OFF", message.replies[0])
+        self.assertIn("• ig: ❌ OFF", message.replies[0])
         markup = message.reply_kwargs[0]["reply_markup"]
         datas = [btn.callback_data for row in markup.inline_keyboard for btn in row]
         self.assertFalse(any(d.startswith("set:sosmed") for d in datas))
@@ -1164,7 +1164,7 @@ class SettingMenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.h.runtime.services.settings.feature_enabled(-100555, "youtube"))
         self.assertTrue(any("tersimpan" in str(a[0]) for a in query.answers))
         self.assertTrue(query.edits)
-        self.assertIn("youtube: OFF", query.edits[0])
+        self.assertIn("• youtube: ❌ OFF", query.edits[0])
 
 
 class PingCommandTests(unittest.IsolatedAsyncioTestCase):
