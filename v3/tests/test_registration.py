@@ -23,8 +23,9 @@ EXAMPLE_COMMANDS = {
     "ex_poll", "ex_dice", "ex_location",
 }
 ALL_COMMANDS = LEGACY_COMMANDS | NEW_COMMANDS | EXAMPLE_COMMANDS
-#: group 0 also holds the /ex_* and /setting callback-query handlers.
-LEGACY_GROUPS = {0: 55, 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 7: 1, 8: 1}
+#: group 0 also holds the /ex_* and /setting callback-query handlers; group -1
+#: is the per-user message cooldown gate.
+LEGACY_GROUPS = {-1: 1, 0: 55, 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 7: 1, 8: 1}
 
 
 class ApplicationBuildTests(unittest.TestCase):

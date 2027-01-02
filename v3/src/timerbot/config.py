@@ -44,10 +44,25 @@ def _as_bool(value: str | None, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _as_float(value: str | None) -> float | None:
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        return float(str(value).strip())
+    except ValueError:
+        return None
+
+
 def _parse_retention(value: str | None) -> int:
     """``TIMER_DONE_RETENTION_DAYS``: unset -> 7; 0/negative disables the sweep."""
     parsed = _as_int(value)
     return 7 if parsed is None else parsed
+
+
+def _parse_message_cooldown(value: str | None) -> float:
+    """``MESSAGE_COOLDOWN_SECONDS``: unset/invalid -> 3; 0/negative disables."""
+    parsed = _as_float(value)
+    return 3.0 if parsed is None else max(0.0, parsed)
 
 
 @dataclass(frozen=True)
@@ -80,6 +95,7 @@ class Settings:
     enable_corona_job: bool = False
     enable_backup_job: bool = True
     timer_done_retention_days: int = 7
+    message_cooldown_seconds: float = 3.0
     pm2_process_name: str | None = None
     pm2_bin: str = "pm2"
     bot_api_url: str | None = None
@@ -145,6 +161,7 @@ def load_settings(
         enable_corona_job=_as_bool(source.get("ENABLE_CORONA_JOB"), False),
         enable_backup_job=_as_bool(source.get("ENABLE_BACKUP_JOB"), True),
         timer_done_retention_days=_parse_retention(source.get("TIMER_DONE_RETENTION_DAYS")),
+        message_cooldown_seconds=_parse_message_cooldown(source.get("MESSAGE_COOLDOWN_SECONDS")),
         pm2_process_name=(source.get("PM2_PROCESS_NAME") or "").strip() or None,
         pm2_bin=(source.get("PM2_BIN") or "").strip() or "pm2",
         bot_api_url=(source.get("BOT_API_URL") or "").strip() or None,

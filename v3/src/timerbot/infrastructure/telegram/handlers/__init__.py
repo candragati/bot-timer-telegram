@@ -14,6 +14,10 @@ from telegram import MessageEntity
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
 from timerbot.config import Settings
+from timerbot.infrastructure.telegram.cooldown import (
+    MessageCooldown,
+    make_message_cooldown_gate,
+)
 from timerbot.infrastructure.telegram.handlers import (
     admin,
     afk,
@@ -41,6 +45,15 @@ logger = logging.getLogger(__name__)
 
 def register_handlers(application: Application, settings: Settings) -> None:
     """Attach every handler to ``application``."""
+    # --- Per-user message cooldown gate (group -1, runs before everything) --
+    # One message per user per MESSAGE_COOLDOWN_SECONDS; the rest of a burst
+    # raises ApplicationHandlerStop so no handler group sees it.
+    cooldown = MessageCooldown(settings.message_cooldown_seconds)
+    application.bot_data["message_cooldown"] = cooldown
+    application.add_handler(
+        MessageHandler(filters.ALL, make_message_cooldown_gate(cooldown)), group=-1
+    )
+
     # --- Command handlers (group 0) -------------------------------------
     commands = [
         ("log", admin.get_log),
